@@ -60,3 +60,13 @@ pub fn apply_oem_plugins() -> std::io::Result<()> {
         "OEM plugins are not available",
     ))
 }
+
+/// Info-panel battery line. Linux returns nothing rather than a made-up status.
+pub fn power_status() -> Option<String> {
+    None
+}
+
+/// Info-panel disc line. Linux returns nothing rather than a made-up title.
+pub fn cd_info() -> Option<String> {
+    None
+}

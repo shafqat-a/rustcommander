@@ -121,7 +121,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.vmenu" => vmenu_settings(app),
         "opt.cmdline" => cmdline_settings(app),
         "opt.complete" => autocomplete_settings(app),
-        "opt.info" => info(app, "Info panel", "The info panel shows the current file, attributes, and free disk space."),
+        "opt.info" => info_panel_settings(app),
         "opt.masks" => info(
             app,
             "File mask groups",
@@ -1220,6 +1220,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_autocomplete(&db);
             }
         }
+        "opt.info" => {
+            app.config.info_panel.apply_form(checks, combos);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_info_panel(&db);
+            }
+        }
         "opt.confirm" => {
             app.config.confirm_quit = checks.first().copied().unwrap_or(true);
             app.config.confirm_delete = checks.get(1).copied().unwrap_or(true);
@@ -1979,6 +1985,82 @@ fn vmenu_settings(app: &mut App) {
         focus: 0,
         button: 0,
     }));
+}
+
+fn info_panel_settings(app: &mut App) {
+    let info = &app.config.info_panel;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+        disabled: false,
+    };
+    let combo = |label: &str, value: i64, items: Vec<(i64, String)>| Field::Combo {
+        label: crate::lang::msg(label),
+        value,
+        items,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.info".into(),
+        title: crate::lang::msg("MConfigInfoPanelTitle"),
+        warn: false,
+        width: 78,
+        fields: vec![
+            check("MConfigInfoPanelShowPowerStatus", info.show_power_status),
+            check("MConfigInfoPanelShowCDInfo", info.show_cd_info),
+            combo(
+                "MConfigInfoPanelCNTitle",
+                info.computer_name_format,
+                computer_name_items(),
+            ),
+            combo(
+                "MConfigInfoPanelUNTitle",
+                info.user_name_format,
+                user_name_items(),
+            ),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn computer_name_items() -> Vec<(i64, String)> {
+    vec![
+        (0, crate::lang::msg("MConfigInfoPanelCNNetBIOS")),
+        (1, crate::lang::msg("MConfigInfoPanelCNDnsHostname")),
+        (2, crate::lang::msg("MConfigInfoPanelCNDnsDomain")),
+        (3, crate::lang::msg("MConfigInfoPanelCNDnsFullyQualified")),
+        (4, crate::lang::msg("MConfigInfoPanelCNPhysicalNetBIOS")),
+        (5, crate::lang::msg("MConfigInfoPanelCNPhysicalDnsHostname")),
+        (6, crate::lang::msg("MConfigInfoPanelCNPhysicalDnsDomain")),
+        (
+            7,
+            crate::lang::msg("MConfigInfoPanelCNPhysicalDnsFullyQualified"),
+        ),
+    ]
+}
+
+fn user_name_items() -> Vec<(i64, String)> {
+    vec![
+        (0, crate::lang::msg("MConfigInfoPanelUNLogon")),
+        (1, crate::lang::msg("MConfigInfoPanelUNFullyQualifiedDN")),
+        (2, crate::lang::msg("MConfigInfoPanelUNSamCompatible")),
+        (3, crate::lang::msg("MConfigInfoPanelUNDisplay")),
+        (6, crate::lang::msg("MConfigInfoPanelUNUniqueId")),
+        (7, crate::lang::msg("MConfigInfoPanelUNCanonical")),
+        (8, crate::lang::msg("MConfigInfoPanelUNUserPrincipal")),
+        (10, crate::lang::msg("MConfigInfoPanelUNServicePrincipal")),
+        (12, crate::lang::msg("MConfigInfoPanelUNDnsDomain")),
+        (13, crate::lang::msg("MConfigInfoPanelUNGivenName")),
+        (14, crate::lang::msg("MConfigInfoPanelUNSurname")),
+    ]
 }
 
 fn vmenu_click_items() -> Vec<(i64, String)> {

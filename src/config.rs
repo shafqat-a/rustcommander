@@ -68,6 +68,9 @@ pub struct Config {
     /// Far `Interface.Completion` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub autocomplete: AutoCompleteSettings,
+    /// Far `Panel.Info` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub info_panel: InfoPanelSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -161,6 +164,12 @@ pub(crate) const CMDLINE_KEY: &str = "Cmdline";
 pub(crate) const SYSTEM_EXECUTOR_KEY: &str = "System.Executor";
 /// Far `NKeyInterfaceCompletion` (`Interface.Completion`).
 pub(crate) const INTERFACE_COMPLETION_KEY: &str = "Interface.Completion";
+/// Far `NKeyPanelInfo` (`Panel.Info`).
+pub(crate) const PANEL_INFO_KEY: &str = "Panel.Info";
+/// Win32 `ComputerNamePhysicalNetBIOS`. Far's default computer-name format.
+pub(crate) const COMPUTER_NAME_PHYSICAL_NETBIOS: i64 = 4;
+/// Win32 `NameUnknown`. Far's default user-name format.
+pub(crate) const USER_NAME_UNKNOWN: i64 = 0;
 /// Stored name when `Language` / `Main` or `Help` is missing.
 pub(crate) const DEFAULT_LANGUAGE: &str = "English";
 
@@ -1022,6 +1031,65 @@ impl AutoCompleteSettings {
     }
 }
 
+/// Far `Panel.Info` rows behind Options → Info panel settings.
+/// Computer-name values are Win32 `COMPUTER_NAME_FORMAT` (0 through 7).
+/// User-name values are Win32 `EXTENDED_NAME_FORMAT` and are not contiguous.
+#[derive(Clone, Debug)]
+pub struct InfoPanelSettings {
+    pub show_power_status: bool,
+    pub show_cd_info: bool,
+    pub computer_name_format: i64,
+    pub user_name_format: i64,
+}
+
+impl Default for InfoPanelSettings {
+    fn default() -> Self {
+        Self {
+            show_power_status: false,
+            show_cd_info: true,
+            computer_name_format: COMPUTER_NAME_PHYSICAL_NETBIOS,
+            user_name_format: USER_NAME_UNKNOWN,
+        }
+    }
+}
+
+impl InfoPanelSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            show_power_status: db.get_bool(PANEL_INFO_KEY, "ShowPowerStatus", false),
+            show_cd_info: db.get_bool(PANEL_INFO_KEY, "ShowCDInfo", true),
+            computer_name_format: db.get_i64(
+                PANEL_INFO_KEY,
+                "InfoComputerNameFormat",
+                COMPUTER_NAME_PHYSICAL_NETBIOS,
+            ),
+            user_name_format: db.get_i64(PANEL_INFO_KEY, "InfoUserNameFormat", USER_NAME_UNKNOWN),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(PANEL_INFO_KEY, "ShowPowerStatus", self.show_power_status)?;
+        db.set_bool(PANEL_INFO_KEY, "ShowCDInfo", self.show_cd_info)?;
+        db.set_i64(
+            PANEL_INFO_KEY,
+            "InfoComputerNameFormat",
+            self.computer_name_format,
+        )?;
+        db.set_i64(PANEL_INFO_KEY, "InfoUserNameFormat", self.user_name_format)?;
+        Ok(())
+    }
+
+    /// Checks are power status, then CD info. Combos are computer name, then user name.
+    pub(crate) fn apply_form(&mut self, checks: &[bool], combos: &[i64]) {
+        let pick_bool = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        let pick = |index: usize, current: i64| combos.get(index).copied().unwrap_or(current);
+        self.show_power_status = pick_bool(0, self.show_power_status);
+        self.show_cd_info = pick_bool(1, self.show_cd_info);
+        self.computer_name_format = pick(0, self.computer_name_format);
+        self.user_name_format = pick(1, self.user_name_format);
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -1070,6 +1138,7 @@ impl Default for Config {
             vmenu: VMenuSettings::default(),
             cmdline: CmdlineSettings::default(),
             autocomplete: AutoCompleteSettings::default(),
+            info_panel: InfoPanelSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1134,6 +1203,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_vmenu(db);
         cfg.read_cmdline(db);
         cfg.read_autocomplete(db);
+        cfg.read_info_panel(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -1200,6 +1270,7 @@ fn save_with(
         cfg.write_vmenu(db).map_err(|err| err.to_string())?;
         cfg.write_cmdline(db).map_err(|err| err.to_string())?;
         cfg.write_autocomplete(db).map_err(|err| err.to_string())?;
+        cfg.write_info_panel(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1350,6 +1421,14 @@ impl Config {
         self.autocomplete.save(db)
     }
 
+    pub(crate) fn read_info_panel(&mut self, db: &crate::configdb::ConfigDb) {
+        self.info_panel = InfoPanelSettings::load(db);
+    }
+
+    pub(crate) fn write_info_panel(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.info_panel.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -1372,8 +1451,8 @@ mod tests {
 
     use super::{
         load_with, save_with, AutoCompleteSettings, CmdlineSettings, Config, DialogSettings,
-        InterfaceSettings, LanguageSettings, PanelSettings, PluginsManagerSettings, SystemSettings,
-        TreeSettings, VMenuSettings,
+        InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
+        PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -3851,6 +3930,298 @@ mod tests {
         assert_eq!(shown.title, crate::lang::msg("MConfigAutoCompleteTitle"));
         assert_eq!(shown.checks(), vec![false, true, false]);
         assert_eq!(check_field(shown, &modal), (true, true));
+    }
+
+    #[test]
+    fn info_panel_settings() {
+        let scratch = Scratch::new("info");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = InfoPanelSettings::load(&db);
+            assert!(!defaults.show_power_status);
+            assert!(defaults.show_cd_info);
+            assert_eq!(defaults.computer_name_format, 4);
+            assert_eq!(defaults.user_name_format, 0);
+            assert_eq!(db.get_i64("Panel.Info", "ShowPowerStatus", -1), -1);
+            assert_eq!(db.get_i64("Panel.Info", "ShowCDInfo", -1), -1);
+            assert_eq!(db.get_i64("Panel.Info", "InfoComputerNameFormat", -1), -1);
+            assert_eq!(db.get_i64("Panel.Info", "InfoUserNameFormat", -1), -1);
+            assert_eq!(db.get_i64("Panel.Info", "ComputerNameFormat", -1), -1);
+            assert_eq!(db.get_i64("Panel.Info", "UserNameFormat", -1), -1);
+
+            let mut settings = defaults;
+            settings.apply_form(&[true, false], &[0, 14]);
+            assert!(settings.show_power_status);
+            assert!(!settings.show_cd_info);
+            assert_eq!(
+                settings.computer_name_format, 0,
+                "NetBIOS is integer 0, not the default 4"
+            );
+            assert_eq!(settings.user_name_format, 14);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_i64("Panel.Info", "InfoComputerNameFormat", -1),
+                0,
+                "InfoComputerNameFormat 0 survives reopen"
+            );
+            assert_eq!(db.get_string("Panel.Info", "InfoComputerNameFormat"), None);
+            assert_eq!(db.get_i64("Panel.Info", "ShowPowerStatus", -1), 1);
+            assert_eq!(db.get_string("Panel.Info", "ShowPowerStatus"), None);
+            assert!(
+                db.get_bool("Panel.Info", "ShowPowerStatus", false),
+                "ShowPowerStatus true round-trips"
+            );
+            assert_eq!(db.get_i64("Panel.Info", "ShowCDInfo", -1), 0);
+            assert_eq!(db.get_string("Panel.Info", "ShowCDInfo"), None);
+            assert_eq!(db.get_i64("Panel.Info", "InfoUserNameFormat", -1), 14);
+            assert_eq!(db.get_string("Panel.Info", "InfoUserNameFormat"), None);
+            assert_eq!(db.get_i64("Panel.Info", "ComputerNameFormat", -1), -1);
+            assert_eq!(db.get_i64("Panel.Info", "UserNameFormat", -1), -1);
+            let loaded = InfoPanelSettings::load(&db);
+            assert!(loaded.show_power_status);
+            assert!(!loaded.show_cd_info);
+            assert_eq!(loaded.computer_name_format, 0);
+            assert_eq!(loaded.user_name_format, 14);
+
+            let mut cfg = Config::default();
+            cfg.info_panel.computer_name_format = 4;
+            cfg.info_panel.show_power_status = false;
+            cfg.info_panel.show_cd_info = true;
+            cfg.info_panel.user_name_format = 0;
+            cfg.read_info_panel(&db);
+            assert_eq!(cfg.info_panel.computer_name_format, 0);
+            assert!(cfg.info_panel.show_power_status);
+            assert!(!cfg.info_panel.show_cd_info);
+            assert_eq!(cfg.info_panel.user_name_format, 14);
+
+            cfg.info_panel.computer_name_format = 1;
+            cfg.info_panel.show_power_status = false;
+            cfg.info_panel.show_cd_info = true;
+            cfg.info_panel.user_name_format = 10;
+            cfg.write_info_panel(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(db.get_i64("Panel.Info", "InfoComputerNameFormat", -1), 1);
+            assert_eq!(db.get_i64("Panel.Info", "ShowPowerStatus", -1), 0);
+            assert_eq!(db.get_i64("Panel.Info", "ShowCDInfo", -1), 1);
+            assert_eq!(db.get_i64("Panel.Info", "InfoUserNameFormat", -1), 10);
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.info_panel.show_power_status = true;
+            shown.info_panel.show_cd_info = false;
+            shown.info_panel.computer_name_format = 0;
+            shown.info_panel.user_name_format = 14;
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(booted.info_panel.show_power_status);
+            assert!(!booted.info_panel.show_cd_info);
+            assert_eq!(booted.info_panel.computer_name_format, 0);
+            assert_eq!(booted.info_panel.user_name_format, 14);
+        }
+
+        assert_eq!(crate::platform::power_status(), None);
+        assert_eq!(crate::platform::cd_info(), None);
+
+        let computer = computer_name_items();
+        let user = user_name_items();
+        assert_eq!(computer.len(), 8);
+        assert_eq!(user.len(), 11);
+        assert_eq!(
+            computer.iter().map(|(value, _)| *value).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(
+            user.iter().map(|(value, _)| *value).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 6, 7, 8, 10, 12, 13, 14]
+        );
+        assert_eq!(computer[0].1, "NetBIOS");
+        assert_eq!(computer[4].1, "Physical NetBIOS");
+        assert_eq!(user[0].1, "Logon name");
+        assert_eq!(user[6].1, "User Principial Name");
+        assert_eq!(user[10].1, "Surname");
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(!app.config.info_panel.show_power_status);
+        assert!(app.config.info_panel.show_cd_info);
+        assert_eq!(app.config.info_panel.computer_name_format, 4);
+        assert_eq!(app.config.info_panel.user_name_format, 0);
+        crate::actions::run_menu(&mut app, "opt.info");
+        assert!(
+            app.modal.iter().all(|modal| !matches!(
+                modal,
+                crate::widgets::Modal::Ask(ask) if ask.id == "info"
+            )),
+            "opt.info must not push an info message"
+        );
+        let mut form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.info must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.info");
+        assert_eq!(form.title, crate::lang::msg("MConfigInfoPanelTitle"));
+        assert_eq!(form.title, "InfoPanel settings");
+        assert!(form.edits().is_empty());
+        assert_eq!(form.checks(), vec![false, true]);
+        assert_eq!(form.combos(), vec![4, 0]);
+        assert_eq!(form.fields.len(), 4);
+        let combos: Vec<(String, i64, Vec<(i64, String)>)> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Combo {
+                    label,
+                    value,
+                    items,
+                } => Some((label.clone(), *value, items.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(combos.len(), 2);
+        assert_eq!(combos[0].0, crate::lang::msg("MConfigInfoPanelCNTitle"));
+        assert_eq!(combos[0].0, "Computer &name format");
+        assert_eq!(combos[0].1, 4);
+        assert_eq!(combos[0].2, computer);
+        assert_eq!(combos[1].0, crate::lang::msg("MConfigInfoPanelUNTitle"));
+        assert_eq!(combos[1].0, "&User name format");
+        assert_eq!(combos[1].1, 0);
+        assert_eq!(combos[1].2, user);
+        assert_eq!(
+            check_field(&form, &crate::lang::msg("MConfigInfoPanelShowPowerStatus")),
+            (false, false)
+        );
+        assert_eq!(
+            check_field(&form, &crate::lang::msg("MConfigInfoPanelShowCDInfo")),
+            (true, false)
+        );
+        let shown_fields = format!("{:?}", form.fields);
+        assert!(
+            !shown_fields.contains("The info panel shows the current file"),
+            "{shown_fields}"
+        );
+
+        let area = ratatui::layout::Rect::new(0, 0, 120, 30);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("InfoPanel settings"), "{text}");
+        assert!(text.contains("Show power status"), "{text}");
+        assert!(text.contains("Show CD drive parameters"), "{text}");
+        assert!(text.contains("Computer name format"), "{text}");
+        assert!(text.contains("User name format"), "{text}");
+        assert!(text.contains("Physical NetBIOS"), "{text}");
+        assert!(text.contains("Logon name"), "{text}");
+        assert!(
+            !text.contains("The info panel shows the current file"),
+            "{text}"
+        );
+        assert!(!text.contains("&power"), "{text}");
+        assert!(!text.contains("&CD"), "{text}");
+
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(form.combos(), vec![5, 0]);
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        assert_eq!(form.combos(), vec![3, 0]);
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        for _ in 0..4 {
+            form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        }
+        assert_eq!(form.combos(), vec![3, 6]);
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        assert_eq!(form.combos(), vec![3, 3]);
+        match form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) {
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Form {
+                id,
+                texts,
+                checks,
+                combos,
+                button,
+            }) => {
+                assert_eq!(id, "opt.info");
+                assert!(texts.is_empty());
+                assert_eq!(checks, vec![false, true]);
+                assert_eq!(combos, vec![3, 3]);
+                assert_eq!(button, 0);
+            }
+            other => panic!("Enter on a combo must submit the form, got {other:?}"),
+        }
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.info".into(),
+                texts: Vec::new(),
+                checks: vec![true, false],
+                combos: vec![0, 14],
+                button: 1,
+            },
+        );
+        assert!(
+            !app.config.info_panel.show_power_status,
+            "Cancel writes nothing"
+        );
+        assert!(app.config.info_panel.show_cd_info);
+        assert_eq!(app.config.info_panel.computer_name_format, 4);
+        assert_eq!(app.config.info_panel.user_name_format, 0);
+
+        app.config.info_panel.show_power_status = true;
+        app.config.info_panel.show_cd_info = false;
+        app.config.info_panel.computer_name_format = 0;
+        app.config.info_panel.user_name_format = 14;
+        crate::actions::run_menu(&mut app, "opt.info");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.info must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.id, "opt.info");
+        assert_eq!(shown.title, crate::lang::msg("MConfigInfoPanelTitle"));
+        assert_eq!(shown.checks(), vec![true, false]);
+        assert_eq!(shown.combos(), vec![0, 14]);
+        assert!(shown.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Combo { label, value, items }
+                if label == "Computer &name format"
+                    && *value == 0
+                    && items.iter().any(|(item, text)| *item == 0 && text == "NetBIOS"))
+        }));
+    }
+
+    fn computer_name_items() -> Vec<(i64, String)> {
+        vec![
+            (0, crate::lang::msg("MConfigInfoPanelCNNetBIOS")),
+            (1, crate::lang::msg("MConfigInfoPanelCNDnsHostname")),
+            (2, crate::lang::msg("MConfigInfoPanelCNDnsDomain")),
+            (3, crate::lang::msg("MConfigInfoPanelCNDnsFullyQualified")),
+            (4, crate::lang::msg("MConfigInfoPanelCNPhysicalNetBIOS")),
+            (5, crate::lang::msg("MConfigInfoPanelCNPhysicalDnsHostname")),
+            (6, crate::lang::msg("MConfigInfoPanelCNPhysicalDnsDomain")),
+            (
+                7,
+                crate::lang::msg("MConfigInfoPanelCNPhysicalDnsFullyQualified"),
+            ),
+        ]
+    }
+
+    fn user_name_items() -> Vec<(i64, String)> {
+        vec![
+            (0, crate::lang::msg("MConfigInfoPanelUNLogon")),
+            (1, crate::lang::msg("MConfigInfoPanelUNFullyQualifiedDN")),
+            (2, crate::lang::msg("MConfigInfoPanelUNSamCompatible")),
+            (3, crate::lang::msg("MConfigInfoPanelUNDisplay")),
+            (6, crate::lang::msg("MConfigInfoPanelUNUniqueId")),
+            (7, crate::lang::msg("MConfigInfoPanelUNCanonical")),
+            (8, crate::lang::msg("MConfigInfoPanelUNUserPrincipal")),
+            (10, crate::lang::msg("MConfigInfoPanelUNServicePrincipal")),
+            (12, crate::lang::msg("MConfigInfoPanelUNDnsDomain")),
+            (13, crate::lang::msg("MConfigInfoPanelUNGivenName")),
+            (14, crate::lang::msg("MConfigInfoPanelUNSurname")),
+        ]
     }
 
     fn check_field(form: &crate::widgets::Form, label: &str) -> (bool, bool) {
