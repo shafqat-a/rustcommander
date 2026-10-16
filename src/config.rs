@@ -44,6 +44,9 @@ pub struct Config {
     /// Far panel rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub panel: PanelSettings,
+    /// Far tree rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub tree: TreeSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -111,6 +114,8 @@ pub(crate) const PANEL_KEY: &str = "Panel";
 pub(crate) const PANEL_LAYOUT_KEY: &str = "Panel.Layout";
 /// Far `NKeyInterface` (`Interface`).
 pub(crate) const INTERFACE_KEY: &str = "Interface";
+/// Far `NKeyPanelTree` (`Panel.Tree`).
+pub(crate) const PANEL_TREE_KEY: &str = "Panel.Tree";
 
 /// `old/far/elevation.hpp`: modify is bit 0, read is bit 1, privileges is bit 31.
 pub(crate) const ELEVATION_MODIFY: i64 = 1;
@@ -402,6 +407,49 @@ impl PanelSettings {
     }
 }
 
+/// Rows behind Options → Tree settings.
+/// `AutoChangeFolder` is 0 or 1. `MinTreeCount` is an integer.
+#[derive(Clone, Debug)]
+pub struct TreeSettings {
+    pub auto_change_folder: bool,
+    pub min_tree_count: i64,
+}
+
+impl Default for TreeSettings {
+    fn default() -> Self {
+        Self {
+            auto_change_folder: false,
+            min_tree_count: 4,
+        }
+    }
+}
+
+impl TreeSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            auto_change_folder: db.get_bool(PANEL_TREE_KEY, "AutoChangeFolder", false),
+            min_tree_count: db.get_i64(PANEL_TREE_KEY, "MinTreeCount", 4),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(PANEL_TREE_KEY, "AutoChangeFolder", self.auto_change_folder)?;
+        db.set_i64(PANEL_TREE_KEY, "MinTreeCount", self.min_tree_count)?;
+        Ok(())
+    }
+
+    /// The checkbox is `checks[0]`. The edit is `texts[0]`. A non-integer min count stores 0.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+        if let Some(value) = checks.first() {
+            self.auto_change_folder = *value;
+        }
+        self.min_tree_count = texts
+            .first()
+            .and_then(|text| text.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -437,6 +485,7 @@ impl Default for Config {
             auto_save: false,
             system: SystemSettings::default(),
             panel: PanelSettings::default(),
+            tree: TreeSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -493,6 +542,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     if let Some(db) = db {
         cfg.read_system(db);
         cfg.read_panel(db);
+        cfg.read_tree(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -547,6 +597,7 @@ fn save_with(
         .map_err(|err| err.to_string())?;
         cfg.write_system(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
+        cfg.write_tree(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -608,6 +659,14 @@ impl Config {
         panel.save(db)
     }
 
+    pub(crate) fn read_tree(&mut self, db: &crate::configdb::ConfigDb) {
+        self.tree = TreeSettings::load(db);
+    }
+
+    pub(crate) fn write_tree(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.tree.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -628,7 +687,7 @@ impl Config {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{load_with, save_with, Config, PanelSettings, SystemSettings};
+    use super::{load_with, save_with, Config, PanelSettings, SystemSettings, TreeSettings};
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
     };
@@ -1171,6 +1230,186 @@ mod tests {
         assert!(app.config.dirs_first);
         assert!(app.config.select_on_top);
         assert!(app.config.sort_groups);
+    }
+
+    #[test]
+    fn tree_settings() {
+        let scratch = Scratch::new("tree");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let settings = TreeSettings {
+                auto_change_folder: true,
+                min_tree_count: 7,
+            };
+            settings.save(&db).unwrap();
+            let TreeSettings {
+                auto_change_folder,
+                min_tree_count,
+            } = settings;
+            assert!(auto_change_folder);
+            assert_eq!(min_tree_count, 7);
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(
+                db.get_bool("Panel.Tree", "AutoChangeFolder", false),
+                "AutoChangeFolder must be stored, not the default"
+            );
+            assert_eq!(
+                db.get_string("Panel.Tree", "AutoChangeFolder"),
+                None,
+                "AutoChangeFolder is an integer, not text"
+            );
+            assert_eq!(
+                db.get_i64("Panel.Tree", "MinTreeCount", 4),
+                7,
+                "MinTreeCount must round-trip a value that is not the default"
+            );
+            assert_eq!(
+                db.get_string("Panel.Tree", "MinTreeCount"),
+                None,
+                "MinTreeCount is an integer, not text"
+            );
+            for name in [
+                "LocalDisk",
+                "LocalDiskTemplate",
+                "CDDisk",
+                "CDDiskTemplate",
+                "SaveLocalPath",
+                "NetDisk",
+                "NetPath",
+                "RemovableDisk",
+                "ExceptPath",
+                "TurnOffCompletely",
+                "TreeFileAttr",
+            ] {
+                assert_eq!(
+                    db.get_string("Panel.Tree", name),
+                    None,
+                    "tree settings must not store {name}"
+                );
+                assert_eq!(
+                    db.get_i64("Panel.Tree", name, -1),
+                    -1,
+                    "tree settings must not store {name}"
+                );
+            }
+            let loaded = TreeSettings::load(&db);
+            let TreeSettings {
+                auto_change_folder,
+                min_tree_count,
+            } = loaded;
+            assert!(auto_change_folder);
+            assert_eq!(min_tree_count, 7);
+
+            let mut cfg = Config::default();
+            cfg.read_tree(&db);
+            assert!(cfg.tree.auto_change_folder);
+            assert_eq!(cfg.tree.min_tree_count, 7);
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let defaults = TreeSettings::load(&empty);
+        assert!(!defaults.auto_change_folder);
+        assert_eq!(defaults.min_tree_count, 4);
+
+        let mut parsed = TreeSettings::default();
+        parsed.apply_form(&["nope".into()], &[true]);
+        assert!(parsed.auto_change_folder);
+        assert_eq!(parsed.min_tree_count, 0, "a non-integer min count stores 0");
+        parsed.save(&empty).unwrap();
+        assert!(empty.get_bool("Panel.Tree", "AutoChangeFolder", false));
+        assert_eq!(empty.get_i64("Panel.Tree", "MinTreeCount", 4), 0);
+
+        parsed.apply_form(&["  12 ".into()], &[false]);
+        assert!(!parsed.auto_change_folder);
+        assert_eq!(parsed.min_tree_count, 12);
+        parsed.save(&empty).unwrap();
+        let reopened = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        assert!(!reopened.get_bool("Panel.Tree", "AutoChangeFolder", true));
+        assert_eq!(reopened.get_i64("Panel.Tree", "MinTreeCount", 4), 12);
+
+        let json_path = scratch.0.join("boot.json");
+        save_with(None, &json_path, &Config::default()).unwrap();
+        let booted = load_with(Some(&reopened), &json_path);
+        assert!(
+            !booted.tree.auto_change_folder,
+            "AutoChangeFolder false survives load_with"
+        );
+        assert_eq!(booted.tree.min_tree_count, 12);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.tree.auto_change_folder = true;
+        app.config.tree.min_tree_count = 7;
+        crate::actions::run_menu(&mut app, "opt.tree");
+        assert!(
+            app.modal.iter().all(
+                |modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")
+            ),
+            "opt.tree must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.tree must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.tree");
+        assert_eq!(form.title, crate::lang::msg("MConfigTreeTitle"));
+        assert_eq!(
+            form.fields
+                .iter()
+                .filter(|field| matches!(field, crate::widgets::Field::Check { .. }))
+                .count(),
+            1,
+            "tree settings has one checkbox"
+        );
+        assert_eq!(
+            form.fields
+                .iter()
+                .filter(|field| matches!(field, crate::widgets::Field::Edit { .. }))
+                .count(),
+            1,
+            "tree settings has one edit"
+        );
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Check { label, value: true }
+                if label == &crate::lang::msg("MConfigTreeAutoChange"))
+        }));
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Label(text)
+                if text == &crate::lang::msg("MConfigTreeLabelMinFolder"))
+        }));
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Edit { value, .. } if value == "7")
+        }));
+        let shown = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Label(text) => text.clone(),
+                crate::widgets::Field::Edit { value, .. } => value.clone(),
+                crate::widgets::Field::Check { label, .. } => label.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for banned in ["CDDisk", "LocalDisk", "SaveLocalPath"] {
+            assert!(
+                !form.title.contains(banned) && !shown.contains(banned),
+                "tree settings must not contain {banned}"
+            );
+        }
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.tree".into(),
+                texts: vec!["3".into()],
+                checks: vec![false],
+                button: 1,
+            },
+        );
+        assert!(app.config.tree.auto_change_folder, "Cancel writes nothing");
+        assert_eq!(app.config.tree.min_tree_count, 7);
     }
 
     /// Form checks in dialog order. Index 6 is the limit checkbox. Index 0 is ShowHidden.

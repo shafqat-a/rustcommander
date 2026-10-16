@@ -1074,7 +1074,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `RealModeToDisplay`
 - [x] `Options::SystemSettings`
 - [x] `Options::PanelSettings`
-- [ ] `Options::TreeSettings`
+- [x] `Options::TreeSettings`
 - [ ] `Options::InterfaceSettings`
 - [ ] `msg`
 - [ ] `Options::AutoCompleteSettings`

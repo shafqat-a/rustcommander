@@ -103,7 +103,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         },
         "opt.system" => system_settings(app),
         "opt.panel" => panel_settings(app),
-        "opt.tree" => flags(app, "opt.tree", "Tree settings", vec![("&Open tree on the active panel", true)]),
+        "opt.tree" => tree_settings(app),
         "opt.interface" => flags(
             app,
             "opt.interface",
@@ -1158,6 +1158,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
                 let _ = app.config.write_panel(&db);
             }
         }
+        "opt.tree" => {
+            app.config.tree.apply_form(texts, checks);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_tree(&db);
+            }
+        }
         "opt.interface" => {
             app.config.show_clock = checks.first().copied().unwrap_or(true);
             app.config.show_keybar = checks.get(1).copied().unwrap_or(true);
@@ -1695,6 +1701,34 @@ pub(crate) fn apply_panel_flags(app: &mut App) {
     app.right.files.opt.show_hidden = hidden;
     app.left.files.reload(None);
     app.right.files.reload(None);
+}
+
+fn tree_settings(app: &mut App) {
+    let tree = &app.config.tree;
+    app.modal.push(Modal::Form(Form {
+        id: "opt.tree".into(),
+        title: crate::lang::msg("MConfigTreeTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            Field::Check {
+                label: crate::lang::msg("MConfigTreeAutoChange"),
+                value: tree.auto_change_folder,
+            },
+            Field::Label(crate::lang::msg("MConfigTreeLabelMinFolder")),
+            edit_field(tree.min_tree_count.to_string()),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
 }
 
 fn panel_settings(app: &mut App) {
