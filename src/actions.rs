@@ -102,17 +102,7 @@ pub fn run_menu(app: &mut App, id: &str) {
             Err(err) => warn(app, "Save setup", &err),
         },
         "opt.system" => system_settings(app),
-        "opt.panel" => flags(
-            app,
-            "opt.panel",
-            "Panel settings",
-            vec![
-                ("&Directories first", app.config.dirs_first),
-                ("Selected files &first", app.config.select_on_top),
-                ("Sort &groups", app.config.sort_groups),
-                ("Show &hidden files", app.active_side().files.opt.show_hidden),
-            ],
-        ),
+        "opt.panel" => panel_settings(app),
         "opt.tree" => flags(app, "opt.tree", "Tree settings", vec![("&Open tree on the active panel", true)]),
         "opt.interface" => flags(
             app,
@@ -1162,13 +1152,11 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
             }
         }
         "opt.panel" => {
-            app.config.dirs_first = checks.first().copied().unwrap_or(true);
-            app.config.select_on_top = checks.get(1).copied().unwrap_or(false);
-            app.config.sort_groups = checks.get(2).copied().unwrap_or(false);
-            let hidden = checks.get(3).copied().unwrap_or(false);
-            app.active_side_mut().files.opt.show_hidden = hidden;
-            app.apply_shared_flags();
-            app.active_side_mut().files.reload(None);
+            app.config.panel.apply_form(texts, checks);
+            apply_panel_flags(app);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_panel(&db);
+            }
         }
         "opt.interface" => {
             app.config.show_clock = checks.first().copied().unwrap_or(true);
@@ -1696,6 +1684,63 @@ fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
     panel.view = PanelView::Files;
     panel.tree = TreePanel::from_root(&path);
     app.push_folder_history(path);
+}
+
+pub(crate) fn apply_panel_flags(app: &mut App) {
+    app.config.select_folders = app.config.panel.select_folders;
+    let hidden = app.config.panel.show_hidden;
+    app.left.files.opt.show_hidden = hidden;
+    app.right.files.opt.show_hidden = hidden;
+    app.left.files.reload(None);
+    app.right.files.reload(None);
+}
+
+fn panel_settings(app: &mut App) {
+    let panel = &app.config.panel;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.panel".into(),
+        title: crate::lang::msg("MConfigPanelTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MConfigHidden", panel.show_hidden),
+            check("MConfigHighlight", panel.highlight),
+            check("MConfigSelectFolders", panel.select_folders),
+            check("MConfigRightClickSelect", panel.right_click_select),
+            check("MConfigSortFolderExt", panel.sort_folder_ext),
+            check("MConfigAllowReverseSort", panel.reverse_sort),
+            check("MConfigAutoUpdateLimit", panel.auto_update_limit != 0),
+            Field::Label(crate::lang::msg("MConfigAutoUpdateLimit2")),
+            edit_field(panel.auto_update_limit.to_string()),
+            check(
+                "MConfigAutoUpdateRemoteDrive",
+                panel.auto_update_remote_drive,
+            ),
+            check("MConfigShowColumns", panel.column_titles),
+            check("MConfigShowStatus", panel.status_line),
+            check("MConfigDetailedJunction", panel.detailed_junction),
+            check("MConfigShowTotal", panel.total_info),
+            check("MConfigShowFree", panel.free_info),
+            check("MConfigShowScrollbar", panel.scrollbar),
+            check("MConfigShowScreensNumber", panel.screens_number),
+            check("MConfigShowSortMode", panel.sort_mode),
+            check("MConfigShowDotsInRoot", panel.show_dots_in_root),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
 }
 
 fn system_settings(app: &mut App) {

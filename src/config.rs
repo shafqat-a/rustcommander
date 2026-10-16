@@ -41,6 +41,9 @@ pub struct Config {
     /// Far `System` and `System.Sort` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub system: SystemSettings,
+    /// Far panel rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub panel: PanelSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -102,6 +105,12 @@ pub struct UserItem {
 pub(crate) const SYSTEM_KEY: &str = "System";
 /// Far `NKeySystemSort` (`System.Sort`).
 pub(crate) const SYSTEM_SORT_KEY: &str = "System.Sort";
+/// Far `NKeyPanel` (`Panel`).
+pub(crate) const PANEL_KEY: &str = "Panel";
+/// Far `NKeyPanelLayout` (`Panel.Layout`).
+pub(crate) const PANEL_LAYOUT_KEY: &str = "Panel.Layout";
+/// Far `NKeyInterface` (`Interface`).
+pub(crate) const INTERFACE_KEY: &str = "Interface";
 
 /// `old/far/elevation.hpp`: modify is bit 0, read is bit 1, privileges is bit 31.
 pub(crate) const ELEVATION_MODIFY: i64 = 1;
@@ -263,6 +272,136 @@ pub(crate) fn parse_collation(text: &str) -> Option<i64> {
     }
 }
 
+/// Rows behind Options → Panel settings.
+/// Bools are 0 or 1. `AutoUpdateLimit` is an integer; 0 means off.
+#[derive(Clone, Debug)]
+pub struct PanelSettings {
+    pub show_hidden: bool,
+    pub highlight: bool,
+    pub select_folders: bool,
+    pub right_click_select: bool,
+    pub sort_folder_ext: bool,
+    pub reverse_sort: bool,
+    pub auto_update_limit: i64,
+    pub auto_update_remote_drive: bool,
+    pub column_titles: bool,
+    pub status_line: bool,
+    pub detailed_junction: bool,
+    pub total_info: bool,
+    pub free_info: bool,
+    pub scrollbar: bool,
+    pub screens_number: bool,
+    pub sort_mode: bool,
+    pub show_dots_in_root: bool,
+}
+
+impl Default for PanelSettings {
+    fn default() -> Self {
+        Self {
+            show_hidden: true,
+            highlight: true,
+            select_folders: false,
+            right_click_select: false,
+            sort_folder_ext: false,
+            reverse_sort: true,
+            auto_update_limit: 0,
+            auto_update_remote_drive: true,
+            column_titles: true,
+            status_line: true,
+            detailed_junction: false,
+            total_info: true,
+            free_info: false,
+            scrollbar: false,
+            screens_number: true,
+            sort_mode: true,
+            show_dots_in_root: false,
+        }
+    }
+}
+
+impl PanelSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            show_hidden: db.get_bool(PANEL_KEY, "ShowHidden", true),
+            highlight: db.get_bool(PANEL_KEY, "Highlight", true),
+            select_folders: db.get_bool(PANEL_KEY, "SelectFolders", false),
+            right_click_select: db.get_bool(PANEL_KEY, "RightClickSelect", false),
+            sort_folder_ext: db.get_bool(PANEL_KEY, "SortFolderExt", false),
+            reverse_sort: db.get_bool(PANEL_KEY, "ReverseSort", true),
+            auto_update_limit: db.get_i64(PANEL_KEY, "AutoUpdateLimit", 0),
+            auto_update_remote_drive: db.get_bool(SYSTEM_KEY, "AutoUpdateRemoteDrive", true),
+            column_titles: db.get_bool(PANEL_LAYOUT_KEY, "ColumnTitles", true),
+            status_line: db.get_bool(PANEL_LAYOUT_KEY, "StatusLine", true),
+            detailed_junction: db.get_bool(PANEL_LAYOUT_KEY, "DetailedJunction", false),
+            total_info: db.get_bool(PANEL_LAYOUT_KEY, "TotalInfo", true),
+            free_info: db.get_bool(PANEL_LAYOUT_KEY, "FreeInfo", false),
+            scrollbar: db.get_bool(PANEL_LAYOUT_KEY, "Scrollbar", false),
+            screens_number: db.get_bool(PANEL_LAYOUT_KEY, "ScreensNumber", true),
+            sort_mode: db.get_bool(PANEL_LAYOUT_KEY, "SortMode", true),
+            show_dots_in_root: db.get_bool(INTERFACE_KEY, "ShowDotsInRoot", false),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(PANEL_KEY, "ShowHidden", self.show_hidden)?;
+        db.set_bool(PANEL_KEY, "Highlight", self.highlight)?;
+        db.set_bool(PANEL_KEY, "SelectFolders", self.select_folders)?;
+        db.set_bool(PANEL_KEY, "RightClickSelect", self.right_click_select)?;
+        db.set_bool(PANEL_KEY, "SortFolderExt", self.sort_folder_ext)?;
+        db.set_bool(PANEL_KEY, "ReverseSort", self.reverse_sort)?;
+        db.set_i64(PANEL_KEY, "AutoUpdateLimit", self.auto_update_limit)?;
+        db.set_bool(
+            SYSTEM_KEY,
+            "AutoUpdateRemoteDrive",
+            self.auto_update_remote_drive,
+        )?;
+        db.set_bool(PANEL_LAYOUT_KEY, "ColumnTitles", self.column_titles)?;
+        db.set_bool(PANEL_LAYOUT_KEY, "StatusLine", self.status_line)?;
+        db.set_bool(
+            PANEL_LAYOUT_KEY,
+            "DetailedJunction",
+            self.detailed_junction,
+        )?;
+        db.set_bool(PANEL_LAYOUT_KEY, "TotalInfo", self.total_info)?;
+        db.set_bool(PANEL_LAYOUT_KEY, "FreeInfo", self.free_info)?;
+        db.set_bool(PANEL_LAYOUT_KEY, "Scrollbar", self.scrollbar)?;
+        db.set_bool(PANEL_LAYOUT_KEY, "ScreensNumber", self.screens_number)?;
+        db.set_bool(PANEL_LAYOUT_KEY, "SortMode", self.sort_mode)?;
+        db.set_bool(INTERFACE_KEY, "ShowDotsInRoot", self.show_dots_in_root)?;
+        Ok(())
+    }
+
+    /// Checks follow `Form::checks`, which skips the limit caption. The edit is `texts[0]`.
+    /// A clear limit checkbox stores 0 and ignores the edit.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.show_hidden = pick(0, self.show_hidden);
+        self.highlight = pick(1, self.highlight);
+        self.select_folders = pick(2, self.select_folders);
+        self.right_click_select = pick(3, self.right_click_select);
+        self.sort_folder_ext = pick(4, self.sort_folder_ext);
+        self.reverse_sort = pick(5, self.reverse_sort);
+        if !pick(6, self.auto_update_limit != 0) {
+            self.auto_update_limit = 0;
+        } else {
+            self.auto_update_limit = texts
+                .first()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+        }
+        self.auto_update_remote_drive = pick(7, self.auto_update_remote_drive);
+        self.column_titles = pick(8, self.column_titles);
+        self.status_line = pick(9, self.status_line);
+        self.detailed_junction = pick(10, self.detailed_junction);
+        self.total_info = pick(11, self.total_info);
+        self.free_info = pick(12, self.free_info);
+        self.scrollbar = pick(13, self.scrollbar);
+        self.screens_number = pick(14, self.screens_number);
+        self.sort_mode = pick(15, self.sort_mode);
+        self.show_dots_in_root = pick(16, self.show_dots_in_root);
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -284,7 +423,7 @@ impl Default for Config {
             confirm_delete: true,
             confirm_overwrite: true,
             use_trash: true,
-            select_folders: true,
+            select_folders: false,
             dirs_first: true,
             select_on_top: false,
             sort_groups: false,
@@ -297,6 +436,7 @@ impl Default for Config {
             color_scheme: "default".to_string(),
             auto_save: false,
             system: SystemSettings::default(),
+            panel: PanelSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -352,10 +492,12 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     let mut cfg = load_document(db, path);
     if let Some(db) = db {
         cfg.read_system(db);
+        cfg.read_panel(db);
     } else {
-        // No far.db: keep the dialog aligned with the fields delete and quit already use.
+        // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
         cfg.system.auto_save_setup = cfg.auto_save;
+        cfg.panel.select_folders = cfg.select_folders;
     }
     cfg
 }
@@ -404,6 +546,7 @@ fn save_with(
         )
         .map_err(|err| err.to_string())?;
         cfg.write_system(db).map_err(|err| err.to_string())?;
+        cfg.write_panel(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -449,6 +592,18 @@ impl Config {
         system.save(db)
     }
 
+    /// `select_folders` follows `SelectFolders`.
+    pub(crate) fn read_panel(&mut self, db: &crate::configdb::ConfigDb) {
+        self.panel = PanelSettings::load(db);
+        self.select_folders = self.panel.select_folders;
+    }
+
+    pub(crate) fn write_panel(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        let mut panel = self.panel.clone();
+        panel.select_folders = self.select_folders;
+        panel.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -469,7 +624,7 @@ impl Config {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{load_with, save_with, Config, SystemSettings};
+    use super::{load_with, save_with, Config, PanelSettings, SystemSettings};
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
     };
@@ -775,5 +930,217 @@ mod tests {
             unsupported
         );
         assert_eq!(crate::platform::elevate(1).unwrap_err().kind(), unsupported);
+    }
+
+    #[test]
+    fn panel_settings() {
+        let scratch = Scratch::new("panel");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let mut settings = PanelSettings::default();
+            settings.show_hidden = false;
+            settings.highlight = false;
+            settings.select_folders = true;
+            settings.auto_update_limit = 0;
+            settings.auto_update_remote_drive = false;
+            settings.column_titles = false;
+            settings.screens_number = false;
+            settings.show_dots_in_root = true;
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_i64("Panel", "AutoUpdateLimit", -1),
+                0,
+                "AutoUpdateLimit = 0 stays off after reopen"
+            );
+            assert_eq!(
+                db.get_string("Panel", "AutoUpdateLimit"),
+                None,
+                "the limit is an integer, not text"
+            );
+            assert!(
+                !db.get_bool("Panel", "ShowHidden", true),
+                "ShowHidden must round-trip a value that is not the default"
+            );
+            assert_eq!(db.get_string("Panel", "ShowHidden"), None);
+            assert!(!db.get_bool("Panel", "Highlight", true));
+            assert!(db.get_bool("Panel", "SelectFolders", false));
+            assert!(!db.get_bool("Panel", "RightClickSelect", true));
+            assert!(!db.get_bool("Panel", "SortFolderExt", true));
+            assert!(db.get_bool("Panel", "ReverseSort", false));
+            assert!(!db.get_bool("System", "AutoUpdateRemoteDrive", true));
+            assert!(!db.get_bool("Panel.Layout", "ColumnTitles", true));
+            assert!(db.get_bool("Panel.Layout", "StatusLine", false));
+            assert!(!db.get_bool("Panel.Layout", "DetailedJunction", true));
+            assert!(db.get_bool("Panel.Layout", "TotalInfo", false));
+            assert!(!db.get_bool("Panel.Layout", "FreeInfo", true));
+            assert!(!db.get_bool("Panel.Layout", "Scrollbar", true));
+            assert!(!db.get_bool("Panel.Layout", "ScreensNumber", true));
+            assert!(db.get_bool("Panel.Layout", "SortMode", false));
+            assert!(db.get_bool("Interface", "ShowDotsInRoot", false));
+            let loaded = PanelSettings::load(&db);
+            assert_eq!(loaded.auto_update_limit, 0);
+            assert!(!loaded.show_hidden);
+            assert!(loaded.select_folders);
+            assert!(!loaded.highlight);
+            assert!(!loaded.auto_update_remote_drive);
+            assert!(!loaded.column_titles);
+            assert!(!loaded.screens_number);
+            assert!(loaded.show_dots_in_root);
+            assert!(loaded.reverse_sort);
+            assert!(!loaded.free_info);
+
+            let mut cfg = Config::default();
+            cfg.select_folders = false;
+            cfg.read_panel(&db);
+            assert!(cfg.select_folders);
+            assert!(!cfg.panel.show_hidden);
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let mut cfg = Config::default();
+        assert!(!cfg.select_folders, "Far's default replaces the scaffold true");
+        cfg.select_folders = true;
+        cfg.read_panel(&empty);
+        assert!(!cfg.select_folders);
+        assert!(cfg.panel.show_hidden);
+        assert_eq!(cfg.panel.auto_update_limit, 0);
+        cfg.select_folders = true;
+        cfg.write_panel(&empty).unwrap();
+        assert!(empty.get_bool("Panel", "SelectFolders", false));
+        assert_eq!(empty.get_i64("Panel", "AutoUpdateLimit", -1), 0);
+
+        let mut limit = PanelSettings::default();
+        limit.auto_update_limit = 9;
+        limit.show_hidden = true;
+        let off = panel_checks(false);
+        limit.apply_form(&["88".into()], &off);
+        assert!(
+            !limit.show_hidden,
+            "a non-default ShowHidden must come from the form"
+        );
+        assert_eq!(
+            limit.auto_update_limit, 0,
+            "a clear limit checkbox stores 0 and ignores the edit"
+        );
+        limit.save(&empty).unwrap();
+        assert_eq!(empty.get_i64("Panel", "AutoUpdateLimit", -1), 0);
+        assert!(!empty.get_bool("Panel", "ShowHidden", true));
+
+        let mut on = off.clone();
+        on[6] = true;
+        limit.apply_form(&["40".into()], &on);
+        assert_eq!(limit.auto_update_limit, 40);
+        limit.apply_form(&["nope".into()], &on);
+        assert_eq!(limit.auto_update_limit, 0);
+        limit.apply_form(&["  15 ".into()], &on);
+        assert_eq!(limit.auto_update_limit, 15);
+        limit.save(&empty).unwrap();
+        let reopened = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        assert_eq!(reopened.get_i64("Panel", "AutoUpdateLimit", 0), 15);
+        limit.apply_form(&["15".into()], &off);
+        limit.save(&reopened).unwrap();
+        assert_eq!(
+            ConfigDb::open_at(&scratch.0.join("empty.db"))
+                .unwrap()
+                .get_i64("Panel", "AutoUpdateLimit", -1),
+            0
+        );
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        crate::actions::run_menu(&mut app, "opt.panel");
+        assert!(
+            app.modal.iter().all(
+                |modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")
+            ),
+            "opt.panel must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.panel must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.panel");
+        assert_eq!(form.title, crate::lang::msg("MConfigPanelTitle"));
+        for id in [
+            "MConfigHidden",
+            "MConfigHighlight",
+            "MConfigSelectFolders",
+            "MConfigRightClickSelect",
+            "MConfigSortFolderExt",
+            "MConfigAllowReverseSort",
+            "MConfigAutoUpdateLimit",
+            "MConfigAutoUpdateRemoteDrive",
+            "MConfigShowColumns",
+            "MConfigShowStatus",
+            "MConfigDetailedJunction",
+            "MConfigShowTotal",
+            "MConfigShowFree",
+            "MConfigShowScrollbar",
+            "MConfigShowScreensNumber",
+            "MConfigShowSortMode",
+            "MConfigShowDotsInRoot",
+        ] {
+            let text = crate::lang::msg(id);
+            assert!(
+                form.fields.iter().any(|field| {
+                    matches!(field, crate::widgets::Field::Check { label, .. } if label == &text)
+                }),
+                "missing checkbox {id}"
+            );
+        }
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Label(text) if text == &crate::lang::msg("MConfigAutoUpdateLimit2"))
+        }));
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Check { label, value: true } if label == &crate::lang::msg("MConfigHidden"))
+        }));
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Check { label, value: false } if label == &crate::lang::msg("MConfigSelectFolders"))
+        }));
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Check { label, value: false } if label == &crate::lang::msg("MConfigAutoUpdateLimit"))
+        }));
+        assert!(form.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Edit { value, .. } if value == "0")
+        }));
+        for label in [
+            "&Directories first",
+            "Selected files &first",
+            "Sort &groups",
+            "Show &hidden files",
+        ] {
+            assert!(
+                form.fields.iter().all(|field| {
+                    !matches!(field, crate::widgets::Field::Check { label: text, .. } if text == label)
+                }),
+                "panel settings no longer edits {label}"
+            );
+        }
+
+        app.left.files.opt.show_hidden = true;
+        app.right.files.opt.show_hidden = true;
+        app.config.panel.show_hidden = false;
+        app.config.panel.select_folders = true;
+        app.config.dirs_first = true;
+        app.config.select_on_top = true;
+        app.config.sort_groups = true;
+        crate::actions::apply_panel_flags(&mut app);
+        assert!(!app.left.files.opt.show_hidden);
+        assert!(!app.right.files.opt.show_hidden);
+        assert!(app.config.select_folders);
+        assert!(app.config.dirs_first);
+        assert!(app.config.select_on_top);
+        assert!(app.config.sort_groups);
+    }
+
+    /// Form checks in dialog order. Index 6 is the limit checkbox. Index 0 is ShowHidden.
+    fn panel_checks(limit_on: bool) -> Vec<bool> {
+        vec![
+            false, true, false, false, false, true, limit_on, true, true, true, false, true,
+            false, false, true, true, false,
+        ]
     }
 }
