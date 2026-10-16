@@ -1204,6 +1204,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_cmdline(db);
         cfg.read_autocomplete(db);
         cfg.read_info_panel(db);
+        ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -1445,14 +1446,49 @@ impl Config {
     }
 }
 
+pub(crate) const MASKS_KEY: &str = "Masks";
+pub(crate) const MASK_GROUP_ARC: &str = "*.zip,*.rar,*.[7bgxl]z,*.[bg]zip,*.tar,*.t[agbxl]z,*.z,*.ar[cj],*.r[0-9][0-9],*.a[0-9][0-9],*.bz2,*.cab,*.jar,*.lha,*.lzh,*.ha,*.ac[bei],*.pa[ck],*.rk,*.cpio,*.rpm,*.zoo,*.hqx,*.sit,*.ice,*.uc2,*.ain,*.imp,*.777,*.ufa,*.boa,*.bs[2a],*.sea,*.[ah]pk,*.ddi,*.x2,*.rkv,*.[lw]sz,*.h[ay]p,*.lim,*.sqz,*.chz,*.aa[br],*.zst";
+pub(crate) const MASK_GROUP_TEMP: &str = "*.bak,*.tmp";
+pub(crate) const MASK_GROUP_EXEC: &str = "*.exe,*.cmd,*.bat,*.com,%PATHEXT%";
+
+pub(crate) fn insert_mask_group(
+    db: &crate::configdb::ConfigDb,
+    name: &str,
+    masks: &str,
+) -> std::io::Result<()> {
+    db.set_string(MASKS_KEY, name, masks)
+}
+
+pub(crate) fn delete_mask_group(db: &crate::configdb::ConfigDb, name: &str) -> std::io::Result<()> {
+    db.delete_string(MASKS_KEY, name)
+}
+
+/// Ctrl+R. Rewrites `arc`, `temp`, and `exec`. Other names stay.
+pub(crate) fn restore_mask_groups(db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+    db.set_string(MASKS_KEY, "arc", MASK_GROUP_ARC)?;
+    db.set_string(MASKS_KEY, "temp", MASK_GROUP_TEMP)?;
+    db.set_string(MASKS_KEY, "exec", MASK_GROUP_EXEC)?;
+    Ok(())
+}
+
+fn ensure_default_mask_groups(db: &crate::configdb::ConfigDb) {
+    let Ok(rows) = db.list_strings(MASKS_KEY) else {
+        return;
+    };
+    if rows.is_empty() {
+        let _ = restore_mask_groups(db);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::{
-        load_with, save_with, AutoCompleteSettings, CmdlineSettings, Config, DialogSettings,
-        InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
-        PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
+        delete_mask_group, insert_mask_group, load_with, restore_mask_groups, save_with,
+        AutoCompleteSettings, CmdlineSettings, Config, DialogSettings, InfoPanelSettings,
+        InterfaceSettings, LanguageSettings, PanelSettings, PluginsManagerSettings, SystemSettings,
+        TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -4190,6 +4226,264 @@ mod tests {
                     && *value == 0
                     && items.iter().any(|(item, text)| *item == 0 && text == "NetBIOS"))
         }));
+    }
+
+    #[test]
+    fn mask_groups() {
+        const ARC: &str = "*.zip,*.rar,*.[7bgxl]z,*.[bg]zip,*.tar,*.t[agbxl]z,*.z,*.ar[cj],*.r[0-9][0-9],*.a[0-9][0-9],*.bz2,*.cab,*.jar,*.lha,*.lzh,*.ha,*.ac[bei],*.pa[ck],*.rk,*.cpio,*.rpm,*.zoo,*.hqx,*.sit,*.ice,*.uc2,*.ain,*.imp,*.777,*.ufa,*.boa,*.bs[2a],*.sea,*.[ah]pk,*.ddi,*.x2,*.rkv,*.[lw]sz,*.h[ay]p,*.lim,*.sqz,*.chz,*.aa[br],*.zst";
+        const TEMP: &str = "*.bak,*.tmp";
+        const EXEC: &str = "*.exe,*.cmd,*.bat,*.com,%PATHEXT%";
+
+        let scratch = Scratch::new("masks");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            insert_mask_group(&db, "mine", "*.mine").unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let stored = db
+                .get_string("Masks", "mine")
+                .expect("mine survives reopen");
+            let mut masks = crate::filemasks::FileMasks::new();
+            assert!(masks.set(&stored));
+            assert!(masks.compare("a.mine"));
+            assert!(!masks.compare("a.txt"));
+            delete_mask_group(&db, "mine").unwrap();
+            assert_eq!(db.get_string("Masks", "mine"), None);
+            // Ctrl+R writes the three defaults and does not remove other names.
+            restore_mask_groups(&db).unwrap();
+            assert_eq!(db.get_string("Masks", "exec").as_deref(), Some(EXEC));
+            assert_eq!(db.get_string("Masks", "temp").as_deref(), Some(TEMP));
+            assert_eq!(db.get_string("Masks", "arc").as_deref(), Some(ARC));
+            insert_mask_group(&db, "mine", "*.mine").unwrap();
+            restore_mask_groups(&db).unwrap();
+            assert_eq!(db.get_string("Masks", "mine").as_deref(), Some("*.mine"));
+            assert_eq!(db.get_string("Masks", "exec").as_deref(), Some(EXEC));
+            assert_eq!(db.get_string("Masks", "temp").as_deref(), Some(TEMP));
+            assert_eq!(db.get_string("Masks", "arc").as_deref(), Some(ARC));
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let _ = load_with(Some(&empty), &scratch.0.join("empty.json"));
+        assert_eq!(empty.get_string("Masks", "exec").as_deref(), Some(EXEC));
+        assert_eq!(empty.get_string("Masks", "temp").as_deref(), Some(TEMP));
+        assert_eq!(empty.get_string("Masks", "arc").as_deref(), Some(ARC));
+
+        let only_mine = ConfigDb::open_at(&scratch.0.join("mine.db")).unwrap();
+        insert_mask_group(&only_mine, "mine", "*.mine").unwrap();
+        let _ = load_with(Some(&only_mine), &scratch.0.join("mine.json"));
+        assert_eq!(
+            only_mine.get_string("Masks", "mine").as_deref(),
+            Some("*.mine")
+        );
+        assert_eq!(only_mine.get_string("Masks", "exec"), None);
+        assert_eq!(only_mine.get_string("Masks", "temp"), None);
+        assert_eq!(only_mine.get_string("Masks", "arc"), None);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        crate::actions::run_menu(&mut app, "opt.masks");
+        assert!(
+            app.modal.iter().all(|modal| match modal {
+                crate::widgets::Modal::Ask(ask) => {
+                    ask.id != "info" && ask.lines.iter().all(|line| !line.contains("<exec>"))
+                }
+                _ => true,
+            }),
+            "opt.masks must not push an info note about <exec> programs"
+        );
+        let menu = match app.modal.last() {
+            Some(crate::widgets::Modal::List(menu)) => menu,
+            other => panic!("opt.masks must push a menu, got {other:?}"),
+        };
+        assert_eq!(menu.id, "opt.masks");
+        assert_eq!(menu.title, crate::lang::msg("MMaskGroupTitle"));
+        assert_eq!(menu.title, "Groups of file masks");
+
+        let key = |base| crate::keys::Key::plain(base);
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(key(crate::keys::BaseKey::Insert)),
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("Ins must open an empty mask-group form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.masks.insert");
+        assert_eq!(form.title, crate::lang::msg("MMaskGroupTitle"));
+        let labels: Vec<String> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Label(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                crate::lang::msg("MMaskGroupName"),
+                crate::lang::msg("MMaskGroupMasks"),
+            ]
+        );
+        assert_eq!(form.edits(), vec![String::new(), String::new()]);
+        let buttons: Vec<String> = form
+            .buttons
+            .iter()
+            .map(|button| button.label.clone())
+            .collect();
+        assert_eq!(
+            buttons,
+            vec![crate::lang::msg("MOk"), crate::lang::msg("MCancel")]
+        );
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
+        );
+        assert!(matches!(
+            app.modal.last(),
+            Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.masks"
+        ));
+
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(key(crate::keys::BaseKey::F(7))),
+        );
+        let find = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("F7 must open the find-mask form, got {other:?}"),
+        };
+        assert_eq!(find.id, "opt.masks.find");
+        assert_eq!(find.title, crate::lang::msg("MFileFilterTitle"));
+        assert_eq!(find.title, "Filter");
+        assert!(find.fields.iter().any(|field| matches!(
+            field,
+            crate::widgets::Field::Label(text) if text == &crate::lang::msg("MMaskGroupFindMask")
+        )));
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
+        );
+
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key {
+                base: crate::keys::BaseKey::Char('r'),
+                ctrl: true,
+                alt: false,
+                shift: false,
+            }),
+        );
+        let ask = match app.modal.last() {
+            Some(crate::widgets::Modal::Ask(ask)) => ask,
+            other => panic!("Ctrl+R must ask before restoring defaults, got {other:?}"),
+        };
+        assert_eq!(ask.id, "opt.masks.restore");
+        assert_eq!(ask.title, crate::lang::msg("MMaskGroupTitle"));
+        assert_eq!(ask.lines, vec![crate::lang::msg("MMaskGroupRestore")]);
+        assert_eq!(
+            ask.buttons,
+            vec![crate::lang::msg("MYes"), crate::lang::msg("MCancel")]
+        );
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
+        );
+        assert!(matches!(
+            app.modal.last(),
+            Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.masks"
+        ));
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
+        );
+        assert!(app.modal.is_empty(), "Esc with no filter closes the menu");
+
+        let mut groups = crate::widgets::VMenu::new(
+            "opt.masks",
+            "Groups of file masks",
+            vec![
+                crate::widgets::VItem::item("mine", "mine", ""),
+                crate::widgets::VItem::item("arc", "arc", ""),
+            ],
+        );
+        groups.items[1].hidden = true;
+        groups.filtered = true;
+        groups.cursor = 0;
+        let cleared = groups.on_key(key(crate::keys::BaseKey::Enter));
+        assert!(matches!(cleared, crate::widgets::WidgetOut::Stay));
+        assert!(
+            !groups.filtered,
+            "Enter clears the filter and does not edit"
+        );
+        assert!(groups.items.iter().all(|item| !item.hidden));
+        groups.items[1].hidden = true;
+        groups.filtered = true;
+        let cleared = groups.on_key(key(crate::keys::BaseKey::F(10)));
+        assert!(matches!(cleared, crate::widgets::WidgetOut::Stay));
+        assert!(!groups.filtered);
+        groups.filtered = true;
+        let cleared = groups.on_key(key(crate::keys::BaseKey::Esc));
+        assert!(
+            matches!(cleared, crate::widgets::WidgetOut::Stay),
+            "Esc clears the filter instead of closing"
+        );
+        let closed = groups.on_key(key(crate::keys::BaseKey::Esc));
+        assert!(matches!(closed, crate::widgets::WidgetOut::Cancel));
+        let edited = groups.on_key(key(crate::keys::BaseKey::Enter));
+        assert!(matches!(
+            edited,
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Mask {
+                cmd: crate::widgets::MaskCmd::Edit
+            })
+        ));
+        let mut sort = crate::widgets::VMenu::new(
+            "sort",
+            "Sort",
+            vec![crate::widgets::VItem::item("name", "&Name", "")],
+        );
+        assert!(matches!(
+            sort.on_key(key(crate::keys::BaseKey::Enter)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Pick { .. })
+        ));
+        assert!(matches!(
+            sort.on_key(key(crate::keys::BaseKey::Insert)),
+            crate::widgets::WidgetOut::Stay
+        ));
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.modal.push(crate::widgets::Modal::List(groups));
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Mask {
+                cmd: crate::widgets::MaskCmd::Delete,
+            },
+        );
+        let ask = match app.modal.last() {
+            Some(crate::widgets::Modal::Ask(ask)) => ask,
+            other => panic!("Del must ask before deleting, got {other:?}"),
+        };
+        assert_eq!(ask.id, "opt.masks.delete");
+        assert_eq!(ask.title, crate::lang::msg("MMaskGroupTitle"));
+        assert_eq!(
+            ask.lines,
+            vec![crate::lang::msg("MMaskGroupAskDelete"), "mine".into()]
+        );
+        assert_eq!(
+            ask.buttons,
+            vec![crate::lang::msg("MDelete"), crate::lang::msg("MCancel")]
+        );
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Ask {
+                id: "opt.masks.delete".into(),
+                button: 1,
+            },
+        );
+        assert!(
+            matches!(app.modal.first(), Some(crate::widgets::Modal::List(menu)) if menu.items.iter().any(|item| item.id == "mine")),
+            "Cancel deletes nothing"
+        );
     }
 
     fn computer_name_items() -> Vec<(i64, String)> {

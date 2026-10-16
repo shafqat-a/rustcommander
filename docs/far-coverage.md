@@ -1081,7 +1081,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `Options::InfoPanelSettings`
 - [ ] `ApplyDefaultMaskGroups`
 - [ ] `FillMasksMenu`
-- [ ] `Options::MaskGroupsSettings`
+- [x] `Options::MaskGroupsSettings`
 - [ ] `SetPosition`
 - [ ] `Run`
 - [x] `Options::DialogSettings`

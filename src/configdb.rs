@@ -13,6 +13,8 @@ pub(crate) const DOCUMENT_NAME: &str = "json";
 
 const SET_VALUE: &str = "REPLACE INTO general_config (key, name, value) VALUES (?1, ?2, ?3)";
 const GET_VALUE: &str = "SELECT value FROM general_config WHERE key=?1 AND name=?2";
+const DELETE_VALUE: &str = "DELETE FROM general_config WHERE key=?1 AND name=?2";
+const LIST_VALUES: &str = "SELECT name, value FROM general_config WHERE key=?1";
 
 // Foreign keys are on before `table_keys` and `filetypes` so the root row and cascades stick.
 const SCHEMA: &str = "
@@ -48,16 +50,33 @@ impl ConfigDb {
     }
 
     pub fn get_string(&self, key: &str, name: &str) -> Option<String> {
-        let value = self.raw_value(key, name).ok()??;
-        match value {
-            rusqlite::types::Value::Text(text) => Some(text),
-            rusqlite::types::Value::Blob(bytes) => String::from_utf8(bytes).ok(),
-            _ => None,
-        }
+        string_value(self.raw_value(key, name).ok()??)
     }
 
     pub fn set_string(&self, key: &str, name: &str, value: &str) -> io::Result<()> {
         self.set_raw(key, name, value)
+    }
+
+    pub fn delete_string(&self, key: &str, name: &str) -> io::Result<()> {
+        self.conn
+            .execute(DELETE_VALUE, rusqlite::params![key, name])
+            .map_err(io_err)?;
+        Ok(())
+    }
+
+    /// String rows for one `general_config` key, in storage order. Integers are skipped.
+    pub fn list_strings(&self, key: &str) -> io::Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(LIST_VALUES).map_err(io_err)?;
+        let mut rows = stmt.query(rusqlite::params![key]).map_err(io_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(io_err)? {
+            let name: String = row.get(0).map_err(io_err)?;
+            let value: rusqlite::types::Value = row.get(1).map_err(io_err)?;
+            if let Some(text) = string_value(value) {
+                out.push((name, text));
+            }
+        }
+        Ok(out)
     }
 
     pub fn get_bool(&self, key: &str, name: &str, default: bool) -> bool {
@@ -144,6 +163,14 @@ impl ConfigDb {
             .execute(SET_VALUE, rusqlite::params![key, name, value])
             .map_err(io_err)?;
         Ok(())
+    }
+}
+
+fn string_value(value: rusqlite::types::Value) -> Option<String> {
+    match value {
+        rusqlite::types::Value::Text(text) => Some(text),
+        rusqlite::types::Value::Blob(bytes) => String::from_utf8(bytes).ok(),
+        _ => None,
     }
 }
 

@@ -892,21 +892,28 @@ fn draw_hmenu(menu: &HMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
 }
 
 fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
+    let shown: Vec<_> = menu.items.iter().filter(|item| !item.hidden).collect();
     let mut width = UnicodeWidthStr::width(menu.title.as_str()) as u16 + 4;
-    for item in &menu.items {
+    for item in &shown {
         let w = UnicodeWidthStr::width(item.label.as_str())
             + UnicodeWidthStr::width(item.accel.as_str())
             + 6;
         width = width.max(w as u16);
     }
     width = width.clamp(20, area.width.saturating_sub(2));
-    let height = (menu.items.len() as u16 + 2).clamp(3, area.height.saturating_sub(2));
+    let height = (shown.len() as u16 + 2).clamp(3, area.height.saturating_sub(2));
     let rect = interf::center(area, width, height);
     interf::fill(buf, rect, pal.hmenu);
     interf::box_single(buf, rect, pal.menu_box);
     interf::title_on_top(buf, rect, &menu.title, pal.menu_title);
     let rows = rect.height.saturating_sub(2) as usize;
-    for (i, item) in menu.items.iter().skip(menu.scroll).take(rows).enumerate() {
+    let visible_cursor = menu
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !item.hidden)
+        .position(|(index, _)| index == menu.cursor);
+    for (i, item) in shown.iter().skip(menu.scroll).take(rows).enumerate() {
         let y = rect.y + 1 + i as u16;
         if item.separator {
             interf::hline_single(
@@ -918,7 +925,7 @@ fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
             );
             continue;
         }
-        let selected = menu.scroll + i == menu.cursor;
+        let selected = visible_cursor == Some(menu.scroll + i);
         let style = if item.disabled {
             pal.dialog_disabled
         } else if selected {

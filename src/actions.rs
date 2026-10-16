@@ -122,11 +122,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.cmdline" => cmdline_settings(app),
         "opt.complete" => autocomplete_settings(app),
         "opt.info" => info_panel_settings(app),
-        "opt.masks" => info(
-            app,
-            "File mask groups",
-            "<exec> programs   <arc> archives   <dir> directories\nMasks: *.txt,*.md    exclude with |    example *|*.bak",
-        ),
+        "opt.masks" => mask_groups_menu(app),
         "opt.confirm" => flags(
             app,
             "opt.confirm",
@@ -144,10 +140,23 @@ pub fn run_menu(app: &mut App, id: &str) {
             "File descriptions",
             vec![("Read &descript.ion", app.config.read_descriptions)],
         ),
-        "opt.folderinfo" => info(app, "Folder information", "F3 on a directory counts its size. Descriptions live in descript.ion."),
-        "opt.viewer" => flags(app, "opt.viewer", "Viewer", vec![("&Wrap lines", app.config.viewer_wrap)]),
+        "opt.folderinfo" => info(
+            app,
+            "Folder information",
+            "F3 on a directory counts its size. Descriptions live in descript.ion.",
+        ),
+        "opt.viewer" => flags(
+            app,
+            "opt.viewer",
+            "Viewer",
+            vec![("&Wrap lines", app.config.viewer_wrap)],
+        ),
         "opt.editor" => editor_settings(app),
-        "opt.codepage" => info(app, "Code pages", "In the viewer, F8 switches UTF-8 and Latin-1."),
+        "opt.codepage" => info(
+            app,
+            "Code pages",
+            "In the viewer, F8 switches UTF-8 and Latin-1.",
+        ),
         "opt.colors" => color_menu(app),
         "opt.hilight" => hilight_menu(app),
         other => info(app, "Command", &format!("{other} is not available.")),
@@ -715,6 +724,7 @@ pub fn on_done(app: &mut App, done: Done) {
         Done::Menu { id } => run_menu(app, &id),
         Done::Pick { menu, item } => on_pick(app, &menu, &item),
         Done::Ask { id, button } => on_ask(app, &id, button),
+        Done::Mask { cmd } => mask_group_command(app, cmd),
         Done::Form {
             id,
             texts,
@@ -979,6 +989,20 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
                 jobs::resolve_conflict(t, choice);
             }
         }
+        "opt.masks.delete" if button == 0 => {
+            if let Some(name) = selected_mask_name(app) {
+                if let Ok(db) = crate::configdb::ConfigDb::open() {
+                    let _ = config::delete_mask_group(&db, &name);
+                    refill_mask_menu(app);
+                }
+            }
+        }
+        "opt.masks.restore" if button == 0 => {
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = config::restore_mask_groups(&db);
+                refill_mask_menu(app);
+            }
+        }
         "proc.kill" if button == 0 => {
             if let Some(pid) = app.active_side().procs.current().map(|p| p.pid) {
                 if let Err(err) = platform::process::terminate(pid) {
@@ -1226,6 +1250,23 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_info_panel(&db);
             }
         }
+        "opt.masks.insert" | "opt.masks.edit" => {
+            let name = texts.first().map(String::as_str).unwrap_or("");
+            let value = texts.get(1).map(String::as_str).unwrap_or("");
+            let old = if id == "opt.masks.edit" {
+                selected_mask_name(app)
+            } else {
+                None
+            };
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                if let Some(old) = old.as_deref() {
+                    let _ = config::delete_mask_group(&db, old);
+                }
+                let _ = config::insert_mask_group(&db, name, value);
+                refill_mask_menu(app);
+            }
+        }
+        "opt.masks.find" => apply_mask_filter(app, texts.first().map(String::as_str).unwrap_or("")),
         "opt.confirm" => {
             app.config.confirm_quit = checks.first().copied().unwrap_or(true);
             app.config.confirm_delete = checks.get(1).copied().unwrap_or(true);
@@ -2029,6 +2070,196 @@ fn info_panel_settings(app: &mut App) {
         focus: 0,
         button: 0,
     }));
+}
+
+fn mask_groups_menu(app: &mut App) {
+    let items = mask_group_items();
+    app.modal.push(Modal::List(VMenu::new(
+        "opt.masks",
+        &crate::lang::msg("MMaskGroupTitle"),
+        items,
+    )));
+}
+
+fn mask_group_command(app: &mut App, cmd: crate::widgets::MaskCmd) {
+    match cmd {
+        crate::widgets::MaskCmd::Insert => {
+            app.modal
+                .push(Modal::Form(mask_group_form("opt.masks.insert", "", "")));
+        }
+        crate::widgets::MaskCmd::Edit => {
+            let Some(name) = selected_mask_name(app) else {
+                return;
+            };
+            let value = existing_config_db()
+                .and_then(|db| db.get_string(config::MASKS_KEY, &name))
+                .unwrap_or_default();
+            app.modal.push(Modal::Form(mask_group_form(
+                "opt.masks.edit",
+                &name,
+                &value,
+            )));
+        }
+        crate::widgets::MaskCmd::Delete => {
+            let Some(name) = selected_mask_name(app) else {
+                return;
+            };
+            let title = crate::lang::msg("MMaskGroupTitle");
+            let question = crate::lang::msg("MMaskGroupAskDelete");
+            let delete = crate::lang::msg("MDelete");
+            let cancel = crate::lang::msg("MCancel");
+            ask(
+                app,
+                "opt.masks.delete",
+                &title,
+                vec![question, name],
+                &[&delete, &cancel],
+                false,
+            );
+        }
+        crate::widgets::MaskCmd::Restore => {
+            let title = crate::lang::msg("MMaskGroupTitle");
+            let question = crate::lang::msg("MMaskGroupRestore");
+            let yes = crate::lang::msg("MYes");
+            let cancel = crate::lang::msg("MCancel");
+            ask(
+                app,
+                "opt.masks.restore",
+                &title,
+                vec![question],
+                &[&yes, &cancel],
+                true,
+            );
+        }
+        crate::widgets::MaskCmd::Find => {
+            let title = crate::lang::msg("MFileFilterTitle");
+            let label = crate::lang::msg("MMaskGroupFindMask");
+            let ok = crate::lang::msg("MOk");
+            let cancel = crate::lang::msg("MCancel");
+            app.modal.push(Modal::Form(text_form(
+                "opt.masks.find",
+                &title,
+                &label,
+                "",
+                &ok,
+                &cancel,
+            )));
+        }
+    }
+}
+
+fn mask_group_form(id: &str, name: &str, masks: &str) -> Form {
+    Form {
+        id: id.into(),
+        title: crate::lang::msg("MMaskGroupTitle"),
+        warn: false,
+        width: 72,
+        fields: vec![
+            Field::Label(crate::lang::msg("MMaskGroupName")),
+            edit_field(name),
+            Field::Label(crate::lang::msg("MMaskGroupMasks")),
+            edit_field(masks),
+        ],
+        buttons: vec![
+            Button {
+                label: crate::lang::msg("MOk"),
+            },
+            Button {
+                label: crate::lang::msg("MCancel"),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }
+}
+
+fn apply_mask_filter(app: &mut App, typed: &str) {
+    let names: Vec<String> = mask_menu(app)
+        .map(|menu| menu.items.iter().map(|item| item.id.clone()).collect())
+        .unwrap_or_default();
+    let mut hide = Vec::with_capacity(names.len());
+    if let Some(db) = existing_config_db() {
+        for name in &names {
+            let stored = db.get_string(config::MASKS_KEY, name).unwrap_or_default();
+            let mut masks = crate::filemasks::FileMasks::new();
+            let show = masks.set(&stored) && masks.compare(typed);
+            hide.push(!show);
+        }
+    } else {
+        hide = vec![true; names.len()];
+    }
+    if let Some(menu) = mask_menu_mut(app) {
+        menu.apply_filter(&hide);
+    }
+}
+
+fn refill_mask_menu(app: &mut App) {
+    let Some(items) = mask_group_items_if_open() else {
+        return;
+    };
+    if let Some(menu) = mask_menu_mut(app) {
+        menu.replace_items(items);
+    }
+}
+
+fn mask_group_items() -> Vec<VItem> {
+    mask_group_items_if_open().unwrap_or_default()
+}
+
+fn mask_group_items_if_open() -> Option<Vec<VItem>> {
+    let db = existing_config_db()?;
+    let rows = db.list_strings(config::MASKS_KEY).ok()?;
+    Some(
+        rows.into_iter()
+            .map(|(name, value)| VItem::item(&name, &mask_group_label(&name, &value), ""))
+            .collect(),
+    )
+}
+
+fn mask_group_label(name: &str, value: &str) -> String {
+    let mut display: String = name.chars().take(10).collect();
+    while display.chars().count() < 10 {
+        display.push(' ');
+    }
+    // The menu painter treats '&' as a hotkey. Far shows it (`VMENU_SHOWAMPERSAND`).
+    format!(
+        "{} \u{2502} {}",
+        display.replace('&', "&&"),
+        value.replace('&', "&&")
+    )
+}
+
+/// Read `far.db` only when it already exists, so opening the menu does not create one.
+fn existing_config_db() -> Option<crate::configdb::ConfigDb> {
+    let path = platform::env::config_dir().join("far.db");
+    if !fs::exists(&path) {
+        return None;
+    }
+    crate::configdb::ConfigDb::open().ok()
+}
+
+fn mask_menu(app: &App) -> Option<&VMenu> {
+    app.modal.iter().find_map(|modal| match modal {
+        Modal::List(menu) if menu.id == "opt.masks" => Some(menu),
+        _ => None,
+    })
+}
+
+fn mask_menu_mut(app: &mut App) -> Option<&mut VMenu> {
+    app.modal.iter_mut().find_map(|modal| match modal {
+        Modal::List(menu) if menu.id == "opt.masks" => Some(menu),
+        _ => None,
+    })
+}
+
+fn selected_mask_name(app: &App) -> Option<String> {
+    let menu = mask_menu(app)?;
+    let item = menu.items.get(menu.cursor)?;
+    if item.separator || item.disabled {
+        None
+    } else {
+        Some(item.id.clone())
+    }
 }
 
 fn computer_name_items() -> Vec<(i64, String)> {

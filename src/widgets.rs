@@ -11,6 +11,8 @@ pub struct VItem {
     pub checked: bool,
     pub separator: bool,
     pub disabled: bool,
+    /// Far `MIF_HIDDEN`. Navigation and drawing skip it.
+    pub hidden: bool,
 }
 
 impl VItem {
@@ -22,6 +24,7 @@ impl VItem {
             checked: false,
             separator: false,
             disabled: false,
+            hidden: false,
         }
     }
     pub fn sep() -> Self {
@@ -32,6 +35,7 @@ impl VItem {
             checked: false,
             separator: true,
             disabled: true,
+            hidden: false,
         }
     }
     pub fn check(mut self, on: bool) -> Self {
@@ -51,6 +55,8 @@ pub struct VMenu {
     pub items: Vec<VItem>,
     pub cursor: usize,
     pub scroll: usize,
+    /// Far mask-group filter. Esc, F10, and Enter clear it instead of closing.
+    pub filtered: bool,
 }
 
 impl VMenu {
@@ -61,12 +67,18 @@ impl VMenu {
             items,
             cursor: 0,
             scroll: 0,
+            filtered: false,
         };
         menu.skip_to_enabled(1);
         menu
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        if self.id == "opt.masks" {
+            if let Some(out) = self.mask_groups_key(key) {
+                return out;
+            }
+        }
         match (key.ctrl, key.alt, key.shift, key.base) {
             (_, _, _, BaseKey::Esc) if !key.ctrl => WidgetOut::Cancel,
             (_, _, _, BaseKey::Up) => {
@@ -89,9 +101,16 @@ impl VMenu {
             }
             (_, _, _, BaseKey::Enter) => self.activate(),
             (_, _, _, BaseKey::Char(c)) if !key.ctrl => {
+                // Far's mask menu shows '&' literally instead of using it as a hotkey.
+                if self.id == "opt.masks" {
+                    return WidgetOut::Stay;
+                }
                 let want = c.to_ascii_lowercase();
                 if let Some(i) = self.items.iter().position(|it| {
-                    hotkey_char(&it.label) == Some(want) && !it.disabled && !it.separator
+                    hotkey_char(&it.label) == Some(want)
+                        && !it.disabled
+                        && !it.separator
+                        && !it.hidden
                 }) {
                     self.cursor = i;
                     return self.activate();
@@ -104,7 +123,11 @@ impl VMenu {
 
     pub fn click(&mut self, row: usize) -> WidgetOut {
         let idx = self.scroll + row;
-        if idx < self.items.len() && !self.items[idx].separator && !self.items[idx].disabled {
+        if idx < self.items.len()
+            && !self.items[idx].separator
+            && !self.items[idx].disabled
+            && !self.items[idx].hidden
+        {
             self.cursor = idx;
             self.activate()
         } else {
@@ -116,7 +139,7 @@ impl VMenu {
         let Some(item) = self.items.get(self.cursor) else {
             return WidgetOut::Cancel;
         };
-        if item.separator || item.disabled {
+        if item.separator || item.disabled || item.hidden {
             return WidgetOut::Stay;
         }
         WidgetOut::Done(Done::Pick {
@@ -139,7 +162,7 @@ impl VMenu {
                 i = 0;
             }
             let it = &self.items[i as usize];
-            if !it.separator && !it.disabled {
+            if !it.separator && !it.disabled && !it.hidden {
                 self.cursor = i as usize;
                 return;
             }
@@ -153,12 +176,80 @@ impl VMenu {
         if self
             .items
             .get(self.cursor)
-            .map(|i| !i.separator && !i.disabled)
+            .map(|i| !i.separator && !i.disabled && !i.hidden)
             .unwrap_or(false)
         {
             return;
         }
         self.move_cursor(dir);
+    }
+
+    /// Hide rows where `hide` is true. Does not unhide rows that already match.
+    pub fn apply_filter(&mut self, hide: &[bool]) {
+        for (item, hide) in self.items.iter_mut().zip(hide.iter().copied()) {
+            if hide {
+                item.hidden = true;
+            }
+        }
+        self.filtered = true;
+        self.skip_to_enabled(1);
+    }
+
+    /// Replace the rows after a mask-group write. Keeps the filter flag and the cursor index.
+    pub fn replace_items(&mut self, items: Vec<VItem>) {
+        let cursor = self.cursor;
+        self.items = items;
+        if self.items.is_empty() {
+            self.cursor = 0;
+            self.scroll = 0;
+            return;
+        }
+        self.cursor = cursor.min(self.items.len() - 1);
+        if self.scroll > self.cursor {
+            self.scroll = self.cursor;
+        }
+        self.skip_to_enabled(1);
+    }
+
+    fn mask_groups_key(&mut self, key: Key) -> Option<WidgetOut> {
+        let plain = !key.ctrl && !key.alt && !key.shift;
+        if self.filtered
+            && plain
+            && matches!(key.base, BaseKey::Esc | BaseKey::Enter | BaseKey::F(10))
+        {
+            self.filtered = false;
+            for item in &mut self.items {
+                item.hidden = false;
+            }
+            return Some(WidgetOut::Stay);
+        }
+        // Enter edits. It must not fall through to a pick, which would close the menu.
+        if matches!(key.base, BaseKey::Enter) {
+            if key.ctrl || key.alt || self.current_id().is_none() {
+                return Some(WidgetOut::Stay);
+            }
+            return Some(WidgetOut::Done(Done::Mask { cmd: MaskCmd::Edit }));
+        }
+        let cmd = match (key.ctrl, key.alt, key.shift, key.base) {
+            (false, false, false, BaseKey::Insert) => MaskCmd::Insert,
+            (false, false, false, BaseKey::Delete) => MaskCmd::Delete,
+            (false, false, false, BaseKey::F(4)) => MaskCmd::Edit,
+            (false, false, false, BaseKey::F(7)) => MaskCmd::Find,
+            (true, false, false, BaseKey::Char('r' | 'R')) => MaskCmd::Restore,
+            _ => return None,
+        };
+        if matches!(cmd, MaskCmd::Edit | MaskCmd::Delete) && self.current_id().is_none() {
+            return Some(WidgetOut::Stay);
+        }
+        Some(WidgetOut::Done(Done::Mask { cmd }))
+    }
+
+    fn current_id(&self) -> Option<String> {
+        let item = self.items.get(self.cursor)?;
+        if item.separator || item.disabled {
+            return None;
+        }
+        Some(item.id.clone())
     }
 
     pub fn ensure(&mut self, rows: usize) {
@@ -717,6 +808,15 @@ pub enum WidgetOut {
     Done(Done),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskCmd {
+    Insert,
+    Edit,
+    Delete,
+    Restore,
+    Find,
+}
+
 #[derive(Clone, Debug)]
 pub enum Done {
     Pick {
@@ -736,6 +836,10 @@ pub enum Done {
     Ask {
         id: String,
         button: usize,
+    },
+    /// `opt.masks` key. The menu stays open; the command pushes a form or confirm.
+    Mask {
+        cmd: MaskCmd,
     },
 }
 
