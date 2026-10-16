@@ -71,6 +71,18 @@ impl ConfigDb {
         self.set_raw(key, name, if value { 1i64 } else { 0i64 })
     }
 
+    /// Missing row, or a value that is not an integer, returns `default`.
+    pub fn get_i64(&self, key: &str, name: &str, default: i64) -> i64 {
+        match self.raw_value(key, name) {
+            Ok(Some(rusqlite::types::Value::Integer(value))) => value,
+            _ => default,
+        }
+    }
+
+    pub fn set_i64(&self, key: &str, name: &str, value: i64) -> io::Result<()> {
+        self.set_raw(key, name, value)
+    }
+
     pub fn import_scaffold_json(&self, json_path: &Path) -> io::Result<bool> {
         if self.imported() {
             return Ok(false);

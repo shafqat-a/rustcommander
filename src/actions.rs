@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::archive;
-use crate::config::{Config, HighlightRule, SortBy, UserItem};
+use crate::config::{self, Config, HighlightRule, SortBy, UserItem};
 use crate::editor::Editor;
 use crate::filelist::{self, Entry, FileList, Place};
 use crate::findfile::FindQuery;
@@ -101,16 +101,7 @@ pub fn run_menu(app: &mut App, id: &str) {
             Ok(()) => info(app, "Save setup", "Setup saved."),
             Err(err) => warn(app, "Save setup", &err),
         },
-        "opt.system" => flags(
-            app,
-            "opt.system",
-            "System settings",
-            vec![
-                ("&Use trash for delete", app.config.use_trash),
-                ("Select &folders", app.config.select_folders),
-                ("&Auto save setup", app.config.auto_save),
-            ],
-        ),
+        "opt.system" => system_settings(app),
         "opt.panel" => flags(
             app,
             "opt.panel",
@@ -1163,9 +1154,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
             open_editor(app, &path);
         }
         "opt.system" => {
-            app.config.use_trash = checks.first().copied().unwrap_or(false);
-            app.config.select_folders = checks.get(1).copied().unwrap_or(true);
-            app.config.auto_save = checks.get(2).copied().unwrap_or(true);
+            app.config.system.apply_form(texts, checks);
+            app.config.use_trash = app.config.system.delete_to_recycle_bin;
+            app.config.auto_save = app.config.system.auto_save_setup;
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_system(&db);
+            }
         }
         "opt.panel" => {
             app.config.dirs_first = checks.first().copied().unwrap_or(true);
@@ -1702,6 +1696,59 @@ fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
     panel.view = PanelView::Files;
     panel.tree = TreePanel::from_root(&path);
     app.push_folder_history(path);
+}
+
+fn system_settings(app: &mut App) {
+    let system = &app.config.system;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.system".into(),
+        title: crate::lang::msg("MConfigSystemTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MConfigRecycleBin", system.delete_to_recycle_bin),
+            check("MConfigSystemCopy", system.use_system_copy),
+            check("MConfigCopySharing", system.copy_opened),
+            check("MConfigScanJunction", system.scan_junction),
+            check("MConfigSaveHistory", system.save_history),
+            check("MConfigSaveFoldersHistory", system.save_folders_history),
+            check("MConfigSaveViewHistory", system.save_view_history),
+            check("MConfigRegisteredTypes", system.use_registered_types),
+            check("MConfigUpdateEnvironment", system.update_environment),
+            Field::Label(crate::lang::msg("MConfigElevation")),
+            check(
+                "MConfigElevationModify",
+                config::elevation_on(system.elevation_mode, config::ELEVATION_MODIFY),
+            ),
+            check(
+                "MConfigElevationRead",
+                config::elevation_on(system.elevation_mode, config::ELEVATION_READ),
+            ),
+            check(
+                "MConfigElevationUsePrivileges",
+                config::elevation_on(system.elevation_mode, config::ELEVATION_USE_PRIVILEGES),
+            ),
+            Field::Label(crate::lang::msg("MConfigSortingCollation")),
+            edit_field(config::collation_label(system.collation)),
+            check("MConfigSortingDigitsAsNumbers", system.digits_as_numbers),
+            check("MConfigSortingCase", system.case_sensitive),
+            check("MConfigAutoSave", system.auto_save_setup),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
 }
 
 fn flags(app: &mut App, id: &str, title: &str, rows: Vec<(&str, bool)>) {

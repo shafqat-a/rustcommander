@@ -18,3 +18,28 @@ pub mod security;
 pub fn init() {
     env::ensure_dirs();
 }
+
+/// Windows registered file types. The choice is stored; Linux cannot apply it.
+pub fn use_registered_types() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "registered file types are not available",
+    ))
+}
+
+/// Reload the process environment from the system. Linux cannot apply it.
+pub fn update_environment() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "environment update is not available",
+    ))
+}
+
+/// Raise the process with Far's elevation mode bits. Linux cannot apply it.
+pub fn elevate(mode: i64) -> std::io::Result<()> {
+    let _ = mode;
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "elevation is not available",
+    ))
+}

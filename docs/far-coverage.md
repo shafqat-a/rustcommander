@@ -1072,7 +1072,7 @@ Check it only after a Rust test locks that function's behavior.
 
 - [ ] `DisplayModeToReal`
 - [ ] `RealModeToDisplay`
-- [ ] `Options::SystemSettings`
+- [x] `Options::SystemSettings`
 - [ ] `Options::PanelSettings`
 - [ ] `Options::TreeSettings`
 - [ ] `Options::InterfaceSettings`
