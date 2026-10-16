@@ -104,16 +104,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.system" => system_settings(app),
         "opt.panel" => panel_settings(app),
         "opt.tree" => tree_settings(app),
-        "opt.interface" => flags(
-            app,
-            "opt.interface",
-            "Interface settings",
-            vec![
-                ("Show &clock", app.config.show_clock),
-                ("Show &key bar", app.config.show_keybar),
-                ("Use &mouse", app.config.use_mouse),
-            ],
-        ),
+        "opt.interface" => interface_settings(app),
         "opt.language" => info(app, "Languages", "The interface language is English."),
         "opt.plugcfg" | "opt.plugman" => flags(
             app,
@@ -1165,9 +1156,19 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
             }
         }
         "opt.interface" => {
-            app.config.show_clock = checks.first().copied().unwrap_or(true);
-            app.config.show_keybar = checks.get(1).copied().unwrap_or(true);
-            app.config.use_mouse = checks.get(2).copied().unwrap_or(true);
+            app.config.interface.apply_form(texts, checks);
+            app.config.show_clock = app.config.interface.clock;
+            app.config.show_keybar = app.config.interface.key_bar;
+            app.config.use_mouse = app.config.interface.mouse;
+            if app.config.interface.set_icon {
+                let _ = platform::set_console_icon(
+                    app.config.interface.icon_index,
+                    app.config.interface.set_admin_icon,
+                );
+            }
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_interface(&db);
+            }
         }
         "opt.plugman" => {
             app.config.plugin_temp = checks.first().copied().unwrap_or(true);
@@ -1701,6 +1702,60 @@ pub(crate) fn apply_panel_flags(app: &mut App) {
     app.right.files.opt.show_hidden = hidden;
     app.left.files.reload(None);
     app.right.files.reload(None);
+}
+
+fn interface_settings(app: &mut App) {
+    let show_clock = app.config.show_clock;
+    let use_mouse = app.config.use_mouse;
+    let show_keybar = app.config.show_keybar;
+    let ui = app.config.interface.clone();
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.interface".into(),
+        title: crate::lang::msg("MConfigInterfaceTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MConfigClock", show_clock),
+            check("MConfigMouse", use_mouse),
+            check("MConfigKeyBar", show_keybar),
+            check("MConfigMenuBar", ui.show_menu_bar),
+            check("MConfigSaver", ui.screen_saver),
+            edit_field(ui.screen_saver_time.to_string()),
+            Field::Label(crate::lang::msg("MConfigSaverMinutes")),
+            check("MConfigCopyTotal", ui.copy_show_total),
+            check("MConfigCopyTimeRule", ui.copy_time_rule != 0),
+            check("MConfigDeleteTotal", ui.del_show_total),
+            check("MConfigPgUpChangeDisk", ui.ctrl_pg_up),
+            check(
+                "MConfigUseVirtualTerminalForRendering",
+                ui.virtual_terminal_rendering,
+            ),
+            check(
+                "MConfigFullWidthAwareRendering",
+                ui.full_width_aware_rendering,
+            ),
+            check("MConfigClearType", ui.clear_type),
+            check("MConfigSetConsoleIcon", ui.set_icon),
+            edit_field(ui.icon_index.to_string()),
+            check("MConfigSetAdminConsoleIcon", ui.set_admin_icon),
+            Field::Label(crate::lang::msg("MConfigTitleAddons")),
+            edit_field(ui.title_addons),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
 }
 
 fn tree_settings(app: &mut App) {

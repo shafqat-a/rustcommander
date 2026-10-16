@@ -43,3 +43,12 @@ pub fn elevate(mode: i64) -> std::io::Result<()> {
         "elevation is not available",
     ))
 }
+
+/// Far console icon. Linux cannot apply it, and the terminal is left unchanged.
+pub fn set_console_icon(index: i64, admin: bool) -> std::io::Result<()> {
+    let _ = (index, admin);
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "console icon is not available",
+    ))
+}

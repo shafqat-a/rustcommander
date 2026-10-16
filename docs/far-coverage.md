@@ -1075,7 +1075,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `Options::SystemSettings`
 - [x] `Options::PanelSettings`
 - [x] `Options::TreeSettings`
-- [ ] `Options::InterfaceSettings`
+- [x] `Options::InterfaceSettings`
 - [ ] `msg`
 - [ ] `Options::AutoCompleteSettings`
 - [ ] `Options::InfoPanelSettings`

@@ -47,6 +47,9 @@ pub struct Config {
     /// Far tree rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub tree: TreeSettings,
+    /// Far interface rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub interface: InterfaceSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -114,6 +117,8 @@ pub(crate) const PANEL_KEY: &str = "Panel";
 pub(crate) const PANEL_LAYOUT_KEY: &str = "Panel.Layout";
 /// Far `NKeyInterface` (`Interface`).
 pub(crate) const INTERFACE_KEY: &str = "Interface";
+/// Far `NKeyScreen` (`Screen`).
+pub(crate) const SCREEN_KEY: &str = "Screen";
 /// Far `NKeyPanelTree` (`Panel.Tree`).
 pub(crate) const PANEL_TREE_KEY: &str = "Panel.Tree";
 
@@ -362,11 +367,7 @@ impl PanelSettings {
         )?;
         db.set_bool(PANEL_LAYOUT_KEY, "ColumnTitles", self.column_titles)?;
         db.set_bool(PANEL_LAYOUT_KEY, "StatusLine", self.status_line)?;
-        db.set_bool(
-            PANEL_LAYOUT_KEY,
-            "DetailedJunction",
-            self.detailed_junction,
-        )?;
+        db.set_bool(PANEL_LAYOUT_KEY, "DetailedJunction", self.detailed_junction)?;
         db.set_bool(PANEL_LAYOUT_KEY, "TotalInfo", self.total_info)?;
         db.set_bool(PANEL_LAYOUT_KEY, "FreeInfo", self.free_info)?;
         db.set_bool(PANEL_LAYOUT_KEY, "Scrollbar", self.scrollbar)?;
@@ -450,6 +451,158 @@ impl TreeSettings {
     }
 }
 
+/// Rows behind Options → Interface settings.
+/// Bools are 0 or 1. `ScreenSaverTime`, `CopyTimeRule`, and `IconIndex` are integers.
+/// A checked copy-time box stores 3. A clear box stores 0.
+#[derive(Clone, Debug)]
+pub struct InterfaceSettings {
+    pub clock: bool,
+    pub mouse: bool,
+    pub key_bar: bool,
+    pub show_menu_bar: bool,
+    pub screen_saver: bool,
+    pub screen_saver_time: i64,
+    pub copy_show_total: bool,
+    pub copy_time_rule: i64,
+    pub del_show_total: bool,
+    pub ctrl_pg_up: bool,
+    pub virtual_terminal_rendering: bool,
+    pub full_width_aware_rendering: bool,
+    pub clear_type: bool,
+    pub set_icon: bool,
+    pub icon_index: i64,
+    pub set_admin_icon: bool,
+    pub title_addons: String,
+}
+
+impl Default for InterfaceSettings {
+    fn default() -> Self {
+        Self {
+            clock: true,
+            mouse: true,
+            key_bar: true,
+            show_menu_bar: false,
+            screen_saver: false,
+            screen_saver_time: 5,
+            copy_show_total: true,
+            copy_time_rule: 3,
+            del_show_total: false,
+            ctrl_pg_up: true,
+            virtual_terminal_rendering: false,
+            full_width_aware_rendering: false,
+            clear_type: true,
+            set_icon: false,
+            icon_index: 0,
+            set_admin_icon: true,
+            title_addons: "%Ver %Platform %Admin".to_string(),
+        }
+    }
+}
+
+impl InterfaceSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            clock: db.get_bool(SCREEN_KEY, "Clock", true),
+            mouse: db.get_bool(INTERFACE_KEY, "Mouse", true),
+            key_bar: db.get_bool(SCREEN_KEY, "KeyBar", true),
+            show_menu_bar: db.get_bool(INTERFACE_KEY, "ShowMenuBar", false),
+            screen_saver: db.get_bool(SCREEN_KEY, "ScreenSaver", false),
+            screen_saver_time: db.get_i64(SCREEN_KEY, "ScreenSaverTime", 5),
+            copy_show_total: db.get_bool(INTERFACE_KEY, "CopyShowTotal", true),
+            copy_time_rule: db.get_i64(SYSTEM_KEY, "CopyTimeRule", 3),
+            del_show_total: db.get_bool(INTERFACE_KEY, "DelShowTotal", false),
+            ctrl_pg_up: db.get_bool(INTERFACE_KEY, "CtrlPgUp", true),
+            virtual_terminal_rendering: db.get_bool(
+                INTERFACE_KEY,
+                "VirtualTerminalRendering",
+                false,
+            ),
+            full_width_aware_rendering: db.get_bool(
+                INTERFACE_KEY,
+                "FullWidthAwareRendering",
+                false,
+            ),
+            clear_type: db.get_bool(INTERFACE_KEY, "ClearType", true),
+            set_icon: db.get_bool(INTERFACE_KEY, "SetIcon", false),
+            icon_index: db.get_i64(INTERFACE_KEY, "IconIndex", 0),
+            set_admin_icon: db.get_bool(INTERFACE_KEY, "SetAdminIcon", true),
+            title_addons: db
+                .get_string(INTERFACE_KEY, "TitleAddons")
+                .unwrap_or_else(|| "%Ver %Platform %Admin".to_string()),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(SCREEN_KEY, "Clock", self.clock)?;
+        db.set_bool(INTERFACE_KEY, "Mouse", self.mouse)?;
+        db.set_bool(SCREEN_KEY, "KeyBar", self.key_bar)?;
+        db.set_bool(INTERFACE_KEY, "ShowMenuBar", self.show_menu_bar)?;
+        db.set_bool(SCREEN_KEY, "ScreenSaver", self.screen_saver)?;
+        db.set_i64(SCREEN_KEY, "ScreenSaverTime", self.screen_saver_time)?;
+        db.set_bool(INTERFACE_KEY, "CopyShowTotal", self.copy_show_total)?;
+        db.set_i64(SYSTEM_KEY, "CopyTimeRule", self.copy_time_rule)?;
+        db.set_bool(INTERFACE_KEY, "DelShowTotal", self.del_show_total)?;
+        db.set_bool(INTERFACE_KEY, "CtrlPgUp", self.ctrl_pg_up)?;
+        db.set_bool(
+            INTERFACE_KEY,
+            "VirtualTerminalRendering",
+            self.virtual_terminal_rendering,
+        )?;
+        db.set_bool(
+            INTERFACE_KEY,
+            "FullWidthAwareRendering",
+            self.full_width_aware_rendering,
+        )?;
+        db.set_bool(INTERFACE_KEY, "ClearType", self.clear_type)?;
+        db.set_bool(INTERFACE_KEY, "SetIcon", self.set_icon)?;
+        db.set_i64(INTERFACE_KEY, "IconIndex", self.icon_index)?;
+        db.set_bool(INTERFACE_KEY, "SetAdminIcon", self.set_admin_icon)?;
+        db.set_string(INTERFACE_KEY, "TitleAddons", &self.title_addons)?;
+        Ok(())
+    }
+
+    /// Checks follow `Form::checks`, which skips captions.
+    /// Edits are saver time, icon index, then title addons.
+    /// Clearing the saver box does not change the time. A checked copy-time box stores 3.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        let number = |index: usize| {
+            texts
+                .get(index)
+                .and_then(|text| text.trim().parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        self.clock = pick(0, self.clock);
+        self.mouse = pick(1, self.mouse);
+        self.key_bar = pick(2, self.key_bar);
+        self.show_menu_bar = pick(3, self.show_menu_bar);
+        self.screen_saver = pick(4, self.screen_saver);
+        self.screen_saver_time = number(0);
+        self.copy_show_total = pick(5, self.copy_show_total);
+        self.copy_time_rule = if pick(6, self.copy_time_rule != 0) {
+            3
+        } else {
+            0
+        };
+        self.del_show_total = pick(7, self.del_show_total);
+        self.ctrl_pg_up = pick(8, self.ctrl_pg_up);
+        self.virtual_terminal_rendering = pick(9, self.virtual_terminal_rendering);
+        self.full_width_aware_rendering = pick(10, self.full_width_aware_rendering);
+        self.clear_type = pick(11, self.clear_type);
+        self.set_icon = pick(12, self.set_icon);
+        self.icon_index = number(1);
+        self.set_admin_icon = pick(13, self.set_admin_icon);
+        if let Some(text) = texts.get(2) {
+            self.title_addons = text.clone();
+        }
+    }
+}
+
+/// `0` and `1` are stored bools. `-1` means the row is missing.
+fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
+    db.get_i64(key, name, -1) != -1
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -486,6 +639,7 @@ impl Default for Config {
             system: SystemSettings::default(),
             panel: PanelSettings::default(),
             tree: TreeSettings::default(),
+            interface: InterfaceSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -543,11 +697,15 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_system(db);
         cfg.read_panel(db);
         cfg.read_tree(db);
+        cfg.read_interface(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
         cfg.system.auto_save_setup = cfg.auto_save;
         cfg.panel.select_folders = cfg.select_folders;
+        cfg.interface.clock = cfg.show_clock;
+        cfg.interface.key_bar = cfg.show_keybar;
+        cfg.interface.mouse = cfg.use_mouse;
     }
     cfg
 }
@@ -598,6 +756,7 @@ fn save_with(
         cfg.write_system(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
         cfg.write_tree(db).map_err(|err| err.to_string())?;
+        cfg.write_interface(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -667,6 +826,36 @@ impl Config {
         self.tree.save(db)
     }
 
+    /// Stored `Clock`, `KeyBar`, and `Mouse` replace the live flags.
+    /// A missing row keeps the scaffold flag and copies it into the dialog.
+    pub(crate) fn read_interface(&mut self, db: &crate::configdb::ConfigDb) {
+        self.interface = InterfaceSettings::load(db);
+        if interface_row_stored(db, SCREEN_KEY, "Clock") {
+            self.show_clock = self.interface.clock;
+        } else {
+            self.interface.clock = self.show_clock;
+        }
+        if interface_row_stored(db, SCREEN_KEY, "KeyBar") {
+            self.show_keybar = self.interface.key_bar;
+        } else {
+            self.interface.key_bar = self.show_keybar;
+        }
+        if interface_row_stored(db, INTERFACE_KEY, "Mouse") {
+            self.use_mouse = self.interface.mouse;
+        } else {
+            self.interface.mouse = self.use_mouse;
+        }
+    }
+
+    /// `Clock`, `KeyBar`, and `Mouse` are written from the live flags.
+    pub(crate) fn write_interface(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        let mut interface = self.interface.clone();
+        interface.clock = self.show_clock;
+        interface.key_bar = self.show_keybar;
+        interface.mouse = self.use_mouse;
+        interface.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -687,7 +876,10 @@ impl Config {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{load_with, save_with, Config, PanelSettings, SystemSettings, TreeSettings};
+    use super::{
+        load_with, save_with, Config, InterfaceSettings, PanelSettings, SystemSettings,
+        TreeSettings,
+    };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
     };
@@ -1065,7 +1257,10 @@ mod tests {
 
         let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
         let mut cfg = Config::default();
-        assert!(!cfg.select_folders, "Far's default replaces the scaffold true");
+        assert!(
+            !cfg.select_folders,
+            "Far's default replaces the scaffold true"
+        );
         cfg.select_folders = true;
         cfg.read_panel(&empty);
         assert!(!cfg.select_folders);
@@ -1145,9 +1340,9 @@ mod tests {
         let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
         crate::actions::run_menu(&mut app, "opt.panel");
         assert!(
-            app.modal.iter().all(
-                |modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")
-            ),
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
             "opt.panel must not push an info message"
         );
         let form = match app.modal.last() {
@@ -1344,9 +1539,9 @@ mod tests {
         app.config.tree.min_tree_count = 7;
         crate::actions::run_menu(&mut app, "opt.tree");
         assert!(
-            app.modal.iter().all(
-                |modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")
-            ),
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
             "opt.tree must not push an info message"
         );
         let form = match app.modal.last() {
@@ -1412,11 +1607,425 @@ mod tests {
         assert_eq!(app.config.tree.min_tree_count, 7);
     }
 
+    #[test]
+    fn interface_settings() {
+        let scratch = Scratch::new("interface");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let mut settings = InterfaceSettings::default();
+            settings.clock = false;
+            settings.mouse = false;
+            settings.key_bar = false;
+            settings.show_menu_bar = true;
+            settings.screen_saver = true;
+            settings.screen_saver_time = 12;
+            settings.copy_show_total = false;
+            settings.copy_time_rule = 3;
+            settings.del_show_total = true;
+            settings.ctrl_pg_up = false;
+            settings.virtual_terminal_rendering = true;
+            settings.full_width_aware_rendering = true;
+            settings.clear_type = false;
+            settings.set_icon = true;
+            settings.icon_index = 4;
+            settings.set_admin_icon = false;
+            settings.title_addons = "rc".into();
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(
+                !db.get_bool("Screen", "Clock", true),
+                "Clock must be stored, not the default"
+            );
+            assert_eq!(db.get_string("Screen", "Clock"), None);
+            assert_eq!(db.get_i64("Interface", "Clock", -1), -1);
+            assert!(
+                !db.get_bool("Interface", "Mouse", true),
+                "Mouse must be stored, not the default"
+            );
+            assert_eq!(db.get_i64("Screen", "Mouse", -1), -1);
+            assert!(
+                !db.get_bool("Screen", "KeyBar", true),
+                "KeyBar must round-trip a value that is not the default"
+            );
+            assert_eq!(db.get_string("Screen", "KeyBar"), None);
+            assert_eq!(db.get_i64("Screen", "ShowKeyBar", -1), -1);
+            assert_eq!(db.get_i64("Interface", "KeyBar", -1), -1);
+            assert!(db.get_bool("Interface", "ShowMenuBar", false));
+            assert!(db.get_bool("Screen", "ScreenSaver", false));
+            assert_eq!(
+                db.get_i64("Screen", "ScreenSaverTime", 5),
+                12,
+                "ScreenSaverTime must round-trip a value other than 5"
+            );
+            assert_eq!(db.get_string("Screen", "ScreenSaverTime"), None);
+            assert!(!db.get_bool("Interface", "CopyShowTotal", true));
+            assert_eq!(db.get_i64("System", "CopyTimeRule", 0), 3);
+            assert_eq!(db.get_string("System", "CopyTimeRule"), None);
+            assert!(db.get_bool("Interface", "DelShowTotal", false));
+            assert_eq!(
+                db.get_i64("Interface", "ShowTotal", -1),
+                -1,
+                "delete ShowTotal is DelShowTotal, not ShowTotal"
+            );
+            assert_eq!(db.get_i64("Panel.Layout", "TotalInfo", -1), -1);
+            assert!(!db.get_bool("Interface", "CtrlPgUp", true));
+            assert_eq!(db.get_i64("Interface", "PgUpChangeDisk", -1), -1);
+            assert!(db.get_bool("Interface", "VirtualTerminalRendering", false));
+            assert!(db.get_bool("Interface", "FullWidthAwareRendering", false));
+            assert!(!db.get_bool("Interface", "ClearType", true));
+            assert!(db.get_bool("Interface", "SetIcon", false));
+            assert_eq!(db.get_i64("Interface", "IconIndex", 0), 4);
+            assert_eq!(db.get_string("Interface", "IconIndex"), None);
+            assert!(!db.get_bool("Interface", "SetAdminIcon", true));
+            assert_eq!(
+                db.get_string("Interface", "TitleAddons").as_deref(),
+                Some("rc")
+            );
+            assert_eq!(db.get_string("Interface", "strTitleAddons"), None);
+            assert_eq!(db.get_i64("Interface", "ShowDotsInRoot", -1), -1);
+
+            let loaded = InterfaceSettings::load(&db);
+            assert!(!loaded.clock);
+            assert!(!loaded.mouse);
+            assert!(!loaded.key_bar);
+            assert!(loaded.show_menu_bar);
+            assert!(loaded.screen_saver);
+            assert_eq!(loaded.screen_saver_time, 12);
+            assert!(!loaded.copy_show_total);
+            assert_eq!(loaded.copy_time_rule, 3);
+            assert!(loaded.del_show_total);
+            assert!(!loaded.ctrl_pg_up);
+            assert!(loaded.virtual_terminal_rendering);
+            assert!(loaded.full_width_aware_rendering);
+            assert!(!loaded.clear_type);
+            assert!(loaded.set_icon);
+            assert_eq!(loaded.icon_index, 4);
+            assert!(!loaded.set_admin_icon);
+            assert_eq!(loaded.title_addons, "rc");
+
+            let mut cfg = Config::default();
+            cfg.show_clock = true;
+            cfg.show_keybar = true;
+            cfg.use_mouse = true;
+            cfg.read_interface(&db);
+            assert!(!cfg.show_clock, "Clock false sets the live flag");
+            assert!(!cfg.show_keybar, "KeyBar false sets the live flag");
+            assert!(!cfg.use_mouse, "Mouse false sets the live flag");
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let defaults = InterfaceSettings::load(&empty);
+        assert!(defaults.clock);
+        assert!(defaults.mouse);
+        assert!(defaults.key_bar);
+        assert!(!defaults.show_menu_bar);
+        assert!(!defaults.screen_saver);
+        assert_eq!(defaults.screen_saver_time, 5);
+        assert!(defaults.copy_show_total);
+        assert_eq!(defaults.copy_time_rule, 3);
+        assert!(!defaults.del_show_total);
+        assert!(defaults.ctrl_pg_up);
+        assert!(!defaults.virtual_terminal_rendering);
+        assert!(!defaults.full_width_aware_rendering);
+        assert!(defaults.clear_type);
+        assert!(!defaults.set_icon);
+        assert_eq!(defaults.icon_index, 0);
+        assert!(defaults.set_admin_icon);
+        assert_eq!(defaults.title_addons, "%Ver %Platform %Admin");
+
+        let mut cfg = Config::default();
+        cfg.show_clock = false;
+        cfg.show_keybar = false;
+        cfg.use_mouse = false;
+        cfg.read_interface(&empty);
+        assert!(
+            !cfg.show_clock,
+            "a missing Clock row keeps the scaffold flag"
+        );
+        assert!(!cfg.show_keybar);
+        assert!(!cfg.use_mouse);
+        assert!(!cfg.interface.clock);
+        assert!(!cfg.interface.key_bar);
+        assert!(!cfg.interface.mouse);
+
+        cfg.show_clock = true;
+        cfg.show_keybar = false;
+        cfg.use_mouse = true;
+        cfg.interface.clock = false;
+        cfg.interface.key_bar = true;
+        cfg.interface.mouse = false;
+        cfg.interface.screen_saver_time = 12;
+        cfg.write_interface(&empty).unwrap();
+        assert!(
+            empty.get_bool("Screen", "Clock", false),
+            "Clock is stored from the live flag"
+        );
+        assert!(
+            !empty.get_bool("Screen", "KeyBar", true),
+            "KeyBar is stored from the live flag"
+        );
+        assert!(
+            empty.get_bool("Interface", "Mouse", false),
+            "Mouse is stored from the live flag"
+        );
+        assert_eq!(empty.get_i64("Screen", "ScreenSaverTime", 5), 12);
+
+        let mut rule = InterfaceSettings::default();
+        rule.copy_time_rule = 7;
+        rule.screen_saver = true;
+        rule.screen_saver_time = 9;
+        let mut on = interface_checks(true);
+        rule.apply_form(&["  12 ".into(), "  4 ".into(), "addon".into()], &on);
+        assert_eq!(
+            rule.copy_time_rule, 3,
+            "a checked copy-time box is stored as 3"
+        );
+        assert_eq!(rule.screen_saver_time, 12);
+        assert_eq!(rule.icon_index, 4);
+        assert_eq!(rule.title_addons, "addon");
+        assert!(rule.screen_saver);
+        rule.save(&empty).unwrap();
+        assert_eq!(empty.get_i64("System", "CopyTimeRule", 0), 3);
+        assert_eq!(empty.get_string("System", "CopyTimeRule"), None);
+
+        on[6] = false;
+        on[4] = false;
+        rule.apply_form(&["12".into(), "4".into(), "addon".into()], &on);
+        assert_eq!(
+            rule.copy_time_rule, 0,
+            "a clear copy-time box is stored as 0"
+        );
+        assert!(
+            !rule.screen_saver,
+            "clearing the saver box does not zero the time"
+        );
+        assert_eq!(rule.screen_saver_time, 12);
+        rule.save(&empty).unwrap();
+        assert_eq!(empty.get_i64("System", "CopyTimeRule", 3), 0);
+        assert_eq!(empty.get_i64("Screen", "ScreenSaverTime", 5), 12);
+        assert!(!empty.get_bool("Screen", "ScreenSaver", true));
+
+        rule.apply_form(&["nope".into(), "nope".into(), "addon".into()], &on);
+        assert_eq!(rule.screen_saver_time, 0);
+        assert_eq!(rule.icon_index, 0);
+
+        let json_path = scratch.0.join("boot.json");
+        let mut shown = Config::default();
+        shown.show_clock = true;
+        shown.show_keybar = true;
+        shown.use_mouse = true;
+        save_with(None, &json_path, &shown).unwrap();
+        let stored = ConfigDb::open_at(&path).unwrap();
+        let booted = load_with(Some(&stored), &json_path);
+        assert!(!booted.show_clock);
+        assert!(!booted.show_keybar);
+        assert!(!booted.use_mouse);
+        assert_eq!(booted.interface.screen_saver_time, 12);
+
+        let dir = scratch.0.join("files");
+        crate::platform::fs::create_dir(&dir).unwrap();
+        crate::platform::fs::write_bytes(&dir.join("hello.txt"), b"hi").unwrap();
+        let mut app = crate::state::App::fresh(dir.clone(), dir.clone());
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("hello.txt"), "{text}");
+        assert!(text.contains("Help"), "{text}");
+        assert!(text.contains("UserMn"), "{text}");
+        assert!(crate::draw::layout(&app, area).keybar.is_some());
+
+        app.config.read_interface(&stored);
+        assert!(
+            !app.config.show_keybar,
+            "ShowKeyBar false is applied through the setting"
+        );
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let hidden = buffer_text(&buf);
+        assert!(hidden.contains("hello.txt"), "{hidden}");
+        assert!(
+            crate::draw::layout(&app, area).keybar.is_none(),
+            "ShowKeyBar false hides the key bar"
+        );
+        assert!(!hidden.contains("UserMn"), "{hidden}");
+
+        let mut flipped = booted;
+        flipped.show_keybar = true;
+        flipped.interface.key_bar = false;
+        save_with(Some(&stored), &json_path, &flipped).unwrap();
+        assert!(
+            stored.get_bool("Screen", "KeyBar", false),
+            "after sync, KeyBar is written from the live flag"
+        );
+
+        let err = crate::platform::set_console_icon(4, true).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(crate::platform::set_console_icon(0, false).is_err());
+
+        app.config.show_clock = false;
+        app.config.use_mouse = false;
+        app.config.show_keybar = false;
+        app.config.interface.clock = true;
+        app.config.interface.mouse = true;
+        app.config.interface.key_bar = true;
+        app.config.interface.show_menu_bar = true;
+        app.config.interface.screen_saver = true;
+        app.config.interface.screen_saver_time = 12;
+        app.config.interface.copy_show_total = false;
+        app.config.interface.copy_time_rule = 0;
+        app.config.interface.del_show_total = true;
+        app.config.interface.ctrl_pg_up = false;
+        app.config.interface.virtual_terminal_rendering = true;
+        app.config.interface.full_width_aware_rendering = true;
+        app.config.interface.clear_type = false;
+        app.config.interface.set_icon = true;
+        app.config.interface.icon_index = 4;
+        app.config.interface.set_admin_icon = false;
+        app.config.interface.title_addons = "addon".into();
+        crate::actions::run_menu(&mut app, "opt.interface");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.interface must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.interface must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.interface");
+        assert_eq!(form.title, crate::lang::msg("MConfigInterfaceTitle"));
+        let checks: Vec<(String, bool)> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            checks,
+            vec![
+                (crate::lang::msg("MConfigClock"), false),
+                (crate::lang::msg("MConfigMouse"), false),
+                (crate::lang::msg("MConfigKeyBar"), false),
+                (crate::lang::msg("MConfigMenuBar"), true),
+                (crate::lang::msg("MConfigSaver"), true),
+                (crate::lang::msg("MConfigCopyTotal"), false),
+                (crate::lang::msg("MConfigCopyTimeRule"), false),
+                (crate::lang::msg("MConfigDeleteTotal"), true),
+                (crate::lang::msg("MConfigPgUpChangeDisk"), false),
+                (
+                    crate::lang::msg("MConfigUseVirtualTerminalForRendering"),
+                    true
+                ),
+                (crate::lang::msg("MConfigFullWidthAwareRendering"), true),
+                (crate::lang::msg("MConfigClearType"), false),
+                (crate::lang::msg("MConfigSetConsoleIcon"), true),
+                (crate::lang::msg("MConfigSetAdminConsoleIcon"), false),
+            ]
+        );
+        let edits: Vec<&str> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Edit { value, .. } => Some(value.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits, vec!["12", "4", "addon"]);
+        let time_at = form
+            .fields
+            .iter()
+            .position(
+                |field| matches!(field, crate::widgets::Field::Edit { value, .. } if value == "12"),
+            )
+            .unwrap();
+        assert!(matches!(
+            form.fields.get(time_at + 1),
+            Some(crate::widgets::Field::Label(text))
+                if text == &crate::lang::msg("MConfigSaverMinutes")
+        ));
+        let icon_at = form
+            .fields
+            .iter()
+            .position(
+                |field| matches!(field, crate::widgets::Field::Edit { value, .. } if value == "4"),
+            )
+            .unwrap();
+        assert!(matches!(
+            form.fields.get(icon_at - 1),
+            Some(crate::widgets::Field::Check { label, .. })
+                if label == &crate::lang::msg("MConfigSetConsoleIcon")
+        ));
+        let title_at = form
+            .fields
+            .iter()
+            .position(|field| {
+                matches!(field, crate::widgets::Field::Edit { value, .. } if value == "addon")
+            })
+            .unwrap();
+        assert!(matches!(
+            form.fields.get(title_at - 1),
+            Some(crate::widgets::Field::Label(text))
+                if text == &crate::lang::msg("MConfigTitleAddons")
+        ));
+        for label in ["Show &clock", "Use &mouse"] {
+            assert!(
+                form.fields.iter().all(|field| {
+                    !matches!(field, crate::widgets::Field::Check { label: text, .. } if text == label)
+                }),
+                "interface settings no longer uses {label}"
+            );
+        }
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.interface".into(),
+                texts: vec!["1".into(), "1".into(), "changed".into()],
+                checks: interface_checks(true),
+                button: 1,
+            },
+        );
+        assert!(!app.config.show_clock, "Cancel writes nothing");
+        assert!(!app.config.show_keybar);
+        assert!(!app.config.use_mouse);
+        assert_eq!(app.config.interface.screen_saver_time, 12);
+        assert_eq!(app.config.interface.copy_time_rule, 0);
+        assert_eq!(app.config.interface.title_addons, "addon");
+    }
+
+    /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.
+    fn interface_checks(copy_time: bool) -> Vec<bool> {
+        vec![
+            true, true, true, false, true, true, copy_time, false, true, false, false, true, false,
+            true,
+        ]
+    }
+
+    fn buffer_text(buf: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                if let Some(cell) = buf.cell((x, y)) {
+                    out.push_str(cell.symbol());
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     /// Form checks in dialog order. Index 6 is the limit checkbox. Index 0 is ShowHidden.
     fn panel_checks(limit_on: bool) -> Vec<bool> {
         vec![
-            false, true, false, false, false, true, limit_on, true, true, true, false, true,
-            false, false, true, true, false,
+            false, true, false, false, false, true, limit_on, true, true, true, false, true, false,
+            false, true, true, false,
         ]
     }
 }
