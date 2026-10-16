@@ -117,7 +117,7 @@ pub fn run_menu(app: &mut App, id: &str) {
             ],
         ),
         "opt.plugman" => plugins_manager_settings(app),
-        "opt.dialog" => info(app, "Dialog settings", "Enter confirms the default button. Esc cancels. Alt+letter presses a button."),
+        "opt.dialog" => dialog_settings(app),
         "opt.vmenu" => info(app, "Menu settings", "Letters jump to hotkeys. Esc closes a menu."),
         "opt.cmdline" => flags(
             app,
@@ -1192,6 +1192,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
                 let _ = app.config.write_plugins_manager(&db);
             }
         }
+        "opt.dialog" => {
+            app.config.dialog.apply_form(texts, checks);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_dialog(&db);
+            }
+        }
         "opt.cmdline" => app.config.quote_names = checks.first().copied().unwrap_or(true),
         "opt.complete" => app.config.tab_complete = checks.first().copied().unwrap_or(true),
         "opt.confirm" => {
@@ -1906,6 +1912,38 @@ fn system_settings(app: &mut App) {
             check("MConfigSortingDigitsAsNumbers", system.digits_as_numbers),
             check("MConfigSortingCase", system.case_sensitive),
             check("MConfigAutoSave", system.auto_save_setup),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn dialog_settings(app: &mut App) {
+    let dialog = &app.config.dialog;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.dialog".into(),
+        title: crate::lang::msg("MConfigDlgSetsTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MConfigDialogsEditHistory", dialog.edit_history),
+            check("MConfigDialogsEditBlock", dialog.edit_block),
+            check("MConfigDialogsDelRemovesBlocks", dialog.del_removes_blocks),
+            check("MConfigDialogsAutoComplete", dialog.auto_complete),
+            check("MConfigDialogsEULBsClear", dialog.eulbs_clear),
+            check("MConfigDialogsMouseButton", dialog.mouse_button != 0),
         ],
         buttons: vec![
             Button {

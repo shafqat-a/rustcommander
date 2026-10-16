@@ -56,6 +56,9 @@ pub struct Config {
     /// Far plugin manager rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub plugins_manager: PluginsManagerSettings,
+    /// Far `Dialog` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub dialog: DialogSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -131,6 +134,10 @@ pub(crate) const PANEL_TREE_KEY: &str = "Panel.Tree";
 pub(crate) const LANGUAGE_KEY: &str = "Language";
 /// Far `NKeyPluginConfirmations` (`PluginConfirmations`).
 pub(crate) const PLUGIN_CONFIRMATIONS_KEY: &str = "PluginConfirmations";
+/// Far `NKeyDialog` (`Dialog`).
+pub(crate) const DIALOG_KEY: &str = "Dialog";
+/// A checked dialog mouse box. Far stores `0xFFFF`, not `1`.
+pub(crate) const DIALOG_MOUSE_ON: i64 = 0xFFFF;
 /// Stored name when `Language` / `Main` or `Help` is missing.
 pub(crate) const DEFAULT_LANGUAGE: &str = "English";
 
@@ -757,6 +764,70 @@ impl PluginsManagerSettings {
     }
 }
 
+/// Far `Dialog` rows behind Options → Dialog settings.
+/// Bools are 0 or 1. `MouseButton` is an integer: a checked box is `0xFFFF`, a clear box is 0.
+#[derive(Clone, Debug)]
+pub struct DialogSettings {
+    pub edit_history: bool,
+    pub edit_block: bool,
+    pub del_removes_blocks: bool,
+    pub auto_complete: bool,
+    pub eulbs_clear: bool,
+    pub mouse_button: i64,
+}
+
+impl Default for DialogSettings {
+    fn default() -> Self {
+        Self {
+            edit_history: true,
+            edit_block: false,
+            del_removes_blocks: true,
+            auto_complete: true,
+            eulbs_clear: false,
+            mouse_button: DIALOG_MOUSE_ON,
+        }
+    }
+}
+
+impl DialogSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            edit_history: db.get_bool(DIALOG_KEY, "EditHistory", true),
+            edit_block: db.get_bool(DIALOG_KEY, "EditBlock", false),
+            del_removes_blocks: db.get_bool(DIALOG_KEY, "DelRemovesBlocks", true),
+            auto_complete: db.get_bool(DIALOG_KEY, "AutoComplete", true),
+            eulbs_clear: db.get_bool(DIALOG_KEY, "EULBsClear", false),
+            mouse_button: db.get_i64(DIALOG_KEY, "MouseButton", DIALOG_MOUSE_ON),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(DIALOG_KEY, "EditHistory", self.edit_history)?;
+        db.set_bool(DIALOG_KEY, "EditBlock", self.edit_block)?;
+        db.set_bool(DIALOG_KEY, "DelRemovesBlocks", self.del_removes_blocks)?;
+        db.set_bool(DIALOG_KEY, "AutoComplete", self.auto_complete)?;
+        db.set_bool(DIALOG_KEY, "EULBsClear", self.eulbs_clear)?;
+        db.set_i64(DIALOG_KEY, "MouseButton", self.mouse_button)?;
+        Ok(())
+    }
+
+    /// Checks follow `Form::checks` in dialog order.
+    /// A checked mouse box stores `0xFFFF`. A clear box stores 0.
+    pub(crate) fn apply_form(&mut self, _texts: &[String], checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.edit_history = pick(0, self.edit_history);
+        self.edit_block = pick(1, self.edit_block);
+        self.del_removes_blocks = pick(2, self.del_removes_blocks);
+        self.auto_complete = pick(3, self.auto_complete);
+        self.eulbs_clear = pick(4, self.eulbs_clear);
+        self.mouse_button = if pick(5, self.mouse_button != 0) {
+            DIALOG_MOUSE_ON
+        } else {
+            0
+        };
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -801,6 +872,7 @@ impl Default for Config {
             interface: InterfaceSettings::default(),
             language: LanguageSettings::default(),
             plugins_manager: PluginsManagerSettings::default(),
+            dialog: DialogSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -861,6 +933,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_interface(db);
         cfg.read_language(db);
         cfg.read_plugins_manager(db);
+        cfg.read_dialog(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -923,6 +996,7 @@ fn save_with(
         cfg.write_language(db).map_err(|err| err.to_string())?;
         cfg.write_plugins_manager(db)
             .map_err(|err| err.to_string())?;
+        cfg.write_dialog(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1041,6 +1115,14 @@ impl Config {
         self.plugins_manager.save(db)
     }
 
+    pub(crate) fn read_dialog(&mut self, db: &crate::configdb::ConfigDb) {
+        self.dialog = DialogSettings::load(db);
+    }
+
+    pub(crate) fn write_dialog(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.dialog.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -1062,8 +1144,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        load_with, save_with, Config, InterfaceSettings, LanguageSettings, PanelSettings,
-        PluginsManagerSettings, SystemSettings, TreeSettings,
+        load_with, save_with, Config, DialogSettings, InterfaceSettings, LanguageSettings,
+        PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -2537,6 +2619,225 @@ mod tests {
         assert!(!app.config.plugin_temp);
         assert!(app.config.plugin_proc);
         assert!(!app.config.plugin_hello);
+    }
+
+    #[test]
+    fn dialog_settings() {
+        let scratch = Scratch::new("dialog");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = DialogSettings::load(&db);
+            assert!(defaults.edit_history);
+            assert!(!defaults.edit_block);
+            assert!(defaults.del_removes_blocks);
+            assert!(defaults.auto_complete);
+            assert!(!defaults.eulbs_clear);
+            assert_eq!(defaults.mouse_button, 0xFFFF);
+            assert_eq!(db.get_i64("Dialog", "EditHistory", -1), -1);
+            assert_eq!(db.get_i64("Dialog", "EditBlock", -1), -1);
+            assert_eq!(db.get_i64("Dialog", "DelRemovesBlocks", -1), -1);
+            assert_eq!(db.get_i64("Dialog", "AutoComplete", -1), -1);
+            assert_eq!(db.get_i64("Dialog", "EULBsClear", -1), -1);
+            assert_eq!(db.get_i64("Dialog", "MouseButton", -1), -1);
+            assert_eq!(db.get_i64("Dialog", "CBoxMaxHeight", -1), -1);
+
+            let mut settings = defaults;
+            settings.edit_history = false;
+            settings.edit_block = true;
+            settings.del_removes_blocks = false;
+            settings.auto_complete = false;
+            settings.eulbs_clear = true;
+            settings.mouse_button = 1;
+            settings.apply_form(&[], &[false, true, false, false, true, true]);
+            assert_eq!(
+                settings.mouse_button, 0xFFFF,
+                "a checked mouse button is stored as 0xFFFF"
+            );
+            assert!(!settings.edit_history);
+            assert!(settings.edit_block);
+            assert!(!settings.del_removes_blocks);
+            assert!(!settings.auto_complete);
+            assert!(settings.eulbs_clear);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(
+                !db.get_bool("Dialog", "EditHistory", true),
+                "EditHistory false must be stored, not the default"
+            );
+            assert_eq!(db.get_string("Dialog", "EditHistory"), None);
+            assert_eq!(db.get_i64("Dialog", "EditHistory", -1), 0);
+            assert!(db.get_bool("Dialog", "EditBlock", false));
+            assert_eq!(db.get_i64("Dialog", "EditBlock", -1), 1);
+            assert_eq!(db.get_string("Dialog", "EditBlock"), None);
+            assert!(!db.get_bool("Dialog", "DelRemovesBlocks", true));
+            assert!(!db.get_bool("Dialog", "AutoComplete", true));
+            assert!(db.get_bool("Dialog", "EULBsClear", false));
+            assert_eq!(
+                db.get_i64("Dialog", "MouseButton", 0),
+                0xFFFF,
+                "a checked mouse button is stored as 0xFFFF (65535), not 1"
+            );
+            assert_eq!(
+                db.get_string("Dialog", "MouseButton"),
+                None,
+                "MouseButton is an integer, not text"
+            );
+            assert_eq!(db.get_i64("Dialog", "CBoxMaxHeight", -1), -1);
+            let loaded = DialogSettings::load(&db);
+            assert!(!loaded.edit_history);
+            assert!(loaded.edit_block);
+            assert!(!loaded.del_removes_blocks);
+            assert!(!loaded.auto_complete);
+            assert!(loaded.eulbs_clear);
+            assert_eq!(loaded.mouse_button, 0xFFFF);
+
+            let mut cfg = Config::default();
+            cfg.dialog.edit_history = true;
+            cfg.dialog.mouse_button = 0;
+            cfg.read_dialog(&db);
+            assert!(!cfg.dialog.edit_history);
+            assert!(cfg.dialog.edit_block);
+            assert_eq!(cfg.dialog.mouse_button, 0xFFFF);
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let mut cleared = DialogSettings::load(&empty);
+        assert_eq!(cleared.mouse_button, 0xFFFF);
+        cleared.mouse_button = 7;
+        cleared.apply_form(&[], &[true, false, true, true, false, false]);
+        assert_eq!(cleared.mouse_button, 0, "a clear box is stored as 0");
+        assert!(cleared.edit_history);
+        assert!(!cleared.edit_block);
+        assert!(cleared.del_removes_blocks);
+        assert!(cleared.auto_complete);
+        assert!(!cleared.eulbs_clear);
+        cleared.save(&empty).unwrap();
+        assert_eq!(empty.get_i64("Dialog", "MouseButton", -1), 0);
+        assert_eq!(empty.get_string("Dialog", "MouseButton"), None);
+        assert!(empty.get_bool("Dialog", "EditHistory", false));
+
+        let mut turned_on = DialogSettings::load(&empty);
+        assert_eq!(turned_on.mouse_button, 0);
+        turned_on.apply_form(&[], &[false, true, false, false, true, true]);
+        assert_eq!(turned_on.mouse_button, 0xFFFF);
+
+        empty.set_i64("Dialog", "MouseButton", 1).unwrap();
+        let partial = DialogSettings::load(&empty);
+        assert_eq!(partial.mouse_button, 1);
+
+        let mut cfg = Config::default();
+        cfg.dialog.edit_history = false;
+        cfg.dialog.edit_block = true;
+        cfg.dialog.mouse_button = 0;
+        cfg.write_dialog(&empty).unwrap();
+        assert!(!empty.get_bool("Dialog", "EditHistory", true));
+        assert!(empty.get_bool("Dialog", "EditBlock", false));
+        assert_eq!(empty.get_i64("Dialog", "MouseButton", -1), 0);
+        assert_eq!(empty.get_i64("Dialog", "CBoxMaxHeight", -1), -1);
+
+        let json_path = scratch.0.join("boot.json");
+        let mut shown = Config::default();
+        shown.dialog.edit_history = false;
+        shown.dialog.edit_block = true;
+        shown.dialog.del_removes_blocks = false;
+        shown.dialog.auto_complete = false;
+        shown.dialog.eulbs_clear = true;
+        shown.dialog.mouse_button = 0;
+        save_with(Some(&empty), &json_path, &shown).unwrap();
+        let booted = load_with(Some(&empty), &json_path);
+        assert!(!booted.dialog.edit_history);
+        assert!(booted.dialog.edit_block);
+        assert!(!booted.dialog.del_removes_blocks);
+        assert!(!booted.dialog.auto_complete);
+        assert!(booted.dialog.eulbs_clear);
+        assert_eq!(booted.dialog.mouse_button, 0);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        crate::actions::run_menu(&mut app, "opt.dialog");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.dialog must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.dialog must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.dialog");
+        assert_eq!(form.title, crate::lang::msg("MConfigDlgSetsTitle"));
+        assert_eq!(form.title, "Dialog settings");
+        let checks: Vec<(String, bool)> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            checks,
+            vec![
+                (crate::lang::msg("MConfigDialogsEditHistory"), true),
+                (crate::lang::msg("MConfigDialogsEditBlock"), false),
+                (crate::lang::msg("MConfigDialogsDelRemovesBlocks"), true),
+                (crate::lang::msg("MConfigDialogsAutoComplete"), true),
+                (crate::lang::msg("MConfigDialogsEULBsClear"), false),
+                (crate::lang::msg("MConfigDialogsMouseButton"), true),
+            ]
+        );
+        assert_eq!(checks[0].0, "&History in dialog edit controls");
+        assert_eq!(checks[5].0, "Mouse click &outside a dialog closes it");
+        assert_eq!(form.fields.len(), checks.len());
+        assert!(app.config.dialog.edit_history);
+        assert_eq!(app.config.dialog.mouse_button, 0xFFFF);
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.dialog".into(),
+                texts: Vec::new(),
+                checks: vec![false, true, false, false, true, false],
+                button: 1,
+            },
+        );
+        assert!(app.config.dialog.edit_history, "Cancel writes nothing");
+        assert!(!app.config.dialog.edit_block);
+        assert_eq!(app.config.dialog.mouse_button, 0xFFFF);
+
+        app.config.dialog.mouse_button = 1;
+        crate::actions::run_menu(&mut app, "opt.dialog");
+        let partial_form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.dialog must push a form, got {other:?}"),
+        };
+        let mouse_checked = |form: &crate::widgets::Form| {
+            form.fields.iter().find_map(|field| match field {
+                crate::widgets::Field::Check { label, value }
+                    if label == &crate::lang::msg("MConfigDialogsMouseButton") =>
+                {
+                    Some(*value)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            mouse_checked(partial_form),
+            Some(true),
+            "the box is checked when the stored value is not 0"
+        );
+
+        app.config.dialog.mouse_button = 0;
+        crate::actions::run_menu(&mut app, "opt.dialog");
+        let clear_form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.dialog must push a form, got {other:?}"),
+        };
+        assert_eq!(mouse_checked(clear_form), Some(false));
+        assert_eq!(app.config.dialog.mouse_button, 0);
     }
 
     /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.

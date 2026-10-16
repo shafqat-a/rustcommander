@@ -1084,7 +1084,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Options::MaskGroupsSettings`
 - [ ] `SetPosition`
 - [ ] `Run`
-- [ ] `Options::DialogSettings`
+- [x] `Options::DialogSettings`
 - [ ] `Options::VMenuSettings`
 - [ ] `Options::CmdlineSettings`
 - [ ] `Options::SetConfirmations`
