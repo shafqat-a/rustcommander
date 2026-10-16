@@ -53,6 +53,9 @@ pub struct Config {
     /// Far `Language` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub language: LanguageSettings,
+    /// Far plugin manager rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub plugins_manager: PluginsManagerSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -126,6 +129,8 @@ pub(crate) const SCREEN_KEY: &str = "Screen";
 pub(crate) const PANEL_TREE_KEY: &str = "Panel.Tree";
 /// Far `NKeyLanguage` (`Language`).
 pub(crate) const LANGUAGE_KEY: &str = "Language";
+/// Far `NKeyPluginConfirmations` (`PluginConfirmations`).
+pub(crate) const PLUGIN_CONFIRMATIONS_KEY: &str = "PluginConfirmations";
 /// Stored name when `Language` / `Main` or `Help` is missing.
 pub(crate) const DEFAULT_LANGUAGE: &str = "English";
 
@@ -669,6 +674,89 @@ impl LanguageSettings {
     }
 }
 
+/// Far `System` loader flags and `PluginConfirmations`. Bools are 0 or 1.
+#[derive(Clone, Debug)]
+pub struct PluginsManagerSettings {
+    pub oem_plugins_support: bool,
+    pub scan_symlinks: bool,
+    pub open_file_plugin: bool,
+    pub standard_association: bool,
+    pub even_if_only_one_plugin: bool,
+    pub set_find_list: bool,
+    pub prefix: bool,
+}
+
+impl Default for PluginsManagerSettings {
+    fn default() -> Self {
+        Self {
+            oem_plugins_support: true,
+            scan_symlinks: true,
+            open_file_plugin: false,
+            standard_association: false,
+            even_if_only_one_plugin: false,
+            set_find_list: false,
+            prefix: false,
+        }
+    }
+}
+
+impl PluginsManagerSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            oem_plugins_support: db.get_bool(SYSTEM_KEY, "OEMPluginsSupport", true),
+            scan_symlinks: db.get_bool(SYSTEM_KEY, "ScanSymlinks", true),
+            open_file_plugin: db.get_bool(PLUGIN_CONFIRMATIONS_KEY, "OpenFilePlugin", false),
+            standard_association: db.get_bool(
+                PLUGIN_CONFIRMATIONS_KEY,
+                "StandardAssociation",
+                false,
+            ),
+            even_if_only_one_plugin: db.get_bool(
+                PLUGIN_CONFIRMATIONS_KEY,
+                "EvenIfOnlyOnePlugin",
+                false,
+            ),
+            set_find_list: db.get_bool(PLUGIN_CONFIRMATIONS_KEY, "SetFindList", false),
+            prefix: db.get_bool(PLUGIN_CONFIRMATIONS_KEY, "Prefix", false),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(SYSTEM_KEY, "OEMPluginsSupport", self.oem_plugins_support)?;
+        db.set_bool(SYSTEM_KEY, "ScanSymlinks", self.scan_symlinks)?;
+        db.set_bool(
+            PLUGIN_CONFIRMATIONS_KEY,
+            "OpenFilePlugin",
+            self.open_file_plugin,
+        )?;
+        db.set_bool(
+            PLUGIN_CONFIRMATIONS_KEY,
+            "StandardAssociation",
+            self.standard_association,
+        )?;
+        db.set_bool(
+            PLUGIN_CONFIRMATIONS_KEY,
+            "EvenIfOnlyOnePlugin",
+            self.even_if_only_one_plugin,
+        )?;
+        db.set_bool(PLUGIN_CONFIRMATIONS_KEY, "SetFindList", self.set_find_list)?;
+        db.set_bool(PLUGIN_CONFIRMATIONS_KEY, "Prefix", self.prefix)?;
+        Ok(())
+    }
+
+    /// Checks follow `Form::checks`, which skips the confirmation caption.
+    pub(crate) fn apply_form(&mut self, _texts: &[String], checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.oem_plugins_support = pick(0, self.oem_plugins_support);
+        self.scan_symlinks = pick(1, self.scan_symlinks);
+        self.open_file_plugin = pick(2, self.open_file_plugin);
+        self.standard_association = pick(3, self.standard_association);
+        self.even_if_only_one_plugin = pick(4, self.even_if_only_one_plugin);
+        self.set_find_list = pick(5, self.set_find_list);
+        self.prefix = pick(6, self.prefix);
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -712,6 +800,7 @@ impl Default for Config {
             tree: TreeSettings::default(),
             interface: InterfaceSettings::default(),
             language: LanguageSettings::default(),
+            plugins_manager: PluginsManagerSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -771,6 +860,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_tree(db);
         cfg.read_interface(db);
         cfg.read_language(db);
+        cfg.read_plugins_manager(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -831,6 +921,8 @@ fn save_with(
         cfg.write_tree(db).map_err(|err| err.to_string())?;
         cfg.write_interface(db).map_err(|err| err.to_string())?;
         cfg.write_language(db).map_err(|err| err.to_string())?;
+        cfg.write_plugins_manager(db)
+            .map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -938,6 +1030,17 @@ impl Config {
         self.language.save(db)
     }
 
+    pub(crate) fn read_plugins_manager(&mut self, db: &crate::configdb::ConfigDb) {
+        self.plugins_manager = PluginsManagerSettings::load(db);
+    }
+
+    pub(crate) fn write_plugins_manager(
+        &self,
+        db: &crate::configdb::ConfigDb,
+    ) -> std::io::Result<()> {
+        self.plugins_manager.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -960,7 +1063,7 @@ mod tests {
 
     use super::{
         load_with, save_with, Config, InterfaceSettings, LanguageSettings, PanelSettings,
-        SystemSettings, TreeSettings,
+        PluginsManagerSettings, SystemSettings, TreeSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -2209,6 +2312,231 @@ mod tests {
         assert_eq!(booted.language.main, "Russian");
         assert_eq!(booted.language.help, "Russian");
         assert_eq!(crate::lang::msg("MYes"), "Yes");
+    }
+
+    #[test]
+    fn plugins_manager() {
+        let scratch = Scratch::new("plugman");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = PluginsManagerSettings::load(&db);
+            assert!(defaults.oem_plugins_support);
+            assert!(defaults.scan_symlinks);
+            assert!(!defaults.open_file_plugin);
+            assert!(!defaults.standard_association);
+            assert!(!defaults.even_if_only_one_plugin);
+            assert!(!defaults.set_find_list);
+            assert!(!defaults.prefix);
+            assert_eq!(db.get_i64("System", "OEMPluginsSupport", -1), -1);
+            assert_eq!(db.get_i64("System", "ScanSymlinks", -1), -1);
+            assert_eq!(db.get_i64("PluginConfirmations", "OpenFilePlugin", -1), -1);
+
+            let mut settings = defaults;
+            settings.oem_plugins_support = false;
+            settings.scan_symlinks = false;
+            settings.open_file_plugin = true;
+            settings.standard_association = true;
+            settings.even_if_only_one_plugin = true;
+            settings.set_find_list = true;
+            settings.prefix = true;
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(
+                !db.get_bool("System", "OEMPluginsSupport", true),
+                "OEMPluginsSupport false must be stored, not the default"
+            );
+            assert_eq!(
+                db.get_string("System", "OEMPluginsSupport"),
+                None,
+                "OEMPluginsSupport is an integer, not text"
+            );
+            assert!(
+                !db.get_bool("System", "ScanSymlinks", true),
+                "ScanSymlinks must round-trip a value that is not the default"
+            );
+            assert!(db.get_bool("PluginConfirmations", "OpenFilePlugin", false));
+            assert!(db.get_bool("PluginConfirmations", "StandardAssociation", false));
+            assert!(db.get_bool("PluginConfirmations", "EvenIfOnlyOnePlugin", false));
+            assert!(db.get_bool("PluginConfirmations", "SetFindList", false));
+            assert!(db.get_bool("PluginConfirmations", "Prefix", false));
+            let loaded = PluginsManagerSettings::load(&db);
+            assert!(!loaded.oem_plugins_support);
+            assert!(!loaded.scan_symlinks);
+            assert!(loaded.open_file_plugin);
+            assert!(loaded.standard_association);
+            assert!(loaded.even_if_only_one_plugin);
+            assert!(loaded.set_find_list);
+            assert!(loaded.prefix);
+
+            let mut cfg = Config::default();
+            assert!(cfg.plugin_temp);
+            assert!(cfg.plugin_proc);
+            assert!(cfg.plugin_hello);
+            cfg.plugins_manager.oem_plugins_support = true;
+            cfg.read_plugins_manager(&db);
+            assert!(!cfg.plugins_manager.oem_plugins_support);
+            assert!(!cfg.plugins_manager.scan_symlinks);
+            assert!(cfg.plugin_temp);
+            assert!(cfg.plugin_proc);
+            assert!(cfg.plugin_hello);
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let mut cfg = Config::default();
+        cfg.plugins_manager.oem_plugins_support = false;
+        cfg.plugins_manager.scan_symlinks = false;
+        cfg.plugin_temp = false;
+        cfg.write_plugins_manager(&empty).unwrap();
+        assert!(!empty.get_bool("System", "OEMPluginsSupport", true));
+        assert!(!empty.get_bool("System", "ScanSymlinks", true));
+        assert!(!empty.get_bool("PluginConfirmations", "OpenFilePlugin", false));
+        assert!(!cfg.plugin_temp);
+
+        let mut mapped = PluginsManagerSettings::default();
+        mapped.apply_form(&[], &[false, false, true, true, true, true, true]);
+        assert!(!mapped.oem_plugins_support);
+        assert!(!mapped.scan_symlinks);
+        assert!(mapped.open_file_plugin);
+        assert!(mapped.standard_association);
+        assert!(mapped.even_if_only_one_plugin);
+        assert!(mapped.set_find_list);
+        assert!(mapped.prefix);
+
+        let json_path = scratch.0.join("boot.json");
+        let mut shown = Config::default();
+        shown.plugins_manager.oem_plugins_support = false;
+        shown.plugins_manager.scan_symlinks = false;
+        shown.plugin_temp = true;
+        shown.plugin_proc = false;
+        shown.plugin_hello = true;
+        save_with(Some(&empty), &json_path, &shown).unwrap();
+        let booted = load_with(Some(&empty), &json_path);
+        assert!(!booted.plugins_manager.oem_plugins_support);
+        assert!(!booted.plugins_manager.scan_symlinks);
+        assert!(booted.plugin_temp);
+        assert!(!booted.plugin_proc);
+        assert!(booted.plugin_hello);
+
+        let err = crate::platform::apply_oem_plugins().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(crate::platform::apply_oem_plugins().is_err());
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(app.config.plugin_temp);
+        assert!(app.config.plugin_proc);
+        assert!(app.config.plugin_hello);
+        crate::actions::run_menu(&mut app, "opt.plugman");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.plugman must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.plugman must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.plugman");
+        assert_eq!(form.title, crate::lang::msg("MPluginsManagerSettingsTitle"));
+        let checks: Vec<(String, bool)> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            checks,
+            vec![
+                (crate::lang::msg("MPluginsManagerOEMPluginsSupport"), true),
+                (crate::lang::msg("MPluginsManagerScanSymlinks"), true),
+                (crate::lang::msg("MPluginsManagerOFP"), false),
+                (crate::lang::msg("MPluginsManagerStdAssoc"), false),
+                (crate::lang::msg("MPluginsManagerEvenOne"), false),
+                (crate::lang::msg("MPluginsManagerSFL"), false),
+                (crate::lang::msg("MPluginsManagerPF"), false),
+            ]
+        );
+        let pos = |text: &str| {
+            form.fields
+                .iter()
+                .position(|field| match field {
+                    crate::widgets::Field::Check { label, .. }
+                    | crate::widgets::Field::Label(label) => label == text,
+                    _ => false,
+                })
+                .unwrap_or_else(|| panic!("missing {text}"))
+        };
+        let scan = crate::lang::msg("MPluginsManagerScanSymlinks");
+        let title = crate::lang::msg("MPluginConfirmationTitle");
+        let ofp = crate::lang::msg("MPluginsManagerOFP");
+        assert!(pos(&scan) < pos(&title) && pos(&title) < pos(&ofp));
+        for label in ["&Temporary panel", "&Process list", "&Hello sample"] {
+            assert!(
+                form.fields.iter().all(|field| {
+                    !matches!(field, crate::widgets::Field::Check { label: text, .. } if text == label)
+                }),
+                "plugin manager settings no longer uses {label}"
+            );
+        }
+        assert!(app.config.plugin_temp);
+        assert!(app.config.plugin_proc);
+        assert!(app.config.plugin_hello);
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.plugman".into(),
+                texts: Vec::new(),
+                checks: vec![false, false, true, true, true, true, true],
+                button: 1,
+            },
+        );
+        assert!(
+            app.config.plugins_manager.oem_plugins_support,
+            "Cancel writes nothing"
+        );
+        assert!(app.config.plugins_manager.scan_symlinks);
+        assert!(!app.config.plugins_manager.open_file_plugin);
+        assert!(app.config.plugin_temp);
+
+        app.config.plugin_temp = false;
+        app.config.plugin_proc = true;
+        app.config.plugin_hello = false;
+        crate::actions::run_menu(&mut app, "opt.plugcfg");
+        let cfg_form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.plugcfg must push a form, got {other:?}"),
+        };
+        assert_eq!(cfg_form.id, "opt.plugcfg");
+        assert_eq!(cfg_form.title, "Plugins");
+        assert_ne!(
+            cfg_form.title,
+            crate::lang::msg("MPluginsManagerSettingsTitle")
+        );
+        let cfg_checks: Vec<(String, bool)> = cfg_form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cfg_checks,
+            vec![
+                ("&Temporary panel".into(), false),
+                ("&Process list".into(), true),
+                ("&Hello sample".into(), false),
+            ]
+        );
+        assert!(!app.config.plugin_temp);
+        assert!(app.config.plugin_proc);
+        assert!(!app.config.plugin_hello);
     }
 
     /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.

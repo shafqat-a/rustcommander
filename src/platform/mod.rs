@@ -52,3 +52,11 @@ pub fn set_console_icon(index: i64, admin: bool) -> std::io::Result<()> {
         "console icon is not available",
     ))
 }
+
+/// Windows OEM plugin loader. The choice is stored; this does not load a plugin.
+pub fn apply_oem_plugins() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "OEM plugins are not available",
+    ))
+}

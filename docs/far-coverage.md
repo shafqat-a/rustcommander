@@ -1088,7 +1088,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Options::VMenuSettings`
 - [ ] `Options::CmdlineSettings`
 - [ ] `Options::SetConfirmations`
-- [ ] `Options::PluginsManagerSettings`
+- [x] `Options::PluginsManagerSettings`
 - [ ] `Options::SetDizConfig`
 - [ ] `Options::ViewerConfig`
 - [ ] `SetHandler`

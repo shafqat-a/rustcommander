@@ -106,9 +106,9 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.tree" => tree_settings(app),
         "opt.interface" => interface_settings(app),
         "opt.language" => language_menu(app),
-        "opt.plugcfg" | "opt.plugman" => flags(
+        "opt.plugcfg" => flags(
             app,
-            "opt.plugman",
+            "opt.plugcfg",
             "Plugins",
             vec![
                 ("&Temporary panel", app.config.plugin_temp),
@@ -116,6 +116,7 @@ pub fn run_menu(app: &mut App, id: &str) {
                 ("&Hello sample", app.config.plugin_hello),
             ],
         ),
+        "opt.plugman" => plugins_manager_settings(app),
         "opt.dialog" => info(app, "Dialog settings", "Enter confirms the default button. Esc cancels. Alt+letter presses a button."),
         "opt.vmenu" => info(app, "Menu settings", "Letters jump to hotkeys. Esc closes a menu."),
         "opt.cmdline" => flags(
@@ -1177,10 +1178,19 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
                 let _ = app.config.write_interface(&db);
             }
         }
-        "opt.plugman" => {
+        "opt.plugcfg" => {
             app.config.plugin_temp = checks.first().copied().unwrap_or(true);
             app.config.plugin_proc = checks.get(1).copied().unwrap_or(true);
             app.config.plugin_hello = checks.get(2).copied().unwrap_or(true);
+        }
+        "opt.plugman" => {
+            app.config.plugins_manager.apply_form(texts, checks);
+            if app.config.plugins_manager.oem_plugins_support {
+                let _ = platform::apply_oem_plugins();
+            }
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_plugins_manager(&db);
+            }
         }
         "opt.cmdline" => app.config.quote_names = checks.first().copied().unwrap_or(true),
         "opt.complete" => app.config.tab_complete = checks.first().copied().unwrap_or(true),
@@ -1896,6 +1906,40 @@ fn system_settings(app: &mut App) {
             check("MConfigSortingDigitsAsNumbers", system.digits_as_numbers),
             check("MConfigSortingCase", system.case_sensitive),
             check("MConfigAutoSave", system.auto_save_setup),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn plugins_manager_settings(app: &mut App) {
+    let plug = &app.config.plugins_manager;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.plugman".into(),
+        title: crate::lang::msg("MPluginsManagerSettingsTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MPluginsManagerOEMPluginsSupport", plug.oem_plugins_support),
+            check("MPluginsManagerScanSymlinks", plug.scan_symlinks),
+            Field::Label(crate::lang::msg("MPluginConfirmationTitle")),
+            check("MPluginsManagerOFP", plug.open_file_plugin),
+            check("MPluginsManagerStdAssoc", plug.standard_association),
+            check("MPluginsManagerEvenOne", plug.even_if_only_one_plugin),
+            check("MPluginsManagerSFL", plug.set_find_list),
+            check("MPluginsManagerPF", plug.prefix),
         ],
         buttons: vec![
             Button {
