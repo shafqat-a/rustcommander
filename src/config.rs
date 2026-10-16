@@ -62,6 +62,9 @@ pub struct Config {
     /// Far `VMenu` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub vmenu: VMenuSettings,
+    /// Far `Cmdline` and `System.Executor` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub cmdline: CmdlineSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -149,6 +152,10 @@ pub(crate) const VMENU_CLICK_IGNORE: i64 = 0;
 pub(crate) const VMENU_CLICK_CANCEL: i64 = 1;
 /// Far `VMENUCLICK_APPLY`.
 pub(crate) const VMENU_CLICK_APPLY: i64 = 2;
+/// Far `NKeyCmdline` (`Cmdline`).
+pub(crate) const CMDLINE_KEY: &str = "Cmdline";
+/// Far `NKeySystemExecutor` (`System.Executor`).
+pub(crate) const SYSTEM_EXECUTOR_KEY: &str = "System.Executor";
 /// Stored name when `Language` / `Main` or `Help` is missing.
 pub(crate) const DEFAULT_LANGUAGE: &str = "English";
 
@@ -883,6 +890,87 @@ impl VMenuSettings {
     }
 }
 
+/// Far command-line rows. The home path is `System.Executor` / `~`.
+/// Storing it does not change the process working directory.
+#[derive(Clone, Debug)]
+pub struct CmdlineSettings {
+    pub edit_block: bool,
+    pub del_removes_blocks: bool,
+    pub auto_complete: bool,
+    pub use_prompt_format: bool,
+    pub prompt_format: String,
+    pub use_home_dir: bool,
+    pub home_dir: String,
+}
+
+impl Default for CmdlineSettings {
+    fn default() -> Self {
+        Self {
+            edit_block: false,
+            del_removes_blocks: true,
+            auto_complete: true,
+            use_prompt_format: false,
+            prompt_format: "$p$g".to_string(),
+            use_home_dir: true,
+            home_dir: "%FARHOME%".to_string(),
+        }
+    }
+}
+
+impl CmdlineSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            edit_block: db.get_bool(CMDLINE_KEY, "EditBlock", false),
+            del_removes_blocks: db.get_bool(CMDLINE_KEY, "DelRemovesBlocks", true),
+            auto_complete: db.get_bool(CMDLINE_KEY, "AutoComplete", true),
+            use_prompt_format: db.get_bool(CMDLINE_KEY, "UsePromptFormat", false),
+            prompt_format: db
+                .get_string(CMDLINE_KEY, "PromptFormat")
+                .unwrap_or_else(|| "$p$g".to_string()),
+            use_home_dir: db.get_bool(SYSTEM_EXECUTOR_KEY, "UseHomeDir", true),
+            home_dir: db
+                .get_string(SYSTEM_EXECUTOR_KEY, "~")
+                .unwrap_or_else(|| "%FARHOME%".to_string()),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(CMDLINE_KEY, "EditBlock", self.edit_block)?;
+        db.set_bool(CMDLINE_KEY, "DelRemovesBlocks", self.del_removes_blocks)?;
+        db.set_bool(CMDLINE_KEY, "AutoComplete", self.auto_complete)?;
+        db.set_bool(CMDLINE_KEY, "UsePromptFormat", self.use_prompt_format)?;
+        db.set_string(CMDLINE_KEY, "PromptFormat", &self.prompt_format)?;
+        db.set_bool(SYSTEM_EXECUTOR_KEY, "UseHomeDir", self.use_home_dir)?;
+        db.set_string(SYSTEM_EXECUTOR_KEY, "~", &self.home_dir)?;
+        Ok(())
+    }
+
+    /// Checks follow dialog order. Edits are the prompt format, then the home directory.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.edit_block = pick(0, self.edit_block);
+        self.del_removes_blocks = pick(1, self.del_removes_blocks);
+        self.auto_complete = pick(2, self.auto_complete);
+        self.use_prompt_format = pick(3, self.use_prompt_format);
+        if let Some(text) = texts.first() {
+            self.prompt_format = text.clone();
+        }
+        self.use_home_dir = pick(4, self.use_home_dir);
+        if let Some(text) = texts.get(1) {
+            self.home_dir = text.clone();
+        }
+    }
+
+    /// A clear `UsePromptFormat` is `platform::path::prompt`. A set flag expands `PromptFormat`.
+    pub fn prompt(&self, path: &Path) -> String {
+        if self.use_prompt_format {
+            crate::platform::path::expand_prompt(path, &self.prompt_format)
+        } else {
+            crate::platform::path::prompt(path)
+        }
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -929,6 +1017,7 @@ impl Default for Config {
             plugins_manager: PluginsManagerSettings::default(),
             dialog: DialogSettings::default(),
             vmenu: VMenuSettings::default(),
+            cmdline: CmdlineSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -991,6 +1080,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_plugins_manager(db);
         cfg.read_dialog(db);
         cfg.read_vmenu(db);
+        cfg.read_cmdline(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -1055,6 +1145,7 @@ fn save_with(
             .map_err(|err| err.to_string())?;
         cfg.write_dialog(db).map_err(|err| err.to_string())?;
         cfg.write_vmenu(db).map_err(|err| err.to_string())?;
+        cfg.write_cmdline(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1189,6 +1280,14 @@ impl Config {
         self.vmenu.save(db)
     }
 
+    pub(crate) fn read_cmdline(&mut self, db: &crate::configdb::ConfigDb) {
+        self.cmdline = CmdlineSettings::load(db);
+    }
+
+    pub(crate) fn write_cmdline(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.cmdline.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -1210,8 +1309,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        load_with, save_with, Config, DialogSettings, InterfaceSettings, LanguageSettings,
-        PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
+        load_with, save_with, CmdlineSettings, Config, DialogSettings, InterfaceSettings,
+        LanguageSettings, PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings,
+        VMenuSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -3107,6 +3207,331 @@ mod tests {
                     && *value == 2
                     && items.iter().any(|(item, text)| *item == 2 && text == "Execute selected item"))
         }));
+    }
+
+    #[test]
+    fn cmdline_settings() {
+        let scratch = Scratch::new("cmdline");
+        let path = scratch.0.join("far.db");
+        let sample = std::path::Path::new("/var/opt/far");
+        let shown = crate::platform::path::display(sample);
+        let classic = crate::platform::path::prompt(sample);
+        assert_eq!(classic, format!("{shown}>"));
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = CmdlineSettings::load(&db);
+            assert!(!defaults.edit_block);
+            assert!(defaults.del_removes_blocks);
+            assert!(defaults.auto_complete);
+            assert!(!defaults.use_prompt_format);
+            assert_eq!(defaults.prompt_format, "$p$g");
+            assert!(defaults.use_home_dir);
+            assert_eq!(defaults.home_dir, "%FARHOME%");
+            assert_eq!(db.get_i64("Cmdline", "EditBlock", -1), -1);
+            assert_eq!(db.get_i64("Cmdline", "DelRemovesBlocks", -1), -1);
+            assert_eq!(db.get_i64("Cmdline", "AutoComplete", -1), -1);
+            assert_eq!(db.get_i64("Cmdline", "UsePromptFormat", -1), -1);
+            assert_eq!(db.get_string("Cmdline", "PromptFormat"), None);
+            assert_eq!(db.get_i64("System.Executor", "UseHomeDir", -1), -1);
+            assert_eq!(db.get_string("System.Executor", "~"), None);
+            assert_eq!(defaults.prompt(sample), classic);
+
+            let mut settings = defaults;
+            settings.apply_form(
+                &["$p$g".into(), "%FARHOME%".into()],
+                &[true, false, false, true, false],
+            );
+            assert!(settings.edit_block);
+            assert!(!settings.del_removes_blocks);
+            assert!(!settings.auto_complete);
+            assert!(settings.use_prompt_format);
+            assert_eq!(settings.prompt_format, "$p$g");
+            assert!(!settings.use_home_dir);
+            assert_eq!(settings.home_dir, "%FARHOME%");
+            assert_eq!(
+                settings.prompt(sample),
+                classic,
+                "$p$g with the flag set is the same prompt as path>"
+            );
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_string("Cmdline", "PromptFormat").as_deref(),
+                Some("$p$g")
+            );
+            assert_eq!(db.get_i64("Cmdline", "PromptFormat", -1), -1);
+            assert_eq!(db.get_string("Cmdline", "EditBlock"), None);
+            assert_eq!(db.get_i64("Cmdline", "EditBlock", -1), 1);
+            assert_eq!(db.get_i64("Cmdline", "DelRemovesBlocks", -1), 0);
+            assert_eq!(db.get_i64("Cmdline", "AutoComplete", -1), 0);
+            assert_eq!(db.get_i64("Cmdline", "UsePromptFormat", -1), 1);
+            assert_eq!(db.get_string("Cmdline", "UsePromptFormat"), None);
+            assert_eq!(db.get_i64("System.Executor", "UseHomeDir", -1), 0);
+            assert_eq!(db.get_string("System.Executor", "UseHomeDir"), None);
+            assert_eq!(
+                db.get_string("System.Executor", "~").as_deref(),
+                Some("%FARHOME%")
+            );
+            assert_eq!(db.get_string("System.Executor", "HomeDir"), None);
+            assert_eq!(db.get_i64("System.Executor", "~", -1), -1);
+            let loaded = CmdlineSettings::load(&db);
+            assert_eq!(loaded.prompt_format, "$p$g");
+            assert!(loaded.use_prompt_format);
+            assert_eq!(loaded.prompt(sample), classic);
+            assert!(!loaded.use_home_dir);
+            assert_eq!(loaded.home_dir, "%FARHOME%");
+
+            let mut cfg = Config::default();
+            assert!(cfg.quote_names);
+            cfg.cmdline.prompt_format = "($p)".into();
+            cfg.cmdline.use_prompt_format = false;
+            cfg.read_cmdline(&db);
+            assert_eq!(cfg.cmdline.prompt_format, "$p$g");
+            assert!(cfg.cmdline.use_prompt_format);
+            assert!(cfg.quote_names);
+
+            cfg.cmdline.use_prompt_format = true;
+            cfg.cmdline.prompt_format = "($p)".into();
+            cfg.cmdline.use_home_dir = true;
+            cfg.cmdline.home_dir = "/opt/far".into();
+            cfg.cmdline.edit_block = false;
+            cfg.cmdline.del_removes_blocks = true;
+            cfg.cmdline.auto_complete = true;
+            cfg.write_cmdline(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let loaded = CmdlineSettings::load(&db);
+            assert_eq!(loaded.prompt_format, "($p)");
+            assert!(loaded.use_prompt_format);
+            assert_eq!(loaded.home_dir, "/opt/far");
+            assert!(loaded.use_home_dir);
+            let custom = loaded.prompt(sample);
+            assert!(
+                custom.contains(&format!("({shown})")),
+                "the path sits inside parentheses: {custom}"
+            );
+            assert_ne!(custom, classic);
+            assert_eq!(custom, format!("({shown})"));
+            let mut expanded = loaded.clone();
+            expanded.prompt_format = "pre $$ mid $q $g tail$".into();
+            assert_eq!(expanded.prompt(sample), "pre $ mid $q > tail$");
+
+            let mut cleared = loaded;
+            cleared.use_prompt_format = false;
+            cleared.prompt_format = "($p)".into();
+            assert_eq!(cleared.prompt(sample), classic);
+
+            let json_path = scratch.0.join("boot.json");
+            let mut shown_cfg = Config::default();
+            shown_cfg.cmdline.edit_block = true;
+            shown_cfg.cmdline.del_removes_blocks = false;
+            shown_cfg.cmdline.auto_complete = false;
+            shown_cfg.cmdline.use_prompt_format = true;
+            shown_cfg.cmdline.prompt_format = "$p$g".into();
+            shown_cfg.cmdline.use_home_dir = false;
+            shown_cfg.cmdline.home_dir = "%FARHOME%".into();
+            shown_cfg.quote_names = true;
+            save_with(Some(&db), &json_path, &shown_cfg).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(booted.cmdline.edit_block);
+            assert!(!booted.cmdline.del_removes_blocks);
+            assert!(!booted.cmdline.auto_complete);
+            assert!(booted.cmdline.use_prompt_format);
+            assert_eq!(booted.cmdline.prompt_format, "$p$g");
+            assert!(!booted.cmdline.use_home_dir);
+            assert_eq!(booted.cmdline.home_dir, "%FARHOME%");
+            assert_eq!(booted.cmdline.prompt(sample), classic);
+            assert!(booted.quote_names);
+            assert_eq!(
+                db.get_string("Cmdline", "PromptFormat").as_deref(),
+                Some("$p$g")
+            );
+        }
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(app.config.quote_names);
+        assert!(!app.config.cmdline.use_prompt_format);
+        let work = app.work_dir();
+        let work_shown = crate::platform::path::display(&work);
+        let work_classic = crate::platform::path::prompt(&work);
+        assert_eq!(app.config.cmdline.prompt(&work), work_classic);
+        let area = ratatui::layout::Rect::new(0, 0, 120, 30);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(
+            text.contains(&work_classic),
+            "a clear flag still draws path>: {text}"
+        );
+
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = "($p)".into();
+        let wrapped = app.config.cmdline.prompt(&work);
+        assert!(wrapped.contains(&format!("({work_shown})")));
+        assert_ne!(wrapped, work_classic);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(
+            text.contains(&format!("({work_shown})")),
+            "the drawn prompt wraps the path: {text}"
+        );
+        assert!(
+            !text.contains(&work_classic),
+            "the old path> prompt is gone: {text}"
+        );
+
+        app.config.cmdline.use_prompt_format = false;
+        app.config.cmdline.prompt_format = "($p)".into();
+        assert_eq!(app.config.cmdline.prompt(&work), work_classic);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains(&work_classic), "{text}");
+
+        app.config.quote_names = false;
+        app.config.cmdline = CmdlineSettings::default();
+        crate::actions::run_menu(&mut app, "opt.cmdline");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.cmdline must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.cmdline must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.cmdline");
+        assert_eq!(form.title, crate::lang::msg("MConfigCmdlineTitle"));
+        assert_eq!(form.title, "Command line settings");
+        assert_ne!(form.title, "Command line");
+        assert_eq!(
+            crate::lang::msg("MConfigCmdlineEditBlock"),
+            "&Persistent blocks"
+        );
+        assert_eq!(
+            crate::lang::msg("MConfigCmdlineDelRemovesBlocks"),
+            "&Del removes blocks"
+        );
+        assert_eq!(
+            crate::lang::msg("MConfigCmdlineAutoComplete"),
+            "&AutoComplete"
+        );
+        assert_eq!(
+            crate::lang::msg("MConfigCmdlineUsePromptFormat"),
+            "Set command line prompt &format"
+        );
+        assert_eq!(
+            crate::lang::msg("MConfigCmdlineUseHomeDir"),
+            "Use &home dir"
+        );
+        assert!(form.combos().is_empty());
+        assert_eq!(form.checks(), vec![false, true, true, false, true]);
+        assert_eq!(
+            form.edits(),
+            vec!["$p$g".to_string(), "%FARHOME%".to_string()]
+        );
+        let kinds: Vec<String> = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Check { label, value } => format!("check:{label}:{value}"),
+                crate::widgets::Field::Edit { value, .. } => format!("edit:{value}"),
+                crate::widgets::Field::Label(text) => format!("label:{text}"),
+                crate::widgets::Field::Combo { label, .. } => format!("combo:{label}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                format!(
+                    "check:{}:false",
+                    crate::lang::msg("MConfigCmdlineEditBlock")
+                ),
+                format!(
+                    "check:{}:true",
+                    crate::lang::msg("MConfigCmdlineDelRemovesBlocks")
+                ),
+                format!(
+                    "check:{}:true",
+                    crate::lang::msg("MConfigCmdlineAutoComplete")
+                ),
+                format!(
+                    "check:{}:false",
+                    crate::lang::msg("MConfigCmdlineUsePromptFormat")
+                ),
+                "edit:$p$g".into(),
+                format!(
+                    "check:{}:true",
+                    crate::lang::msg("MConfigCmdlineUseHomeDir")
+                ),
+                "edit:%FARHOME%".into(),
+            ]
+        );
+        assert!(form.fields.iter().all(|field| {
+            !matches!(field, crate::widgets::Field::Check { label, .. } if label.contains("Quote"))
+        }));
+        assert!(!app.config.quote_names);
+
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Command line settings"), "{text}");
+        assert!(text.contains("Persistent blocks"), "{text}");
+        assert!(text.contains("Del removes blocks"), "{text}");
+        assert!(text.contains("AutoComplete"), "{text}");
+        assert!(text.contains("Set command line prompt format"), "{text}");
+        assert!(text.contains("Use home dir"), "{text}");
+        assert!(text.contains("$p$g"), "{text}");
+        assert!(text.contains("%FARHOME%"), "{text}");
+        assert!(!text.contains("Quote names"), "{text}");
+        assert!(!text.contains("&Persistent"), "{text}");
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.cmdline".into(),
+                texts: vec!["($p)".into(), "/opt/far".into()],
+                checks: vec![true, false, false, true, false],
+                combos: Vec::new(),
+                button: 1,
+            },
+        );
+        assert!(!app.config.cmdline.edit_block, "Cancel writes nothing");
+        assert!(app.config.cmdline.del_removes_blocks);
+        assert!(app.config.cmdline.auto_complete);
+        assert!(!app.config.cmdline.use_prompt_format);
+        assert_eq!(app.config.cmdline.prompt_format, "$p$g");
+        assert!(app.config.cmdline.use_home_dir);
+        assert_eq!(app.config.cmdline.home_dir, "%FARHOME%");
+        assert!(
+            !app.config.quote_names,
+            "this dialog does not edit quote_names"
+        );
+
+        app.config.cmdline.edit_block = true;
+        app.config.cmdline.del_removes_blocks = false;
+        app.config.cmdline.auto_complete = false;
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = "($p)".into();
+        app.config.cmdline.use_home_dir = false;
+        app.config.cmdline.home_dir = "/opt/far".into();
+        crate::actions::run_menu(&mut app, "opt.cmdline");
+        let shown_form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.cmdline must push a form, got {other:?}"),
+        };
+        assert_eq!(shown_form.id, "opt.cmdline");
+        assert_eq!(shown_form.title, crate::lang::msg("MConfigCmdlineTitle"));
+        assert_eq!(shown_form.checks(), vec![true, false, false, true, false]);
+        assert_eq!(
+            shown_form.edits(),
+            vec!["($p)".to_string(), "/opt/far".to_string()]
+        );
     }
 
     /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.

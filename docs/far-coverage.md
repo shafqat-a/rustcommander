@@ -1086,7 +1086,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Run`
 - [x] `Options::DialogSettings`
 - [x] `Options::VMenuSettings`
-- [ ] `Options::CmdlineSettings`
+- [x] `Options::CmdlineSettings`
 - [ ] `Options::SetConfirmations`
 - [x] `Options::PluginsManagerSettings`
 - [ ] `Options::SetDizConfig`

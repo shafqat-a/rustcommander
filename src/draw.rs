@@ -589,7 +589,7 @@ fn paint_lines(lines: &[String], rect: Rect, scroll: usize, buf: &mut Buffer, st
 
 fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     interf::fill(buf, rect, pal.cmdline);
-    let prompt = crate::platform::path::prompt(&app.work_dir());
+    let prompt = app.config.cmdline.prompt(&app.work_dir());
     interf::put_clip(buf, rect.x, rect.y, rect.width, &prompt, pal.cmdline);
     let px = UnicodeWidthStr::width(prompt.as_str()) as u16;
     let x = rect.x + px;

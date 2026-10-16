@@ -121,6 +121,31 @@ pub fn prompt(path: &Path) -> String {
     format!("{}>", display(path))
 }
 
+/// Expand a prompt format. `$p` is [`display`], `$g` is `>`, `$$` is `$`.
+/// Any other `$` and the next character stay as those two characters.
+pub fn expand_prompt(path: &Path, format: &str) -> String {
+    let shown = display(path);
+    let mut out = String::new();
+    let mut chars = format.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('p') => out.push_str(&shown),
+            Some('g') => out.push('>'),
+            Some('$') => out.push('$'),
+            Some(other) => {
+                out.push('$');
+                out.push(other);
+            }
+            None => out.push('$'),
+        }
+    }
+    out
+}
+
 pub fn quote_if_needed(name: &str) -> String {
     if name.contains(' ') || name.contains('\t') || name.contains('&') || name.contains('(') {
         format!("\"{name}\"")

@@ -119,12 +119,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.plugman" => plugins_manager_settings(app),
         "opt.dialog" => dialog_settings(app),
         "opt.vmenu" => vmenu_settings(app),
-        "opt.cmdline" => flags(
-            app,
-            "opt.cmdline",
-            "Command line",
-            vec![("&Quote names with spaces", app.config.quote_names)],
-        ),
+        "opt.cmdline" => cmdline_settings(app),
         "opt.complete" => flags(app, "opt.complete", "Autocomplete", vec![("&Tab completes file names", app.config.tab_complete)]),
         "opt.info" => info(app, "Info panel", "The info panel shows the current file, attributes, and free disk space."),
         "opt.masks" => info(
@@ -1205,7 +1200,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_vmenu(&db);
             }
         }
-        "opt.cmdline" => app.config.quote_names = checks.first().copied().unwrap_or(true),
+        "opt.cmdline" => {
+            app.config.cmdline.apply_form(texts, checks);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_cmdline(&db);
+            }
+        }
         "opt.complete" => app.config.tab_complete = checks.first().copied().unwrap_or(true),
         "opt.confirm" => {
             app.config.confirm_quit = checks.first().copied().unwrap_or(true);
@@ -1979,6 +1979,39 @@ fn vmenu_click_items() -> Vec<(i64, String)> {
             crate::lang::msg("MConfigVMenuClickIgnore"),
         ),
     ]
+}
+
+fn cmdline_settings(app: &mut App) {
+    let cmdline = &app.config.cmdline;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.cmdline".into(),
+        title: crate::lang::msg("MConfigCmdlineTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MConfigCmdlineEditBlock", cmdline.edit_block),
+            check("MConfigCmdlineDelRemovesBlocks", cmdline.del_removes_blocks),
+            check("MConfigCmdlineAutoComplete", cmdline.auto_complete),
+            check("MConfigCmdlineUsePromptFormat", cmdline.use_prompt_format),
+            edit_field(cmdline.prompt_format.clone()),
+            check("MConfigCmdlineUseHomeDir", cmdline.use_home_dir),
+            edit_field(cmdline.home_dir.clone()),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
 }
 
 fn dialog_settings(app: &mut App) {
