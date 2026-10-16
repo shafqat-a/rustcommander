@@ -13,7 +13,7 @@ use crate::keys::{group_labels, KeyArea};
 use crate::palette::Palette;
 use crate::platform::chrono;
 use crate::state::{App, PanelView, Screen, Side, SideId};
-use crate::widgets::{Field, Form, HMenu, Message, Modal, VMenu};
+use crate::widgets::{field_focusable, Field, Form, HMenu, Message, Modal, VMenu};
 
 pub struct Regions {
     pub left: Option<Rect>,
@@ -1011,10 +1011,21 @@ fn draw_form(form: &Form, area: Rect, buf: &mut Buffer, pal: &Palette) {
                 }
                 focus_i += 1;
             }
-            Field::Check { label, value } => {
-                let focused = !on_buttons && focus_i == form.focus;
+            Field::Check {
+                label,
+                value,
+                disabled,
+            } => {
+                let focused = !*disabled && !on_buttons && focus_i == form.focus;
                 let mark = if *value { "[x] " } else { "[ ] " };
-                let style = if focused { edit_sel } else { bg };
+                let style = if *disabled {
+                    pal.dialog_disabled
+                } else if focused {
+                    edit_sel
+                } else {
+                    bg
+                };
+                let hot_style = if *disabled { pal.dialog_disabled } else { hot };
                 interf::put(buf, rect.x + 2, y, mark, style);
                 interf::put_hotkey(
                     buf,
@@ -1023,9 +1034,11 @@ fn draw_form(form: &Form, area: Rect, buf: &mut Buffer, pal: &Palette) {
                     rect.width.saturating_sub(8),
                     label,
                     style,
-                    hot,
+                    hot_style,
                 );
-                focus_i += 1;
+                if !*disabled {
+                    focus_i += 1;
+                }
             }
             Field::Combo {
                 label,
@@ -1082,16 +1095,7 @@ fn draw_form(form: &Form, area: Rect, buf: &mut Buffer, pal: &Palette) {
 }
 
 fn focus_len(form: &Form) -> usize {
-    let n = form
-        .fields
-        .iter()
-        .filter(|f| {
-            matches!(
-                f,
-                Field::Edit { .. } | Field::Check { .. } | Field::Combo { .. }
-            )
-        })
-        .count();
+    let n = form.fields.iter().filter(|f| field_focusable(f)).count();
     if form.buttons.is_empty() {
         n
     } else {

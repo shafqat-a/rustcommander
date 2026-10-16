@@ -1077,7 +1077,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `Options::TreeSettings`
 - [x] `Options::InterfaceSettings`
 - [ ] `msg`
-- [ ] `Options::AutoCompleteSettings`
+- [x] `Options::AutoCompleteSettings`
 - [ ] `Options::InfoPanelSettings`
 - [ ] `ApplyDefaultMaskGroups`
 - [ ] `FillMasksMenu`

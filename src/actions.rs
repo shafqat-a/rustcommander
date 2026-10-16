@@ -120,7 +120,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.dialog" => dialog_settings(app),
         "opt.vmenu" => vmenu_settings(app),
         "opt.cmdline" => cmdline_settings(app),
-        "opt.complete" => flags(app, "opt.complete", "Autocomplete", vec![("&Tab completes file names", app.config.tab_complete)]),
+        "opt.complete" => autocomplete_settings(app),
         "opt.info" => info(app, "Info panel", "The info panel shows the current file, attributes, and free disk space."),
         "opt.masks" => info(
             app,
@@ -307,6 +307,7 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
             Field::Check {
                 label: "Follow &symbolic links".into(),
                 value: false,
+                disabled: false,
             },
         ],
         buttons: vec![
@@ -339,6 +340,7 @@ fn link_dialog(app: &mut App) {
             Field::Check {
                 label: "&Symbolic link".into(),
                 value: true,
+                disabled: false,
             },
         ],
         buttons: vec![
@@ -428,6 +430,7 @@ fn find_dialog(app: &mut App) {
             Field::Check {
                 label: "&Case sensitive".into(),
                 value: false,
+                disabled: false,
             },
         ],
         buttons: vec![
@@ -497,18 +500,22 @@ fn attr_dialog(app: &mut App) {
             Field::Check {
                 label: "&Read only".into(),
                 value: a.read_only,
+                disabled: false,
             },
             Field::Check {
                 label: "&Hidden".into(),
                 value: a.hidden,
+                disabled: false,
             },
             Field::Check {
                 label: "&System".into(),
                 value: a.system,
+                disabled: false,
             },
             Field::Check {
                 label: "&Archive".into(),
                 value: a.archive,
+                disabled: false,
             },
         ],
         buttons: vec![
@@ -561,6 +568,7 @@ fn editor_settings(app: &mut App) {
             Field::Check {
                 label: "Create &backup (.bak)".into(),
                 value: app.config.editor_backup,
+                disabled: false,
             },
         ],
         buttons: vec![
@@ -1206,7 +1214,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_cmdline(&db);
             }
         }
-        "opt.complete" => app.config.tab_complete = checks.first().copied().unwrap_or(true),
+        "opt.complete" => {
+            app.config.autocomplete.apply_form(checks);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_autocomplete(&db);
+            }
+        }
         "opt.confirm" => {
             app.config.confirm_quit = checks.first().copied().unwrap_or(true);
             app.config.confirm_delete = checks.get(1).copied().unwrap_or(true);
@@ -1758,6 +1771,7 @@ fn interface_settings(app: &mut App) {
     let check = |id: &str, value: bool| Field::Check {
         label: crate::lang::msg(id),
         value,
+        disabled: false,
     };
     app.modal.push(Modal::Form(Form {
         id: "opt.interface".into(),
@@ -1815,6 +1829,7 @@ fn tree_settings(app: &mut App) {
             Field::Check {
                 label: crate::lang::msg("MConfigTreeAutoChange"),
                 value: tree.auto_change_folder,
+                disabled: false,
             },
             Field::Label(crate::lang::msg("MConfigTreeLabelMinFolder")),
             edit_field(tree.min_tree_count.to_string()),
@@ -1837,6 +1852,7 @@ fn panel_settings(app: &mut App) {
     let check = |id: &str, value: bool| Field::Check {
         label: crate::lang::msg(id),
         value,
+        disabled: false,
     };
     app.modal.push(Modal::Form(Form {
         id: "opt.panel".into(),
@@ -1885,6 +1901,7 @@ fn system_settings(app: &mut App) {
     let check = |id: &str, value: bool| Field::Check {
         label: crate::lang::msg(id),
         value,
+        disabled: false,
     };
     app.modal.push(Modal::Form(Form {
         id: "opt.system".into(),
@@ -1981,11 +1998,46 @@ fn vmenu_click_items() -> Vec<(i64, String)> {
     ]
 }
 
+fn autocomplete_settings(app: &mut App) {
+    let complete = &app.config.autocomplete;
+    let check = |id: &str, value: bool, disabled: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+        disabled,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.complete".into(),
+        title: crate::lang::msg("MConfigAutoCompleteTitle"),
+        warn: false,
+        width: 56,
+        fields: vec![
+            check("MConfigAutoCompleteShowList", complete.show_list, false),
+            check(
+                "MConfigAutoCompleteModalList",
+                complete.modal_list,
+                !complete.show_list,
+            ),
+            check("MConfigAutoCompleteAutoAppend", complete.append, false),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
 fn cmdline_settings(app: &mut App) {
     let cmdline = &app.config.cmdline;
     let check = |id: &str, value: bool| Field::Check {
         label: crate::lang::msg(id),
         value,
+        disabled: false,
     };
     app.modal.push(Modal::Form(Form {
         id: "opt.cmdline".into(),
@@ -2019,6 +2071,7 @@ fn dialog_settings(app: &mut App) {
     let check = |id: &str, value: bool| Field::Check {
         label: crate::lang::msg(id),
         value,
+        disabled: false,
     };
     app.modal.push(Modal::Form(Form {
         id: "opt.dialog".into(),
@@ -2051,6 +2104,7 @@ fn plugins_manager_settings(app: &mut App) {
     let check = |id: &str, value: bool| Field::Check {
         label: crate::lang::msg(id),
         value,
+        disabled: false,
     };
     app.modal.push(Modal::Form(Form {
         id: "opt.plugman".into(),
@@ -2086,6 +2140,7 @@ fn flags(app: &mut App, id: &str, title: &str, rows: Vec<(&str, bool)>) {
         .map(|(label, value)| Field::Check {
             label: label.into(),
             value,
+            disabled: false,
         })
         .collect();
     app.modal.push(Modal::Form(Form {

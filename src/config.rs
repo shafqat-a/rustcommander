@@ -65,6 +65,9 @@ pub struct Config {
     /// Far `Cmdline` and `System.Executor` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub cmdline: CmdlineSettings,
+    /// Far `Interface.Completion` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub autocomplete: AutoCompleteSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -156,6 +159,8 @@ pub(crate) const VMENU_CLICK_APPLY: i64 = 2;
 pub(crate) const CMDLINE_KEY: &str = "Cmdline";
 /// Far `NKeySystemExecutor` (`System.Executor`).
 pub(crate) const SYSTEM_EXECUTOR_KEY: &str = "System.Executor";
+/// Far `NKeyInterfaceCompletion` (`Interface.Completion`).
+pub(crate) const INTERFACE_COMPLETION_KEY: &str = "Interface.Completion";
 /// Stored name when `Language` / `Main` or `Help` is missing.
 pub(crate) const DEFAULT_LANGUAGE: &str = "English";
 
@@ -971,6 +976,52 @@ impl CmdlineSettings {
     }
 }
 
+/// Far `Interface.Completion` rows behind Options → AutoComplete settings.
+/// The stored append name is `Append`, not `AppendCompletion`.
+/// `ModalList` is stored even when `ShowList` is clear.
+#[derive(Clone, Debug)]
+pub struct AutoCompleteSettings {
+    pub show_list: bool,
+    pub modal_list: bool,
+    pub append: bool,
+}
+
+impl Default for AutoCompleteSettings {
+    fn default() -> Self {
+        Self {
+            show_list: true,
+            modal_list: false,
+            append: false,
+        }
+    }
+}
+
+impl AutoCompleteSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            show_list: db.get_bool(INTERFACE_COMPLETION_KEY, "ShowList", true),
+            modal_list: db.get_bool(INTERFACE_COMPLETION_KEY, "ModalList", false),
+            append: db.get_bool(INTERFACE_COMPLETION_KEY, "Append", false),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(INTERFACE_COMPLETION_KEY, "ShowList", self.show_list)?;
+        db.set_bool(INTERFACE_COMPLETION_KEY, "ModalList", self.modal_list)?;
+        db.set_bool(INTERFACE_COMPLETION_KEY, "Append", self.append)?;
+        Ok(())
+    }
+
+    /// Checks follow dialog order: ShowList, ModalList, Append.
+    /// A disabled ModalList is still written.
+    pub(crate) fn apply_form(&mut self, checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.show_list = pick(0, self.show_list);
+        self.modal_list = pick(1, self.modal_list);
+        self.append = pick(2, self.append);
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -1018,6 +1069,7 @@ impl Default for Config {
             dialog: DialogSettings::default(),
             vmenu: VMenuSettings::default(),
             cmdline: CmdlineSettings::default(),
+            autocomplete: AutoCompleteSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1081,6 +1133,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_dialog(db);
         cfg.read_vmenu(db);
         cfg.read_cmdline(db);
+        cfg.read_autocomplete(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -1146,6 +1199,7 @@ fn save_with(
         cfg.write_dialog(db).map_err(|err| err.to_string())?;
         cfg.write_vmenu(db).map_err(|err| err.to_string())?;
         cfg.write_cmdline(db).map_err(|err| err.to_string())?;
+        cfg.write_autocomplete(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1288,6 +1342,14 @@ impl Config {
         self.cmdline.save(db)
     }
 
+    pub(crate) fn read_autocomplete(&mut self, db: &crate::configdb::ConfigDb) {
+        self.autocomplete = AutoCompleteSettings::load(db);
+    }
+
+    pub(crate) fn write_autocomplete(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.autocomplete.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -1309,9 +1371,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        load_with, save_with, CmdlineSettings, Config, DialogSettings, InterfaceSettings,
-        LanguageSettings, PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings,
-        VMenuSettings,
+        load_with, save_with, AutoCompleteSettings, CmdlineSettings, Config, DialogSettings,
+        InterfaceSettings, LanguageSettings, PanelSettings, PluginsManagerSettings, SystemSettings,
+        TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -1587,13 +1649,13 @@ mod tests {
             );
         }
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: true } if label == &crate::lang::msg("MConfigRecycleBin"))
+            matches!(field, crate::widgets::Field::Check { label, value: true, .. } if label == &crate::lang::msg("MConfigRecycleBin"))
         }));
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: false } if label == &crate::lang::msg("MConfigAutoSave"))
+            matches!(field, crate::widgets::Field::Check { label, value: false, .. } if label == &crate::lang::msg("MConfigAutoSave"))
         }));
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: true } if label == &crate::lang::msg("MConfigElevationModify"))
+            matches!(field, crate::widgets::Field::Check { label, value: true, .. } if label == &crate::lang::msg("MConfigElevationModify"))
         }));
         assert!(form.fields.iter().any(|field| {
             matches!(field, crate::widgets::Field::Label(text) if text == &crate::lang::msg("MConfigSortingCollation"))
@@ -1815,13 +1877,13 @@ mod tests {
             matches!(field, crate::widgets::Field::Label(text) if text == &crate::lang::msg("MConfigAutoUpdateLimit2"))
         }));
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: true } if label == &crate::lang::msg("MConfigHidden"))
+            matches!(field, crate::widgets::Field::Check { label, value: true, .. } if label == &crate::lang::msg("MConfigHidden"))
         }));
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: false } if label == &crate::lang::msg("MConfigSelectFolders"))
+            matches!(field, crate::widgets::Field::Check { label, value: false, .. } if label == &crate::lang::msg("MConfigSelectFolders"))
         }));
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: false } if label == &crate::lang::msg("MConfigAutoUpdateLimit"))
+            matches!(field, crate::widgets::Field::Check { label, value: false, .. } if label == &crate::lang::msg("MConfigAutoUpdateLimit"))
         }));
         assert!(form.fields.iter().any(|field| {
             matches!(field, crate::widgets::Field::Edit { value, .. } if value == "0")
@@ -2000,7 +2062,7 @@ mod tests {
             "tree settings has one edit"
         );
         assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: true }
+            matches!(field, crate::widgets::Field::Check { label, value: true, .. }
                 if label == &crate::lang::msg("MConfigTreeAutoChange"))
         }));
         assert!(form.fields.iter().any(|field| {
@@ -2338,7 +2400,7 @@ mod tests {
             .fields
             .iter()
             .filter_map(|field| match field {
-                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                crate::widgets::Field::Check { label, value, .. } => Some((label.clone(), *value)),
                 _ => None,
             })
             .collect();
@@ -2696,7 +2758,7 @@ mod tests {
             .fields
             .iter()
             .filter_map(|field| match field {
-                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                crate::widgets::Field::Check { label, value, .. } => Some((label.clone(), *value)),
                 _ => None,
             })
             .collect();
@@ -2774,7 +2836,7 @@ mod tests {
             .fields
             .iter()
             .filter_map(|field| match field {
-                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                crate::widgets::Field::Check { label, value, .. } => Some((label.clone(), *value)),
                 _ => None,
             })
             .collect();
@@ -2944,7 +3006,7 @@ mod tests {
             .fields
             .iter()
             .filter_map(|field| match field {
-                crate::widgets::Field::Check { label, value } => Some((label.clone(), *value)),
+                crate::widgets::Field::Check { label, value, .. } => Some((label.clone(), *value)),
                 _ => None,
             })
             .collect();
@@ -2987,7 +3049,7 @@ mod tests {
         };
         let mouse_checked = |form: &crate::widgets::Form| {
             form.fields.iter().find_map(|field| match field {
-                crate::widgets::Field::Check { label, value }
+                crate::widgets::Field::Check { label, value, .. }
                     if label == &crate::lang::msg("MConfigDialogsMouseButton") =>
                 {
                     Some(*value)
@@ -3439,7 +3501,9 @@ mod tests {
             .fields
             .iter()
             .map(|field| match field {
-                crate::widgets::Field::Check { label, value } => format!("check:{label}:{value}"),
+                crate::widgets::Field::Check { label, value, .. } => {
+                    format!("check:{label}:{value}")
+                }
                 crate::widgets::Field::Edit { value, .. } => format!("edit:{value}"),
                 crate::widgets::Field::Label(text) => format!("label:{text}"),
                 crate::widgets::Field::Combo { label, .. } => format!("combo:{label}"),
@@ -3532,6 +3596,293 @@ mod tests {
             shown_form.edits(),
             vec!["($p)".to_string(), "/opt/far".to_string()]
         );
+    }
+
+    #[test]
+    fn autocomplete_settings() {
+        let scratch = Scratch::new("complete");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = AutoCompleteSettings::load(&db);
+            assert!(defaults.show_list);
+            assert!(!defaults.modal_list);
+            assert!(!defaults.append);
+            assert_eq!(db.get_i64("Interface.Completion", "ShowList", -1), -1);
+            assert_eq!(db.get_i64("Interface.Completion", "ModalList", -1), -1);
+            assert_eq!(db.get_i64("Interface.Completion", "Append", -1), -1);
+            assert_eq!(
+                db.get_i64("Interface.Completion", "AppendCompletion", -1),
+                -1
+            );
+
+            let mut settings = AutoCompleteSettings::default();
+            settings.apply_form(&[false, true, true]);
+            assert!(!settings.show_list);
+            assert!(settings.modal_list);
+            assert!(settings.append);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(db.get_i64("Interface.Completion", "ShowList", -1), 0);
+            assert_eq!(db.get_i64("Interface.Completion", "ModalList", -1), 1);
+            assert_eq!(db.get_i64("Interface.Completion", "Append", -1), 1);
+            assert_eq!(db.get_string("Interface.Completion", "ShowList"), None);
+            assert_eq!(db.get_string("Interface.Completion", "ModalList"), None);
+            assert_eq!(db.get_string("Interface.Completion", "Append"), None);
+            assert_eq!(
+                db.get_i64("Interface.Completion", "AppendCompletion", -1),
+                -1
+            );
+            let loaded = AutoCompleteSettings::load(&db);
+            assert!(!loaded.show_list);
+            assert!(
+                loaded.modal_list,
+                "ModalList stays true while ShowList is false"
+            );
+            assert!(loaded.append);
+
+            let mut cfg = Config::default();
+            assert!(cfg.tab_complete);
+            cfg.autocomplete.show_list = true;
+            cfg.autocomplete.modal_list = false;
+            cfg.autocomplete.append = false;
+            cfg.read_autocomplete(&db);
+            assert!(!cfg.autocomplete.show_list);
+            assert!(cfg.autocomplete.modal_list);
+            assert!(cfg.autocomplete.append);
+            assert!(
+                cfg.tab_complete,
+                "reading completion rows does not edit tab_complete"
+            );
+
+            cfg.autocomplete.show_list = true;
+            cfg.autocomplete.modal_list = false;
+            cfg.autocomplete.append = true;
+            cfg.tab_complete = false;
+            cfg.write_autocomplete(&db).unwrap();
+            assert!(!cfg.tab_complete);
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let loaded = AutoCompleteSettings::load(&db);
+            assert!(loaded.show_list);
+            assert!(!loaded.modal_list);
+            assert!(loaded.append);
+            assert_eq!(db.get_i64("Interface.Completion", "TabComplete", -1), -1);
+
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.tab_complete = true;
+            shown.autocomplete.show_list = false;
+            shown.autocomplete.modal_list = true;
+            shown.autocomplete.append = false;
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(!booted.autocomplete.show_list);
+            assert!(booted.autocomplete.modal_list);
+            assert!(!booted.autocomplete.append);
+            assert!(booted.tab_complete);
+            assert_eq!(db.get_i64("Interface.Completion", "ShowList", -1), 0);
+            assert_eq!(db.get_i64("Interface.Completion", "ModalList", -1), 1);
+            assert_eq!(db.get_i64("Interface.Completion", "Append", -1), 0);
+        }
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(app.config.tab_complete);
+        app.config.autocomplete.show_list = false;
+        app.config.autocomplete.modal_list = true;
+        app.config.autocomplete.append = false;
+        crate::actions::run_menu(&mut app, "opt.complete");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.complete must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.complete must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.complete");
+        assert_eq!(form.title, crate::lang::msg("MConfigAutoCompleteTitle"));
+        assert_eq!(form.title, "AutoComplete settings");
+        assert_ne!(form.title, "Autocomplete");
+        assert!(form.edits().is_empty());
+        assert!(form.combos().is_empty());
+        assert_eq!(form.checks(), vec![false, true, false]);
+        let show = crate::lang::msg("MConfigAutoCompleteShowList");
+        let modal = crate::lang::msg("MConfigAutoCompleteModalList");
+        let append = crate::lang::msg("MConfigAutoCompleteAutoAppend");
+        assert_eq!(show, "&Show a list");
+        assert_eq!(modal, "&Modal mode");
+        assert_eq!(append, "&Append the first matched item");
+        assert_eq!(check_field(&form, &show), (false, false));
+        assert_eq!(
+            check_field(&form, &modal),
+            (true, true),
+            "a clear ShowList disables ModalList and keeps its value"
+        );
+        assert_eq!(check_field(&form, &append), (false, false));
+        assert!(form.fields.iter().all(|field| {
+            !matches!(field, crate::widgets::Field::Check { label, .. } if label.contains("Tab completes"))
+        }));
+        assert!(app.config.tab_complete);
+
+        let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("AutoComplete settings"), "{text}");
+        assert!(text.contains("Show a list"), "{text}");
+        assert!(text.contains("Modal mode"), "{text}");
+        assert!(text.contains("Append the first matched item"), "{text}");
+        assert!(!text.contains("Tab completes"), "{text}");
+        assert!(!text.contains("&Show"), "{text}");
+        let inactive = label_style(&buf, "odal mode");
+        assert_eq!(inactive.fg, Some(ratatui::style::Color::DarkGray));
+        assert_eq!(inactive.bg, Some(ratatui::style::Color::Gray));
+        let mark = label_style(&buf, "[x]");
+        assert_eq!(
+            mark.fg,
+            Some(ratatui::style::Color::DarkGray),
+            "the disabled box is inactive"
+        );
+        let show_style = label_style(&buf, "how a list");
+        assert_ne!(show_style.fg, Some(ratatui::style::Color::DarkGray));
+
+        let tab = crate::keys::Key::plain(crate::keys::BaseKey::Tab);
+        let back = crate::keys::Key::plain(crate::keys::BaseKey::BackTab);
+        let space = crate::keys::Key::char(' ');
+        let alt_m = crate::keys::Key {
+            base: crate::keys::BaseKey::Char('m'),
+            ctrl: false,
+            alt: true,
+            shift: false,
+        };
+        let mut form = form;
+        assert_eq!(form.focus, 0);
+        form.on_key(tab);
+        form.on_key(space);
+        assert_eq!(
+            form.checks(),
+            vec![false, true, true],
+            "Tab skips the disabled ModalList check, so Space toggles Append"
+        );
+        assert_eq!(check_field(&form, &modal).1, true);
+        form.on_key(alt_m);
+        assert_eq!(
+            form.checks(),
+            vec![false, true, true],
+            "a hotkey does not toggle a disabled ModalList"
+        );
+        form.on_key(back);
+        form.on_key(space);
+        assert_eq!(form.checks(), vec![true, true, true]);
+        assert!(
+            !check_field(&form, &modal).1,
+            "checking ShowList enables ModalList again"
+        );
+        assert!(check_field(&form, &modal).0);
+        form.on_key(tab);
+        form.on_key(space);
+        assert_eq!(form.checks(), vec![true, false, true]);
+        form.on_key(back);
+        form.on_key(space);
+        assert_eq!(form.checks(), vec![false, false, true]);
+        assert!(
+            check_field(&form, &modal).1,
+            "clearing ShowList disables ModalList"
+        );
+        assert!(
+            !check_field(&form, &modal).0,
+            "disabling ModalList does not change its value"
+        );
+        let disabled_modal = form.checks();
+        let mut written = AutoCompleteSettings::default();
+        written.apply_form(&disabled_modal);
+        assert!(!written.show_list);
+        assert!(!written.modal_list);
+        assert!(written.append);
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            written.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let loaded = AutoCompleteSettings::load(&db);
+            assert!(!loaded.show_list);
+            assert!(!loaded.modal_list);
+            assert!(loaded.append);
+        }
+        form.on_key(space);
+        assert_eq!(
+            form.checks(),
+            vec![true, false, true],
+            "checking ShowList again keeps the previous ModalList value"
+        );
+        assert!(!check_field(&form, &modal).1);
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.complete".into(),
+                texts: Vec::new(),
+                checks: vec![true, false, true],
+                combos: Vec::new(),
+                button: 1,
+            },
+        );
+        assert!(!app.config.autocomplete.show_list, "Cancel writes nothing");
+        assert!(app.config.autocomplete.modal_list);
+        assert!(!app.config.autocomplete.append);
+        assert!(
+            app.config.tab_complete,
+            "this dialog does not edit tab_complete"
+        );
+
+        crate::actions::run_menu(&mut app, "opt.complete");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.complete must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.id, "opt.complete");
+        assert_eq!(shown.title, crate::lang::msg("MConfigAutoCompleteTitle"));
+        assert_eq!(shown.checks(), vec![false, true, false]);
+        assert_eq!(check_field(shown, &modal), (true, true));
+    }
+
+    fn check_field(form: &crate::widgets::Form, label: &str) -> (bool, bool) {
+        form.fields
+            .iter()
+            .find_map(|field| match field {
+                crate::widgets::Field::Check {
+                    label: text,
+                    value,
+                    disabled,
+                } if text == label => Some((*value, *disabled)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing check {label}"))
+    }
+
+    fn label_style(buf: &ratatui::buffer::Buffer, label: &str) -> ratatui::style::Style {
+        for y in 0..buf.area.height {
+            let mut row = String::new();
+            let mut styles = Vec::new();
+            for x in 0..buf.area.width {
+                let Some(cell) = buf.cell((x, y)) else {
+                    continue;
+                };
+                row.push_str(cell.symbol());
+                styles.push(cell.style());
+            }
+            if let Some(index) = row.find(label) {
+                return styles[index];
+            }
+        }
+        panic!("label {label} is not drawn");
     }
 
     /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.

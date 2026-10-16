@@ -321,6 +321,8 @@ pub enum Field {
     Check {
         label: String,
         value: bool,
+        /// Far `DIF_DISABLE`. Not focusable, and Space does not toggle it.
+        disabled: bool,
     },
     /// `value` selects one of `items`. Left and Right change it. No popup.
     Combo {
@@ -532,8 +534,43 @@ impl Form {
     }
 
     fn toggle_focused(&mut self) {
-        if let Some(Field::Check { value, .. }) = self.focused_edit_mut() {
-            *value = !*value;
+        let flipped = match self.focused_edit_mut() {
+            Some(Field::Check {
+                value, disabled, ..
+            }) if !*disabled => {
+                *value = !*value;
+                true
+            }
+            _ => false,
+        };
+        if flipped {
+            self.sync_autocomplete_modal();
+        }
+    }
+
+    /// Far `LinkFlags`: a clear ShowList disables ModalList and leaves its value.
+    fn sync_autocomplete_modal(&mut self) {
+        if self.id != "opt.complete" {
+            return;
+        }
+        let show = crate::lang::msg("MConfigAutoCompleteShowList");
+        let modal = crate::lang::msg("MConfigAutoCompleteModalList");
+        let show_list = self.fields.iter().find_map(|field| match field {
+            Field::Check { label, value, .. } if label == &show => Some(*value),
+            _ => None,
+        });
+        let Some(show_list) = show_list else {
+            return;
+        };
+        for field in &mut self.fields {
+            if let Field::Check {
+                label, disabled, ..
+            } = field
+            {
+                if label == &modal {
+                    *disabled = !show_list;
+                }
+            }
         }
     }
 
@@ -541,7 +578,12 @@ impl Form {
         let mut n = 0;
         for f in &self.fields {
             match f {
-                Field::Check { label, .. } => {
+                Field::Check {
+                    label, disabled, ..
+                } => {
+                    if *disabled {
+                        continue;
+                    }
                     if hotkey_char(label) == Some(want) {
                         return Some(n);
                     }
@@ -701,11 +743,12 @@ pub fn plain(label: &str) -> String {
     strip_hotkey(label)
 }
 
-fn field_focusable(field: &Field) -> bool {
-    matches!(
-        field,
-        Field::Edit { .. } | Field::Check { .. } | Field::Combo { .. }
-    )
+pub(crate) fn field_focusable(field: &Field) -> bool {
+    match field {
+        Field::Edit { .. } | Field::Combo { .. } => true,
+        Field::Check { disabled, .. } => !disabled,
+        Field::Label(_) => false,
+    }
 }
 
 pub fn edit_field(value: impl Into<String>) -> Field {
