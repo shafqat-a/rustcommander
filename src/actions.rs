@@ -105,7 +105,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.panel" => panel_settings(app),
         "opt.tree" => tree_settings(app),
         "opt.interface" => interface_settings(app),
-        "opt.language" => info(app, "Languages", "The interface language is English."),
+        "opt.language" => language_menu(app),
         "opt.plugcfg" | "opt.plugman" => flags(
             app,
             "opt.plugman",
@@ -781,6 +781,13 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         }
         "colors" => {
             app.config.color_scheme = item.to_string();
+        }
+        "opt.language" => {
+            if app.config.language.choose(item) {
+                if let Ok(db) = crate::configdb::ConfigDb::open() {
+                    let _ = app.config.write_language(&db);
+                }
+            }
         }
         "hilight" => match item {
             "add" => app.modal.push(Modal::Form(text_form(
@@ -1702,6 +1709,22 @@ pub(crate) fn apply_panel_flags(app: &mut App) {
     app.right.files.opt.show_hidden = hidden;
     app.left.files.reload(None);
     app.right.files.reload(None);
+}
+
+fn language_menu(app: &mut App) {
+    let current = app.config.language.main.as_str();
+    let items = config::LANGUAGES
+        .iter()
+        .map(|(name, description)| VItem::item(name, description, "").check(*name == current))
+        .collect();
+    let mut menu = VMenu::new("opt.language", &crate::lang::msg("MLangTitle"), items);
+    if let Some(index) = config::LANGUAGES
+        .iter()
+        .position(|(name, _)| *name == current)
+    {
+        menu.cursor = index;
+    }
+    app.modal.push(Modal::List(menu));
 }
 
 fn interface_settings(app: &mut App) {

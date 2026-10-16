@@ -50,6 +50,9 @@ pub struct Config {
     /// Far interface rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub interface: InterfaceSettings,
+    /// Far `Language` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub language: LanguageSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -121,6 +124,28 @@ pub(crate) const INTERFACE_KEY: &str = "Interface";
 pub(crate) const SCREEN_KEY: &str = "Screen";
 /// Far `NKeyPanelTree` (`Panel.Tree`).
 pub(crate) const PANEL_TREE_KEY: &str = "Panel.Tree";
+/// Far `NKeyLanguage` (`Language`).
+pub(crate) const LANGUAGE_KEY: &str = "Language";
+/// Stored name when `Language` / `Main` or `Help` is missing.
+pub(crate) const DEFAULT_LANGUAGE: &str = "English";
+
+/// Interface languages in `farlang.templ.m4` file order.
+/// The stored name is the English identifier. The label is the native description.
+pub(crate) const LANGUAGES: &[(&str, &str)] = &[
+    ("Russian", "Русский"),
+    ("English", "English"),
+    ("Czech", "Čeština"),
+    ("German", "Deutsch"),
+    ("Hungarian", "Magyar"),
+    ("Polish", "Polski"),
+    ("Spanish", "Español"),
+    ("Slovak", "Slovenčina"),
+    ("Italian", "Italiano"),
+    ("Ukrainian", "Українська"),
+    ("Belarusian", "Беларуская"),
+    ("Lithuanian", "Lietuvių"),
+    ("Portuguese", "Português"),
+];
 
 /// `old/far/elevation.hpp`: modify is bit 0, read is bit 1, privileges is bit 31.
 pub(crate) const ELEVATION_MODIFY: i64 = 1;
@@ -598,6 +623,52 @@ impl InterfaceSettings {
     }
 }
 
+/// Far `Language` / `Main` and `Language` / `Help`.
+/// A menu choice stores the English language name, not the native description.
+#[derive(Clone, Debug)]
+pub struct LanguageSettings {
+    pub main: String,
+    pub help: String,
+}
+
+impl Default for LanguageSettings {
+    fn default() -> Self {
+        Self {
+            main: DEFAULT_LANGUAGE.to_string(),
+            help: DEFAULT_LANGUAGE.to_string(),
+        }
+    }
+}
+
+impl LanguageSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        let stored = |name: &str| {
+            db.get_string(LANGUAGE_KEY, name)
+                .unwrap_or_else(|| DEFAULT_LANGUAGE.to_string())
+        };
+        Self {
+            main: stored("Main"),
+            help: stored("Help"),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_string(LANGUAGE_KEY, "Main", &self.main)?;
+        db.set_string(LANGUAGE_KEY, "Help", &self.help)?;
+        Ok(())
+    }
+
+    /// One choice sets both languages. An unknown name is left unchanged.
+    pub(crate) fn choose(&mut self, name: &str) -> bool {
+        if !LANGUAGES.iter().any(|(id, _)| *id == name) {
+            return false;
+        }
+        self.main = name.to_string();
+        self.help = name.to_string();
+        true
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -640,6 +711,7 @@ impl Default for Config {
             panel: PanelSettings::default(),
             tree: TreeSettings::default(),
             interface: InterfaceSettings::default(),
+            language: LanguageSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -698,6 +770,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_panel(db);
         cfg.read_tree(db);
         cfg.read_interface(db);
+        cfg.read_language(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -757,6 +830,7 @@ fn save_with(
         cfg.write_panel(db).map_err(|err| err.to_string())?;
         cfg.write_tree(db).map_err(|err| err.to_string())?;
         cfg.write_interface(db).map_err(|err| err.to_string())?;
+        cfg.write_language(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -856,6 +930,14 @@ impl Config {
         interface.save(db)
     }
 
+    pub(crate) fn read_language(&mut self, db: &crate::configdb::ConfigDb) {
+        self.language = LanguageSettings::load(db);
+    }
+
+    pub(crate) fn write_language(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.language.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -877,8 +959,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        load_with, save_with, Config, InterfaceSettings, PanelSettings, SystemSettings,
-        TreeSettings,
+        load_with, save_with, Config, InterfaceSettings, LanguageSettings, PanelSettings,
+        SystemSettings, TreeSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -1998,6 +2080,135 @@ mod tests {
         assert_eq!(app.config.interface.screen_saver_time, 12);
         assert_eq!(app.config.interface.copy_time_rule, 0);
         assert_eq!(app.config.interface.title_addons, "addon");
+    }
+
+    #[test]
+    fn language_choice() {
+        let scratch = Scratch::new("language");
+        let db = ConfigDb::open_at(&scratch.0.join("far.db")).unwrap();
+        let loaded = LanguageSettings::load(&db);
+        assert_eq!(loaded.main, "English");
+        assert_eq!(loaded.help, "English");
+        assert_eq!(db.get_string("Language", "Main"), None);
+        assert_eq!(db.get_string("Language", "Help"), None);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        crate::actions::run_menu(&mut app, "opt.language");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.language must not push an info message"
+        );
+        let menu = match app.modal.last_mut() {
+            Some(crate::widgets::Modal::List(menu)) => menu,
+            other => panic!("opt.language must push one menu, got {other:?}"),
+        };
+        assert_eq!(menu.id, "opt.language");
+        assert_eq!(menu.title, crate::lang::msg("MLangTitle"));
+        let labels: Vec<&str> = menu.items.iter().map(|item| item.label.as_str()).collect();
+        assert!(
+            labels.iter().any(|label| *label == "English"),
+            "menu text must contain English, got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| *label == "Русский"),
+            "menu text must contain Русский, got {labels:?}"
+        );
+        assert_eq!(
+            labels,
+            [
+                "Русский",
+                "English",
+                "Čeština",
+                "Deutsch",
+                "Magyar",
+                "Polski",
+                "Español",
+                "Slovenčina",
+                "Italiano",
+                "Українська",
+                "Беларуская",
+                "Lietuvių",
+                "Português",
+            ]
+        );
+        assert_eq!(
+            menu.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Russian",
+                "English",
+                "Czech",
+                "German",
+                "Hungarian",
+                "Polish",
+                "Spanish",
+                "Slovak",
+                "Italian",
+                "Ukrainian",
+                "Belarusian",
+                "Lithuanian",
+                "Portuguese",
+            ]
+        );
+        assert!(
+            menu.items
+                .iter()
+                .any(|item| item.id == "English" && item.checked),
+            "the stored interface language starts selected"
+        );
+
+        let cancel = menu.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc));
+        assert!(matches!(cancel, crate::widgets::WidgetOut::Cancel));
+        assert_eq!(
+            db.get_string("Language", "Main"),
+            None,
+            "Esc stores nothing"
+        );
+        assert_eq!(db.get_string("Language", "Help"), None);
+
+        let russian = menu
+            .items
+            .iter()
+            .position(|item| item.label == "Русский")
+            .expect("Russian description");
+        menu.cursor = russian;
+        let picked = menu.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter));
+        let item = match picked {
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Pick { menu, item }) => {
+                assert_eq!(menu, "opt.language");
+                item
+            }
+            other => panic!("choosing a language must pick its menu id, got {other:?}"),
+        };
+        assert_eq!(item, "Russian");
+
+        let mut chosen = LanguageSettings::load(&db);
+        assert!(chosen.choose(&item));
+        chosen.save(&db).unwrap();
+        assert_eq!(
+            db.get_string("Language", "Main").as_deref(),
+            Some("Russian")
+        );
+        assert_eq!(
+            db.get_string("Language", "Help").as_deref(),
+            Some("Russian")
+        );
+        assert_eq!(crate::lang::msg("MYes"), "Yes");
+
+        let again = LanguageSettings::load(&db);
+        assert_eq!(again.main, "Russian");
+        assert_eq!(again.help, "Russian");
+
+        let json_path = scratch.0.join("boot.json");
+        save_with(None, &json_path, &Config::default()).unwrap();
+        let booted = load_with(Some(&db), &json_path);
+        assert_eq!(booted.language.main, "Russian");
+        assert_eq!(booted.language.help, "Russian");
+        assert_eq!(crate::lang::msg("MYes"), "Yes");
     }
 
     /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.

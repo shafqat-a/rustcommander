@@ -4237,8 +4237,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `msg`
 - [ ] `SetPosition`
 - [ ] `std::ranges::fold_left`
-- [ ] `SelectInterfaceLanguage`
-- [ ] `SelectHelpLanguage`
+- [x] `SelectInterfaceLanguage`
+- [x] `SelectHelpLanguage`
 - [ ] `extract`
 - [ ] `ConvertString`
 - [ ] `parse_lng_line`
