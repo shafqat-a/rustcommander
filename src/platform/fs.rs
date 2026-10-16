@@ -1,0 +1,1364 @@
+//! File system API. Directory listings, copies, links, volumes, and trash.
+//! [`backend`] is the only place that differs between hosts.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use super::security::Attributes;
+
+#[derive(Clone, Debug)]
+pub struct FileInfo {
+    pub name: String,
+    pub alt_name: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub allocation_size: u64,
+    pub created: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+    pub written: Option<SystemTime>,
+    pub attributes: Attributes,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub link_target: Option<String>,
+}
+
+impl FileInfo {
+    pub fn display_name(&self, short: bool) -> String {
+        if short && !self.alt_name.is_empty() {
+            self.alt_name.clone()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Volume {
+    pub name: String,
+    pub label: String,
+    pub root: PathBuf,
+    pub kind: VolumeKind,
+    pub total: Option<u64>,
+    pub free: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeKind {
+    Fixed,
+    Removable,
+    Remote,
+    CdRom,
+    Ram,
+    Unknown,
+}
+
+impl VolumeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Removable => "removable",
+            Self::Remote => "remote",
+            Self::CdRom => "cdrom",
+            Self::Ram => "ram",
+            Self::Unknown => "disk",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameOutcome {
+    Moved,
+    CrossDevice,
+}
+
+/// `COPY_FILE_FAIL_IF_EXISTS` versus a normal overwrite. Phase F passes this through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyFlag {
+    FailIfExists,
+    AllowOverwrite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyProgress {
+    pub total: u64,
+    pub transferred: u64,
+}
+
+/// Bytes the caller can use, bytes free on the volume, and bytes free to this user.
+/// Far's `get_disk_size` reports the same three counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskSize {
+    pub user_total: u64,
+    pub total_free: u64,
+    pub user_free: u64,
+}
+
+/// `IO_REPARSE_TAG_SYMLINK`. Stored so later code can tell a link from the file it names.
+pub const REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+/// One directory entry, in the shape of Far's `os::fs::find_data`.
+#[derive(Clone, Debug)]
+pub struct FindData {
+    pub file_name: String,
+    pub alternate_file_name: String,
+    pub creation_time: Option<SystemTime>,
+    pub last_access_time: Option<SystemTime>,
+    pub last_write_time: Option<SystemTime>,
+    pub change_time: Option<SystemTime>,
+    pub file_size: u64,
+    pub allocation_size: u64,
+    pub file_id: u64,
+    pub attributes: Attributes,
+    pub reparse_tag: u32,
+}
+
+pub fn names_case_sensitive() -> bool {
+    backend::names_case_sensitive()
+}
+
+/// New text files use CRLF only on Windows. Callers stay free of `cfg(windows)`.
+pub fn prefer_crlf() -> bool {
+    cfg!(windows)
+}
+
+pub fn read_directory(path: &Path) -> io::Result<Vec<FileInfo>> {
+    let mut out = Vec::new();
+    for ent in std::fs::read_dir(path)? {
+        let ent = match ent {
+            Ok(ent) => ent,
+            Err(_) => continue,
+        };
+        match info_from_entry(&ent) {
+            Ok(info) => out.push(info),
+            Err(_) => continue,
+        }
+    }
+    Ok(out)
+}
+
+pub fn metadata(path: &Path) -> io::Result<FileInfo> {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| super::path::display(path));
+    let meta = std::fs::symlink_metadata(path)?;
+    info_from_meta(path, &name, &meta)
+}
+
+fn info_from_entry(ent: &std::fs::DirEntry) -> io::Result<FileInfo> {
+    let name = ent.file_name().to_string_lossy().to_string();
+    let meta = ent.metadata()?;
+    info_from_meta(&ent.path(), &name, &meta)
+}
+
+fn info_from_meta(path: &Path, name: &str, meta: &std::fs::Metadata) -> io::Result<FileInfo> {
+    let is_symlink = meta.file_type().is_symlink();
+    let is_dir = if is_symlink {
+        std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+    } else {
+        meta.is_dir()
+    };
+    let link_target = if is_symlink {
+        std::fs::read_link(path)
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+    } else {
+        None
+    };
+    let attributes = backend::attributes(name, meta, is_symlink, is_dir);
+    let alt_name = backend::alternate_name(path, name);
+    Ok(FileInfo {
+        name: name.to_string(),
+        alt_name,
+        path: path.to_path_buf(),
+        size: if is_dir && !is_symlink { 0 } else { meta.len() },
+        allocation_size: backend::allocation_size(meta),
+        created: meta.created().ok(),
+        accessed: meta.accessed().ok(),
+        written: meta.modified().ok(),
+        attributes,
+        is_dir,
+        is_symlink,
+        link_target,
+    })
+}
+
+pub fn create_dir(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    if metadata(path).map(|m| m.is_dir).unwrap_or(false) {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+pub fn copy_file(
+    src: &Path,
+    dst: &Path,
+    flag: CopyFlag,
+    mut progress: Option<&mut dyn FnMut(CopyProgress)>,
+) -> io::Result<u64> {
+    let dst = dest_with_source_name(src, dst);
+    if is_directory(&dst) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "destination is a directory",
+        ));
+    }
+    if flag == CopyFlag::FailIfExists && exists(&dst) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "file exists"));
+    }
+    let mut input = File::open(src)?;
+    let total = input.metadata()?.len();
+    let mut output = File::create(&dst)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut transferred = 0u64;
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buf[..n])?;
+        transferred += n as u64;
+        if let Some(cb) = progress.as_mut() {
+            cb(CopyProgress { total, transferred });
+        }
+    }
+    if transferred == 0 {
+        if let Some(cb) = progress.as_mut() {
+            cb(CopyProgress {
+                total,
+                transferred: 0,
+            });
+        }
+    }
+    Ok(transferred)
+}
+
+fn dest_with_source_name(src: &Path, dst: &Path) -> PathBuf {
+    let raw = dst.as_os_str().to_string_lossy();
+    if raw.ends_with('/') || raw.ends_with('\\') {
+        let name = src.file_name().unwrap_or_default();
+        dst.join(name)
+    } else {
+        dst.to_path_buf()
+    }
+}
+
+pub fn rename(src: &Path, dst: &Path) -> io::Result<RenameOutcome> {
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(RenameOutcome::Moved),
+        Err(err) if is_cross_device(&err) => Ok(RenameOutcome::CrossDevice),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn hard_link(src: &Path, dst: &Path) -> io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::hard_link(src, dst)
+}
+
+pub fn symlink(target: &Path, link: &Path, target_is_dir: bool) -> io::Result<()> {
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    backend::symlink(target, link, target_is_dir)
+}
+
+pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+pub fn read_bytes_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buf = vec![0u8; len];
+    let n = file.read(&mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+pub fn open_read(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+pub fn create_file(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    File::create(path)
+}
+
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, bytes)
+}
+
+pub fn file_len(path: &Path) -> io::Result<u64> {
+    Ok(std::fs::metadata(path)?.len())
+}
+
+pub fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+pub fn is_dir(path: &Path) -> bool {
+    metadata(path).map(|m| m.is_dir).unwrap_or(false)
+}
+
+pub fn is_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+}
+
+pub fn is_directory(path: &Path) -> bool {
+    std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+pub fn is_not_empty_directory(path: &Path) -> io::Result<bool> {
+    if !is_directory(path) {
+        return Err(io::Error::new(io::ErrorKind::Other, "not a directory"));
+    }
+    Ok(!enum_files(path)?.is_empty())
+}
+
+pub fn move_file(src: &Path, dst: &Path) -> io::Result<RenameOutcome> {
+    let dst = dest_with_source_name(src, dst);
+    match std::fs::rename(src, &dst) {
+        Ok(()) => Ok(RenameOutcome::Moved),
+        Err(err) if is_cross_device(&err) => Ok(RenameOutcome::CrossDevice),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn delete_file(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn create_directory(path: &Path) -> io::Result<()> {
+    std::fs::create_dir(path)
+}
+
+pub fn remove_directory(path: &Path) -> io::Result<()> {
+    std::fs::remove_dir(path)
+}
+
+pub fn get_file_attributes(path: &Path) -> io::Result<Attributes> {
+    Ok(get_find_data(path, true)?.attributes)
+}
+
+pub fn set_file_attributes(path: &Path, attr: &Attributes) -> io::Result<()> {
+    super::security::apply(path, attr)
+}
+
+pub fn get_short_path_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let short = short_dos_name(&name);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            parent.join(short).to_string_lossy().into_owned()
+        }
+        _ => short,
+    }
+}
+
+pub fn get_long_path_name(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+pub fn get_disk_size(path: &Path) -> io::Result<DiskSize> {
+    backend::disk_size(path)
+}
+
+pub fn get_current_directory() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub fn set_current_directory(path: &Path) -> io::Result<()> {
+    std::env::set_current_dir(path)
+}
+
+pub fn create_hard_link(link: &Path, existing: &Path) -> io::Result<()> {
+    std::fs::hard_link(existing, link)
+}
+
+pub fn create_symbolic_link(link: &Path, target: &Path, target_is_dir: bool) -> io::Result<()> {
+    backend::symlink(target, link, target_is_dir)
+}
+
+pub fn move_to_recycle_bin(path: &Path) -> io::Result<()> {
+    move_to_trash(path)
+}
+
+pub fn enum_files(dir: &Path) -> io::Result<Vec<FindData>> {
+    let mut out = Vec::new();
+    for ent in std::fs::read_dir(dir)? {
+        let ent = ent?;
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let meta = ent.metadata()?;
+        out.push(find_data_from_meta(&ent.path(), &meta));
+    }
+    Ok(out)
+}
+
+pub fn enum_streams(path: &Path) -> io::Result<Vec<String>> {
+    if !exists(path) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "path not found"));
+    }
+    Ok(Vec::new())
+}
+
+pub fn set_file_encryption(path: &Path, _encrypt: bool) -> io::Result<()> {
+    if !exists(path) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "path not found"));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "file encryption is not available on this system",
+    ))
+}
+
+pub fn get_find_data(path: &Path, scan_symlink: bool) -> io::Result<FindData> {
+    let meta = if scan_symlink {
+        std::fs::metadata(path)?
+    } else {
+        std::fs::symlink_metadata(path)?
+    };
+    Ok(find_data_from_meta(path, &meta))
+}
+
+fn find_data_from_meta(path: &Path, meta: &std::fs::Metadata) -> FindData {
+    let file_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let is_symlink = meta.file_type().is_symlink();
+    let is_dir = meta.is_dir();
+    FindData {
+        alternate_file_name: backend::alternate_name(path, &file_name),
+        creation_time: meta.created().ok(),
+        last_access_time: meta.accessed().ok(),
+        last_write_time: meta.modified().ok(),
+        change_time: change_time(meta),
+        file_size: if is_dir && !is_symlink { 0 } else { meta.len() },
+        allocation_size: backend::allocation_size(meta),
+        file_id: file_id(meta),
+        attributes: backend::attributes(&file_name, meta, is_symlink, is_dir),
+        reparse_tag: if is_symlink { REPARSE_TAG_SYMLINK } else { 0 },
+        file_name,
+    }
+}
+
+fn change_time(meta: &std::fs::Metadata) -> Option<SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let secs = meta.ctime();
+        if secs < 0 {
+            return None;
+        }
+        return Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64));
+    }
+    #[cfg(not(unix))]
+    {
+        meta.modified().ok()
+    }
+}
+
+fn file_id(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+/// Overwrite file contents with zeros, then delete. Directories are removed after their files are wiped.
+pub fn wipe(path: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        let entries = read_directory(path)?;
+        for ent in entries {
+            wipe(&ent.path)?;
+        }
+        std::fs::remove_dir(path)
+    } else if meta.file_type().is_symlink() {
+        std::fs::remove_file(path)
+    } else {
+        wipe_file(path, meta.len())?;
+        std::fs::remove_file(path)
+    }
+}
+
+fn wipe_file(path: &Path, len: u64) -> io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let chunk = vec![0u8; 64 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let n = std::cmp::min(left, chunk.len() as u64) as usize;
+        file.write_all(&chunk[..n])?;
+        left -= n as u64;
+    }
+    file.sync_all()
+}
+
+pub fn move_to_trash(path: &Path) -> io::Result<()> {
+    let trash = super::env::trash_dir();
+    std::fs::create_dir_all(&trash)?;
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "item".to_string());
+    let mut dest = trash.join(&name);
+    if exists(&dest) {
+        let stamp = super::chrono::epoch_secs(Some(SystemTime::now()));
+        dest = trash.join(format!("{name}.{stamp}"));
+    }
+    match rename(path, &dest)? {
+        RenameOutcome::Moved => Ok(()),
+        RenameOutcome::CrossDevice => {
+            if is_dir(path) {
+                copy_tree(path, &dest)?;
+                remove_tree(path)?;
+            } else {
+                copy_file(path, &dest, CopyFlag::AllowOverwrite, None)?;
+                remove_file(path)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for ent in read_directory(src)? {
+        let target = dst.join(&ent.name);
+        if ent.is_dir && !ent.is_symlink {
+            copy_tree(&ent.path, &target)?;
+        } else if ent.is_symlink {
+            if let Some(link) = &ent.link_target {
+                let _ = symlink(Path::new(link), &target, ent.is_dir);
+            }
+        } else {
+            copy_file(&ent.path, &target, CopyFlag::AllowOverwrite, None)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn volumes() -> Vec<Volume> {
+    backend::volumes()
+}
+
+pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    backend::disk_space(path)
+}
+
+pub fn is_executable(info: &FileInfo) -> bool {
+    backend::is_executable(info)
+}
+
+pub fn open_helper_command(path: &Path) -> (String, Vec<String>) {
+    backend::open_helper_command(path)
+}
+
+fn is_cross_device(err: &io::Error) -> bool {
+    match err.raw_os_error() {
+        Some(18) => true,          // EXDEV
+        Some(17) => cfg!(windows), // ERROR_NOT_SAME_DEVICE
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+mod backend {
+    use super::FileInfo;
+    use crate::platform::security::Attributes;
+    use std::collections::HashMap;
+    use std::fs::Metadata;
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    pub fn names_case_sensitive() -> bool {
+        true
+    }
+
+    pub fn attributes(name: &str, meta: &Metadata, _is_symlink: bool, is_dir: bool) -> Attributes {
+        use std::os::unix::fs::MetadataExt;
+        let mode = meta.mode() & 0o777;
+        Attributes {
+            read_only: mode & 0o222 == 0,
+            hidden: name.starts_with('.') && name != "." && name != "..",
+            system: false,
+            archive: true,
+            directory: is_dir,
+            mode,
+            owner: user_name(meta.uid()),
+            group: group_name(meta.gid()),
+            nlink: meta.nlink(),
+        }
+    }
+
+    pub fn allocation_size(meta: &Metadata) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        meta.blocks() * 512
+    }
+
+    pub fn alternate_name(_path: &Path, name: &str) -> String {
+        super::short_dos_name(name)
+    }
+
+    pub fn symlink(target: &Path, link: &Path, _target_is_dir: bool) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    pub fn is_executable(info: &FileInfo) -> bool {
+        !info.is_dir && info.attributes.mode & 0o111 != 0 && !info.is_symlink
+    }
+
+    pub fn open_helper_command(path: &Path) -> (String, Vec<String>) {
+        let p = path.to_string_lossy().to_string();
+        if cfg!(target_os = "macos") {
+            ("open".to_string(), vec![p])
+        } else {
+            ("xdg-open".to_string(), vec![p])
+        }
+    }
+
+    pub fn disk_size(path: &Path) -> std::io::Result<super::DiskSize> {
+        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+        unsafe {
+            let mut st: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let fr = if st.f_frsize == 0 {
+                st.f_bsize
+            } else {
+                st.f_frsize
+            } as u64;
+            Ok(super::DiskSize {
+                user_total: st.f_blocks as u64 * fr,
+                total_free: st.f_bfree as u64 * fr,
+                user_free: st.f_bavail as u64 * fr,
+            })
+        }
+    }
+
+    pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+        disk_size(path)
+            .ok()
+            .map(|size| (size.user_total, size.user_free))
+    }
+
+    pub fn volumes() -> Vec<super::Volume> {
+        let mut vols = Vec::new();
+        let home = crate::platform::env::home();
+        vols.push(volume_of("Home", "home", &home, super::VolumeKind::Fixed));
+        vols.push(volume_of(
+            "/",
+            "root",
+            Path::new("/"),
+            super::VolumeKind::Fixed,
+        ));
+        for (mount, kind) in mounts() {
+            if mount == Path::new("/") || mount == home {
+                continue;
+            }
+            let name = mount.to_string_lossy().to_string();
+            vols.push(volume_of(&name, "", &mount, kind));
+        }
+        vols
+    }
+
+    fn volume_of(name: &str, label: &str, root: &Path, kind: super::VolumeKind) -> super::Volume {
+        let (total, free) = disk_space(root)
+            .map(|(t, f)| (Some(t), Some(f)))
+            .unwrap_or((None, None));
+        super::Volume {
+            name: name.to_string(),
+            label: label.to_string(),
+            root: root.to_path_buf(),
+            kind,
+            total,
+            free,
+        }
+    }
+
+    fn mounts() -> Vec<(PathBuf, super::VolumeKind)> {
+        #[cfg(target_os = "linux")]
+        {
+            return linux_mounts();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            bsd_mounts()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_mounts() -> Vec<(PathBuf, super::VolumeKind)> {
+        let text = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+        let skip = [
+            "proc",
+            "sysfs",
+            "devtmpfs",
+            "devpts",
+            "cgroup",
+            "cgroup2",
+            "pstore",
+            "bpf",
+            "tracefs",
+            "debugfs",
+            "securityfs",
+            "configfs",
+            "fusectl",
+            "mqueue",
+            "hugetlbfs",
+            "autofs",
+            "binfmt_misc",
+            "rpc_pipefs",
+            "nsfs",
+            "ramfs",
+            "overlay",
+        ];
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            let _dev = parts.next();
+            let Some(mnt) = parts.next() else { continue };
+            let Some(fstype) = parts.next() else { continue };
+            if skip.contains(&fstype) {
+                continue;
+            }
+            let mnt = unescape_mount(mnt);
+            if mnt.starts_with("/proc") || mnt.starts_with("/sys") || mnt.starts_with("/dev") {
+                continue;
+            }
+            let kind = if fstype == "nfs" || fstype == "cifs" || fstype == "smbfs" || fstype == "9p"
+            {
+                super::VolumeKind::Remote
+            } else if fstype == "tmpfs" {
+                super::VolumeKind::Ram
+            } else if fstype == "iso9660" || fstype == "udf" {
+                super::VolumeKind::CdRom
+            } else if fstype == "vfat" || fstype == "exfat" || fstype == "ntfs" || fstype == "msdos"
+            {
+                super::VolumeKind::Removable
+            } else {
+                super::VolumeKind::Fixed
+            };
+            let path = PathBuf::from(mnt);
+            if !out.iter().any(|(p, _)| p == &path) {
+                out.push((path, kind));
+            }
+        }
+        out
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unescape_mount(s: &str) -> String {
+        let mut out = String::new();
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 3 < b.len() {
+                let oct = &s[i + 1..i + 4];
+                if let Ok(v) = u8::from_str_radix(oct, 8) {
+                    out.push(v as char);
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(b[i] as char);
+            i += 1;
+        }
+        out
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn bsd_mounts() -> Vec<(PathBuf, super::VolumeKind)> {
+        let output = std::process::Command::new("mount").output();
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let Some(start) = line.find(" on ") else {
+                continue;
+            };
+            let rest = &line[start + 4..];
+            let Some(end) = rest.find(" (") else { continue };
+            let mnt = &rest[..end];
+            if mnt == "/" || mnt.starts_with("/dev") || mnt.starts_with("/System") {
+                continue;
+            }
+            let path = PathBuf::from(mnt);
+            if !out.iter().any(|(p, _)| p == &path) {
+                out.push((path, super::VolumeKind::Fixed));
+            }
+        }
+        out
+    }
+
+    fn user_name(uid: u32) -> String {
+        users()
+            .get(&uid)
+            .cloned()
+            .unwrap_or_else(|| uid.to_string())
+    }
+
+    fn group_name(gid: u32) -> String {
+        groups()
+            .get(&gid)
+            .cloned()
+            .unwrap_or_else(|| gid.to_string())
+    }
+
+    fn users() -> &'static HashMap<u32, String> {
+        static MAP: OnceLock<HashMap<u32, String>> = OnceLock::new();
+        MAP.get_or_init(|| parse_id_file("/etc/passwd", 2))
+    }
+
+    fn groups() -> &'static HashMap<u32, String> {
+        static MAP: OnceLock<HashMap<u32, String>> = OnceLock::new();
+        MAP.get_or_init(|| parse_id_file("/etc/group", 2))
+    }
+
+    fn parse_id_file(path: &str, id_field: usize) -> HashMap<u32, String> {
+        let mut map = HashMap::new();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return map;
+        };
+        for line in text.lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split(':').collect();
+            if cols.len() <= id_field {
+                continue;
+            }
+            if let Ok(id) = cols[id_field].parse::<u32>() {
+                map.entry(id).or_insert_with(|| cols[0].to_string());
+            }
+        }
+        map
+    }
+}
+
+#[cfg(windows)]
+mod backend {
+    use super::{FileInfo, Volume, VolumeKind};
+    use crate::platform::security::Attributes;
+    use std::fs::Metadata;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use std::path::Path;
+
+    const READONLY: u32 = 0x1;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    const DIRECTORY: u32 = 0x10;
+    const ARCHIVE: u32 = 0x20;
+
+    pub fn names_case_sensitive() -> bool {
+        false
+    }
+
+    pub fn attributes(name: &str, meta: &Metadata, is_symlink: bool, is_dir: bool) -> Attributes {
+        let bits = meta.file_attributes();
+        let read_only = bits & READONLY != 0;
+        let mode = if is_dir {
+            if read_only {
+                0o555
+            } else {
+                0o755
+            }
+        } else if read_only {
+            0o444
+        } else {
+            0o644
+        };
+        let _ = (name, is_symlink);
+        Attributes {
+            read_only,
+            hidden: bits & HIDDEN != 0,
+            system: bits & SYSTEM != 0,
+            archive: bits & ARCHIVE != 0,
+            directory: is_dir || bits & DIRECTORY != 0,
+            mode,
+            owner: String::new(),
+            group: String::new(),
+            nlink: 1,
+        }
+    }
+
+    pub fn allocation_size(meta: &Metadata) -> u64 {
+        meta.len()
+    }
+
+    pub fn alternate_name(path: &Path, name: &str) -> String {
+        short_path(path).unwrap_or_else(|| super::short_dos_name(name))
+    }
+
+    fn short_path(path: &Path) -> Option<String> {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<u16> = std::ffi::OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut buf = vec![0u16; 1024];
+        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 || n as usize >= buf.len() {
+            return None;
+        }
+        buf.truncate(n as usize);
+        let full = String::from_utf16_lossy(&buf);
+        full.rsplit(['\\', '/']).next().map(|s| s.to_string())
+    }
+
+    pub fn symlink(target: &Path, link: &Path, target_is_dir: bool) -> std::io::Result<()> {
+        if target_is_dir {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+    }
+
+    pub fn is_executable(info: &FileInfo) -> bool {
+        if info.is_dir {
+            return false;
+        }
+        matches!(
+            Path::new(&info.name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("exe" | "bat" | "cmd" | "com")
+        )
+    }
+
+    pub fn open_helper_command(path: &Path) -> (String, Vec<String>) {
+        (
+            "cmd".to_string(),
+            vec![
+                "/C".to_string(),
+                "start".to_string(),
+                "".to_string(),
+                path.to_string_lossy().to_string(),
+            ],
+        )
+    }
+
+    pub fn disk_size(path: &Path) -> std::io::Result<super::DiskSize> {
+        match disk_space(path) {
+            Some((total, free)) => Ok(super::DiskSize {
+                user_total: total,
+                total_free: free,
+                user_free: free,
+            }),
+            None => Err(std::io::Error::other("disk size")),
+        }
+    }
+
+    pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = std::ffi::OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free = 0u64;
+        let mut total = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        };
+        if ok == 0 {
+            None
+        } else {
+            Some((total, free))
+        }
+    }
+
+    pub fn volumes() -> Vec<Volume> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, DRIVE_CDROM, DRIVE_FIXED,
+            DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
+        };
+        let mask = unsafe { GetLogicalDrives() };
+        let mut vols = Vec::new();
+        for i in 0..26u32 {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let letter = (b'A' + i as u8) as char;
+            let root = format!("{letter}:\\");
+            let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            let kind_n = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            let kind = match kind_n {
+                DRIVE_REMOVABLE => VolumeKind::Removable,
+                DRIVE_FIXED => VolumeKind::Fixed,
+                DRIVE_REMOTE => VolumeKind::Remote,
+                DRIVE_CDROM => VolumeKind::CdRom,
+                DRIVE_RAMDISK => VolumeKind::Ram,
+                _ => VolumeKind::Unknown,
+            };
+            let mut label_buf = vec![0u16; 64];
+            let _ = unsafe {
+                GetVolumeInformationW(
+                    wide.as_ptr(),
+                    label_buf.as_mut_ptr(),
+                    label_buf.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            let label_end = label_buf
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(label_buf.len());
+            let label = String::from_utf16_lossy(&label_buf[..label_end]);
+            let (total, free) = disk_space(Path::new(&root))
+                .map(|(t, f)| (Some(t), Some(f)))
+                .unwrap_or((None, None));
+            vols.push(Volume {
+                name: format!("{letter}:"),
+                label,
+                root: PathBuf::from(&root),
+                kind,
+                total,
+                free,
+            });
+        }
+        vols
+    }
+
+    use std::path::PathBuf;
+}
+
+pub fn short_dos_name(name: &str) -> String {
+    if name == "." || name == ".." {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i + 1..]),
+        _ => (name, ""),
+    };
+    let stem: String = stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(8)
+        .collect();
+    let ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(3)
+        .collect();
+    let stem = if stem.len() > 6 {
+        format!("{}~1", &stem[..6])
+    } else {
+        stem
+    };
+    if ext.is_empty() {
+        stem.to_ascii_uppercase()
+    } else {
+        format!("{}.{}", stem.to_ascii_uppercase(), ext.to_ascii_uppercase())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_name_fits_8_3() {
+        let s = short_dos_name("longfilename.txt");
+        assert!(s.len() <= 12);
+        assert!(s.ends_with(".TXT"));
+    }
+
+    #[test]
+    fn list_temp() {
+        let dir = std::env::temp_dir().join(format!("rc-fs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"hi").unwrap();
+        let list = read_directory(&dir).unwrap();
+        assert!(list.iter().any(|f| f.name == "a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "rc-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn enum_files_skips_dot_dot() {
+        let dir = Scratch::new("enum");
+        std::fs::write(dir.0.join("a.txt"), b"a").unwrap();
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        let names: Vec<String> = enum_files(&dir.0)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.file_name)
+            .collect();
+        assert!(names.contains(&"a.txt".to_string()));
+        assert!(names.contains(&"sub".to_string()));
+        assert!(!names.iter().any(|n| n == "." || n == ".."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_is_not_followed_when_scan_symlink_is_false() {
+        let dir = Scratch::new("link");
+        let target = dir.0.join("target.bin");
+        std::fs::write(&target, vec![7u8; 1000]).unwrap();
+        let link = dir.0.join("link.bin");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let link_info = get_find_data(&link, false).unwrap();
+        assert_eq!(link_info.file_name, "link.bin");
+        assert_eq!(link_info.reparse_tag, REPARSE_TAG_SYMLINK);
+        assert!(
+            link_info.file_size < 1000,
+            "lstat size {}",
+            link_info.file_size
+        );
+        let followed = get_find_data(&link, true).unwrap();
+        assert_eq!(followed.file_name, "link.bin");
+        assert_eq!(followed.file_size, 1000);
+        assert_eq!(followed.reparse_tag, 0);
+    }
+
+    #[test]
+    fn move_file_on_same_device_moves_and_exdev_is_cross_device() {
+        let err = io::Error::from_raw_os_error(18);
+        assert!(is_cross_device(&err));
+        let dir = Scratch::new("move");
+        let src = dir.0.join("src.txt");
+        let dst = dir.0.join("dst.txt");
+        std::fs::write(&src, b"move-me").unwrap();
+        assert_eq!(move_file(&src, &dst).unwrap(), RenameOutcome::Moved);
+        assert!(!exists(&src));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"move-me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn move_file_across_devices_returns_cross_device() {
+        use std::os::unix::fs::MetadataExt;
+        let home = match std::env::var_os("HOME") {
+            Some(h) => PathBuf::from(h),
+            None => return,
+        };
+        let temp = std::env::temp_dir();
+        let Ok(temp_meta) = std::fs::metadata(&temp) else {
+            return;
+        };
+        let Ok(home_meta) = std::fs::metadata(&home) else {
+            return;
+        };
+        if temp_meta.dev() == home_meta.dev() {
+            return;
+        }
+        let src_dir = Scratch::new("xdev-src");
+        let dst_dir = home.join(format!(".rc-xdev-{}", std::process::id()));
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let src = src_dir.0.join("src.txt");
+        let dst = dst_dir.join("dst.txt");
+        std::fs::write(&src, b"cross").unwrap();
+        let outcome = move_file(&src, &dst).unwrap();
+        let _ = std::fs::remove_dir_all(&dst_dir);
+        assert_eq!(outcome, RenameOutcome::CrossDevice);
+        assert!(exists(&src));
+    }
+
+    #[test]
+    fn enum_streams_is_empty_for_a_normal_file_and_errors_when_missing() {
+        let dir = Scratch::new("streams");
+        let file = dir.0.join("plain.txt");
+        std::fs::write(&file, b"abc").unwrap();
+        assert!(enum_streams(&file).unwrap().is_empty());
+        assert!(enum_streams(&dir.0.join("missing.txt")).is_err());
+    }
+
+    #[test]
+    fn set_file_encryption_fails_on_linux_and_keeps_bytes() {
+        let dir = Scratch::new("efs");
+        let file = dir.0.join("secret.txt");
+        std::fs::write(&file, b"unchanged").unwrap();
+        assert!(set_file_encryption(&file, true).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn get_short_path_name_of_longname_fits_8_3() {
+        let short = get_short_path_name(Path::new("longname.txt"));
+        let name = short.rsplit(['/', '\\']).next().unwrap();
+        assert_eq!(name, "LONGNA~1.TXT");
+    }
+
+    #[test]
+    fn copy_file_honors_fail_if_exists_and_overwrite() {
+        let dir = Scratch::new("copy");
+        let src = dir.0.join("src.txt");
+        let dst = dir.0.join("dst.txt");
+        std::fs::write(&src, b"new").unwrap();
+        std::fs::write(&dst, b"old").unwrap();
+        assert!(copy_file(&src, &dst, CopyFlag::FailIfExists, None).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"old");
+        let mut seen = 0u64;
+        let n = copy_file(
+            &src,
+            &dst,
+            CopyFlag::AllowOverwrite,
+            Some(&mut |p| seen = p.transferred),
+        )
+        .unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(seen, 3);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        let into = dir.0.join("into");
+        std::fs::create_dir(&into).unwrap();
+        let into_slash = PathBuf::from(format!("{}/", into.display()));
+        copy_file(&src, &into_slash, CopyFlag::AllowOverwrite, None).unwrap();
+        assert_eq!(std::fs::read(into.join("src.txt")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn delete_file_removes_and_treats_missing_as_done() {
+        let dir = Scratch::new("del");
+        let file = dir.0.join("gone.txt");
+        std::fs::write(&file, b"x").unwrap();
+        delete_file(&file).unwrap();
+        assert!(!exists(&file));
+        delete_file(&file).unwrap();
+    }
+
+    #[test]
+    fn remove_directory_refuses_a_non_empty_directory() {
+        let dir = Scratch::new("rmdir");
+        let nested = dir.0.join("empty");
+        create_directory(&nested).unwrap();
+        std::fs::write(nested.join("file"), b"x").unwrap();
+        assert!(remove_directory(&nested).is_err());
+        std::fs::remove_file(nested.join("file")).unwrap();
+        remove_directory(&nested).unwrap();
+        assert!(!exists(&nested));
+    }
+
+    #[test]
+    fn directory_queries_and_attributes_round_trip() {
+        let dir = Scratch::new("attr");
+        let file = dir.0.join("mode.txt");
+        std::fs::write(&file, b"m").unwrap();
+        assert!(exists(&file));
+        assert!(is_file(&file));
+        assert!(!is_directory(&file));
+        assert!(is_directory(&dir.0));
+        assert!(is_not_empty_directory(&dir.0).unwrap());
+        let empty = dir.0.join("empty");
+        create_directory(&empty).unwrap();
+        assert!(!is_not_empty_directory(&empty).unwrap());
+        assert!(is_not_empty_directory(&file).is_err());
+        let mut attr = get_file_attributes(&file).unwrap();
+        attr.mode = 0o600;
+        attr.read_only = false;
+        set_file_attributes(&file, &attr).unwrap();
+        assert_eq!(get_file_attributes(&file).unwrap().mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn links_disk_size_and_long_name() {
+        let dir = Scratch::new("misc");
+        let file = dir.0.join("data.txt");
+        std::fs::write(&file, b"data").unwrap();
+        let hard = dir.0.join("data-hard.txt");
+        create_hard_link(&hard, &file).unwrap();
+        assert_eq!(std::fs::read(&hard).unwrap(), b"data");
+        let link = dir.0.join("data-link");
+        create_symbolic_link(&link, &file, false).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), file);
+        let size = get_disk_size(&dir.0).unwrap();
+        assert!(size.user_total > 0);
+        assert!(size.user_free <= size.total_free);
+        assert!(size.total_free <= size.user_total);
+        let long = get_long_path_name(&file).unwrap();
+        assert!(long.ends_with("data.txt"));
+        assert!(exists(&long));
+        move_to_recycle_bin(&file).unwrap();
+        assert!(!exists(&file));
+    }
+
+    #[test]
+    fn current_directory_round_trip() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap();
+        let dir = Scratch::new("cwd");
+        let prev = get_current_directory();
+        set_current_directory(&dir.0).unwrap();
+        let now = get_current_directory();
+        let restored = set_current_directory(&prev);
+        assert!(now.ends_with(dir.0.file_name().unwrap()));
+        restored.unwrap();
+    }
+}

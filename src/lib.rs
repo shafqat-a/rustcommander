@@ -1,0 +1,27 @@
+//! Far-style file manager. The panels, menus, and jobs call [`platform`] for
+//! every host operation, so the same code runs on Windows, Linux, and macOS.
+
+pub mod actions;
+pub mod archive;
+pub mod config;
+pub mod configdb;
+pub mod draw;
+pub mod editor;
+pub mod filelist;
+pub mod filemasks;
+pub mod findfile;
+pub mod helptext;
+pub mod input;
+pub mod interf;
+pub mod jobs;
+pub mod keys;
+pub mod lang;
+pub mod menus;
+pub mod palette;
+pub mod platform;
+pub mod state;
+pub mod tree;
+pub mod viewer;
+pub mod widgets;
+
+pub use state::App;

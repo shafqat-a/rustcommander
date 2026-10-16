@@ -1,0 +1,403 @@
+//! Far-style file masks: `*`, `?`, lists separated by `,` `;` or space, and `|` exclusions.
+//! Built-in groups: `<exec>`, `<arc>`, `<dir>`.
+
+use crate::platform::fs::names_case_sensitive;
+
+/// Far `filemasks`. `set` rejects a blank mask. `compare` is the name check.
+#[derive(Clone, Debug)]
+pub struct FileMasks {
+    include: Vec<Pattern>,
+    exclude: Vec<Pattern>,
+    valid: bool,
+}
+
+/// Panel filters still construct a mask in one step. A blank filter matches every name.
+#[derive(Clone, Debug)]
+pub struct Mask(FileMasks);
+
+#[derive(Clone, Debug)]
+enum Pattern {
+    Glob(String),
+    Exec,
+    Arc,
+    Dir,
+}
+
+impl FileMasks {
+    pub fn new() -> Self {
+        Self {
+            include: Vec::new(),
+            exclude: Vec::new(),
+            valid: false,
+        }
+    }
+
+    pub fn set(&mut self, text: &str) -> bool {
+        self.include.clear();
+        self.exclude.clear();
+        self.valid = false;
+        let (include, exclude) = split_exclude(text);
+        self.include = parse_list(&include);
+        self.exclude = parse_list(&exclude);
+        if self.include.is_empty() && self.exclude.is_empty() {
+            return false;
+        }
+        if self.include.is_empty() {
+            self.include.push(Pattern::Glob("*".to_string()));
+        }
+        self.valid = true;
+        true
+    }
+
+    pub fn compare(&self, name: &str) -> bool {
+        self.matches(name, false)
+    }
+
+    pub fn matches(&self, name: &str, is_dir: bool) -> bool {
+        if !self.valid {
+            return false;
+        }
+        if self.exclude.iter().any(|p| p.matches(name, is_dir)) {
+            return false;
+        }
+        self.include.iter().any(|p| p.matches(name, is_dir))
+    }
+}
+
+impl Default for FileMasks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mask {
+    pub fn new(spec: &str) -> Self {
+        let mut masks = FileMasks::new();
+        if spec.trim().is_empty() {
+            let _ = masks.set("*");
+        } else {
+            let _ = masks.set(spec);
+        }
+        Self(masks)
+    }
+
+    pub fn matches(&self, name: &str, is_dir: bool) -> bool {
+        self.0.matches(name, is_dir)
+    }
+}
+
+fn split_exclude(spec: &str) -> (&str, &str) {
+    match spec.split_once('|') {
+        Some((include, exclude)) => (include, exclude),
+        None => (spec, ""),
+    }
+}
+
+fn parse_list(spec: &str) -> Vec<Pattern> {
+    spec.split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(Pattern::parse)
+        .collect()
+}
+
+impl Pattern {
+    fn parse(raw: &str) -> Self {
+        match raw.to_ascii_lowercase().as_str() {
+            "<exec>" => return Self::Exec,
+            "<arc>" => return Self::Arc,
+            "<dir>" => return Self::Dir,
+            _ => {}
+        }
+        let raw = if raw == "*.*" { "*" } else { raw };
+        Self::Glob(collapse_stars(raw))
+    }
+
+    fn matches(&self, name: &str, is_dir: bool) -> bool {
+        match self {
+            Self::Dir => is_dir,
+            Self::Exec => is_exec_name(name),
+            Self::Arc => is_archive_name(name),
+            Self::Glob(pattern) => cmp_name_folded(pattern, name),
+        }
+    }
+}
+
+fn collapse_stars(mask: &str) -> String {
+    let mut out = String::new();
+    let mut prev_star = false;
+    for ch in mask.chars() {
+        if ch == '*' {
+            if prev_star {
+                continue;
+            }
+            prev_star = true;
+        } else {
+            prev_star = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn is_archive_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".zip")
+        || n.ends_with(".tar")
+        || n.ends_with(".tar.gz")
+        || n.ends_with(".tgz")
+        || n.ends_with(".tar.bz2")
+        || n.ends_with(".rar")
+        || n.ends_with(".7z")
+        || n.ends_with(".gz")
+}
+
+pub fn is_exec_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".exe")
+        || n.ends_with(".bat")
+        || n.ends_with(".cmd")
+        || n.ends_with(".com")
+        || n.ends_with(".sh")
+}
+
+fn cmp_name_folded(pattern: &str, name: &str) -> bool {
+    if names_case_sensitive() {
+        cmp_name(pattern, name)
+    } else {
+        cmp_name(&pattern.to_ascii_lowercase(), &name.to_ascii_lowercase())
+    }
+}
+
+/// Far `CmpName` with legacy mode on. A trailing `.*` matches a finished name,
+/// and a trailing `.` matches a name that never contained a dot.
+fn cmp_name(pattern: &str, name: &str) -> bool {
+    if pattern == "*" || pattern == "*.*" {
+        return true;
+    }
+    if pattern.is_empty() || name.is_empty() {
+        return pattern.is_empty() && name.is_empty();
+    }
+    let pat: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = name.chars().collect();
+    let mut pi = 0usize;
+    let mut si = 0usize;
+    let mut star_pi: Option<usize> = None;
+    let mut star_si = 0usize;
+    let mut has_dot = false;
+    loop {
+        if si < text.len() && text[si] == '.' {
+            has_dot = true;
+        }
+        if pi >= pat.len() {
+            if si == text.len() {
+                return true;
+            }
+            if !backtrack(&mut pi, &mut si, &mut star_si, star_pi, text.len()) {
+                return false;
+            }
+            continue;
+        }
+        let pc = pat[pi];
+        if pc == '*' {
+            pi += 1;
+            star_pi = Some(pi);
+            star_si = si;
+            continue;
+        }
+        if pc == '?' {
+            if si == text.len() {
+                return false;
+            }
+            pi += 1;
+            si += 1;
+            continue;
+        }
+        if pc == '[' {
+            if let Some(set_end) = pat[pi + 1..].iter().position(|c| *c == ']') {
+                let set_start = pi + 1;
+                let set_end = set_start + set_end;
+                if set_end == set_start {
+                    pi = set_end + 1;
+                    continue;
+                }
+                if si == text.len() {
+                    return false;
+                }
+                if char_in_set(&pat, set_start, set_end, text[si]) {
+                    pi = set_end + 1;
+                    si += 1;
+                    continue;
+                }
+                if !backtrack(&mut pi, &mut si, &mut star_si, star_pi, text.len()) {
+                    return false;
+                }
+                continue;
+            }
+        }
+        if si < text.len() && pc == text[si] {
+            pi += 1;
+            si += 1;
+            continue;
+        }
+        if si == text.len() {
+            let rest: String = pat[pi..].iter().collect();
+            if rest == ".*" || (!has_dot && rest == ".") {
+                return true;
+            }
+        }
+        if !backtrack(&mut pi, &mut si, &mut star_si, star_pi, text.len()) {
+            return false;
+        }
+    }
+}
+
+fn backtrack(
+    pi: &mut usize,
+    si: &mut usize,
+    star_si: &mut usize,
+    star_pi: Option<usize>,
+    len: usize,
+) -> bool {
+    let Some(star) = star_pi else {
+        return false;
+    };
+    if *star_si >= len {
+        return false;
+    }
+    *star_si += 1;
+    *si = *star_si;
+    *pi = star;
+    true
+}
+
+fn char_in_set(pat: &[char], start: usize, end: usize, ch: char) -> bool {
+    let mut i = start;
+    while i < end {
+        if i + 2 < end && pat[i + 1] == '-' {
+            if ch >= pat[i] && ch <= pat[i + 2] {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        if ch == pat[i] {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stars_and_lists() {
+        let m = Mask::new("*.txt,*.md");
+        assert!(m.matches("a.txt", false));
+        assert!(m.matches("b.MD", false) || names_case_sensitive());
+        assert!(!m.matches("a.rs", false));
+    }
+
+    #[test]
+    fn exclude() {
+        let m = Mask::new("*|*.bak");
+        assert!(m.matches("a.txt", false));
+        assert!(!m.matches("a.bak", false));
+    }
+
+    #[test]
+    fn groups() {
+        let m = Mask::new("<arc>");
+        assert!(m.matches("x.zip", false));
+        assert!(!m.matches("x.txt", false));
+    }
+
+    fn must_set(spec: &str) -> FileMasks {
+        let mut masks = FileMasks::new();
+        assert!(masks.set(spec), "{spec}");
+        masks
+    }
+
+    #[test]
+    fn star_dot_star_matches_names_without_a_dot() {
+        let masks = must_set("*.*");
+        assert!(masks.compare("Makefile"));
+        assert!(masks.compare("a.txt"));
+        let any = must_set("*");
+        assert!(any.compare("Makefile"));
+    }
+
+    #[test]
+    fn star_dot_matches_only_names_without_an_extension() {
+        let masks = must_set("*.");
+        assert!(masks.compare("Makefile"));
+        assert!(masks.compare("file"));
+        assert!(!masks.compare("a.txt"));
+    }
+
+    #[test]
+    fn file_dot_star_matches_far_cases() {
+        let masks = must_set("file.*");
+        assert!(masks.compare("file"));
+        assert!(masks.compare("file.."));
+        assert!(masks.compare("file.bin"));
+        assert!(masks.compare("file..bin"));
+        let excluded = must_set("file.*|*b*");
+        assert!(!excluded.compare("file.bin"));
+        assert!(excluded.compare("file"));
+    }
+
+    #[test]
+    fn lists_split_on_comma_semicolon_and_space() {
+        let masks = must_set("*.txt,*.md;*.rs *.toml");
+        assert!(masks.compare("a.txt"));
+        assert!(masks.compare("a.md"));
+        assert!(masks.compare("a.rs"));
+        assert!(masks.compare("a.toml"));
+        assert!(!masks.compare("a.c"));
+    }
+
+    #[test]
+    fn pipe_excludes() {
+        let masks = must_set("*|*.bak");
+        assert!(masks.compare("a.txt"));
+        assert!(!masks.compare("a.bak"));
+    }
+
+    #[test]
+    fn builtin_groups() {
+        let arc = must_set("<arc>");
+        assert!(arc.compare("x.zip"));
+        assert!(!arc.compare("x.txt"));
+        let exec = must_set("<exec>");
+        assert!(exec.compare("run.sh"));
+        assert!(!exec.compare("run.txt"));
+        let mut dirs = FileMasks::new();
+        assert!(dirs.set("<dir>"));
+        assert!(dirs.matches("folder", true));
+        assert!(!dirs.matches("folder", false));
+    }
+
+    #[test]
+    fn whitespace_mask_is_rejected() {
+        let mut masks = FileMasks::new();
+        assert!(!masks.set("   "));
+        assert!(!masks.compare("a.txt"));
+        assert!(!masks.set(""));
+        assert!(!masks.compare("Makefile"));
+    }
+
+    #[test]
+    fn case_follows_the_platform() {
+        let masks = must_set("*.md");
+        assert!(masks.compare("b.md"));
+        if names_case_sensitive() {
+            assert!(!masks.compare("b.MD"));
+        } else {
+            assert!(masks.compare("b.MD"));
+        }
+    }
+}

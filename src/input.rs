@@ -1,0 +1,868 @@
+//! Key and mouse dispatch for the panels, the open screen, and the modal on top.
+
+use ratatui::layout::Rect;
+
+use crate::actions;
+use crate::config::SortBy;
+use crate::draw;
+use crate::editor::EditorOut;
+use crate::filelist::view_mode;
+use crate::helptext::Topic;
+use crate::jobs::{self, Job};
+use crate::keys::{BaseKey, Input, Key, KeyGroup, Mouse, MouseButton, MouseKind};
+use crate::state::{App, PanelView, Screen, SideId};
+use crate::viewer::ViewerOut;
+use crate::widgets::{Modal, WidgetOut};
+
+pub fn on_input(app: &mut App, input: Input) {
+    match input {
+        Input::Resize(w, h) => {
+            app.cols = w;
+            app.rows = h;
+        }
+        Input::Paste(text) => paste(app, &text),
+        Input::Mouse(mouse) => {
+            if app.config.use_mouse {
+                on_mouse(app, mouse);
+            }
+        }
+        Input::Key(key) => on_key(app, key),
+    }
+}
+
+fn on_key(app: &mut App, key: Key) {
+    match key.base {
+        BaseKey::ModifierCtrl => app.group = KeyGroup::Ctrl,
+        BaseKey::ModifierAlt => app.group = KeyGroup::Alt,
+        BaseKey::ModifierShift => app.group = KeyGroup::Shift,
+        BaseKey::ModifierReleasedCtrl
+        | BaseKey::ModifierReleasedAlt
+        | BaseKey::ModifierReleasedShift => {
+            app.group = KeyGroup::Main;
+        }
+        _ => app.group = KeyGroup::from_mods(key.ctrl, key.alt, key.shift),
+    }
+    if key.is_modifier_only() {
+        return;
+    }
+
+    if key.ctrl && !key.alt && matches!(key.base, BaseKey::Char('c') | BaseKey::Char('C')) {
+        if app.job.is_some() {
+            cancel_job(app);
+        }
+        return;
+    }
+
+    if !app.modal.is_empty() {
+        let out = app
+            .modal
+            .last_mut()
+            .map(|m| m.on_key(key))
+            .unwrap_or(WidgetOut::Stay);
+        match out {
+            WidgetOut::Stay => {}
+            WidgetOut::Cancel => {
+                let overwrite =
+                    matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "overwrite");
+                app.modal.pop();
+                if overwrite {
+                    if let Some(Job::Transfer(t)) = app.job.as_mut() {
+                        jobs::resolve_conflict(t, jobs::OverwriteChoice::Cancel);
+                    }
+                }
+            }
+            WidgetOut::Done(done) => {
+                app.modal.pop();
+                actions::on_done(app, done);
+            }
+        }
+        return;
+    }
+
+    if app.job.is_some() && matches!(key.base, BaseKey::Esc) && !key.ctrl {
+        cancel_job(app);
+        return;
+    }
+
+    if app.screens.is_empty() {
+        panel_key(app, key);
+    } else {
+        let _ = screen_key(app, key);
+    }
+}
+
+fn screen_key(app: &mut App, key: Key) -> bool {
+    // Returns false when the key should fall through. Most keys are consumed.
+    match key.base {
+        BaseKey::F(12) if !key.ctrl && !key.alt && !key.shift => {
+            app.modal.push(Modal::List(crate::menus::screen_menu(app)));
+            return true;
+        }
+        BaseKey::F(1) if !key.ctrl && !key.alt && !key.shift => {
+            let topic = crate::state::topic_for_screen(&app.screens);
+            actions::help(app, topic);
+            return true;
+        }
+        _ => {}
+    }
+    match app.screens.last() {
+        Some(Screen::Viewer(_)) => viewer_key(app, key),
+        Some(Screen::Editor(_)) => editor_key(app, key),
+        Some(Screen::Help(_)) => help_key(app, key),
+        Some(Screen::Find(_)) => find_key(app, key),
+        None => false,
+    }
+}
+
+fn viewer_path(app: &App) -> Option<std::path::PathBuf> {
+    match app.screens.last() {
+        Some(Screen::Viewer(v)) => Some(v.path.clone()),
+        _ => None,
+    }
+}
+
+fn viewer_key(app: &mut App, key: Key) -> bool {
+    let rows = app.rows.saturating_sub(3) as usize;
+    match (key.ctrl, key.alt, key.shift, key.base) {
+        (false, false, false, BaseKey::F(7)) => actions::search_dialog(app),
+        (false, false, true, BaseKey::F(7)) => {
+            if let Some(Screen::Viewer(v)) = app.screens.last_mut() {
+                v.search_next();
+            }
+        }
+        (false, true, false, BaseKey::F(8)) => actions::goto_dialog(app),
+        (false, false, false, BaseKey::F(6)) => {
+            let path = viewer_path(app);
+            app.screens.pop();
+            if let Some(path) = path {
+                actions::edit_path(app, &path);
+            }
+        }
+        (false, false, false, BaseKey::Char('+')) => switch_view_file(app, true),
+        (false, false, false, BaseKey::Char('-')) => switch_view_file(app, false),
+        _ => {
+            let out = match app.screens.last_mut() {
+                Some(Screen::Viewer(v)) => v.on_key(key, rows),
+                _ => return true,
+            };
+            match out {
+                ViewerOut::Stay => {}
+                ViewerOut::Close => {
+                    app.screens.pop();
+                }
+                ViewerOut::Edit => {
+                    let path = viewer_path(app);
+                    app.screens.pop();
+                    if let Some(path) = path {
+                        actions::edit_path(app, &path);
+                    }
+                }
+                ViewerOut::Help => actions::help(app, Topic::Viewer),
+                ViewerOut::Message(text) => app.modal.push(message("Viewer", text)),
+            }
+        }
+    }
+    true
+}
+
+fn editor_key(app: &mut App, key: Key) -> bool {
+    let rows = app.rows.saturating_sub(3) as usize;
+    match (key.ctrl, key.alt, key.shift, key.base) {
+        (false, false, false, BaseKey::F(7)) => actions::search_dialog(app),
+        (false, false, true, BaseKey::F(7)) => {
+            if let Some(Screen::Editor(e)) = app.screens.last_mut() {
+                e.search_next();
+            }
+        }
+        (false, false, false, BaseKey::F(8)) => actions::replace_dialog(app),
+        (false, false, true, BaseKey::F(2)) => actions::save_as_dialog(app),
+        (false, false, false, BaseKey::F(6)) => {
+            let path = match app.screens.last() {
+                Some(Screen::Editor(e)) => e.path.clone(),
+                _ => return true,
+            };
+            app.screens.pop();
+            if let Ok(v) = crate::viewer::Viewer::open(&path, app.config.viewer_wrap) {
+                app.screens.push(Screen::Viewer(v));
+            }
+        }
+        _ => {
+            let out = match app.screens.last_mut() {
+                Some(Screen::Editor(e)) => e.on_key(key, rows),
+                _ => return true,
+            };
+            match out {
+                EditorOut::Stay | EditorOut::Saved => {}
+                EditorOut::Close => {
+                    app.screens.pop();
+                    app.refresh_both();
+                }
+                EditorOut::View => {}
+                EditorOut::Help => actions::help(app, Topic::Editor),
+                EditorOut::AskSave => {
+                    app.modal.push(Modal::Ask(crate::widgets::Message {
+                        id: "editor.save".into(),
+                        title: "Save".into(),
+                        lines: vec!["Save changes?".into()],
+                        buttons: vec!["&Save".into(), "&Don't save".into(), "&Cancel".into()],
+                        button: 0,
+                        warn: true,
+                    }));
+                }
+                EditorOut::Message(text) => app.modal.push(message("Editor", text)),
+            }
+        }
+    }
+    true
+}
+
+fn help_scroll(app: &mut App, f: impl FnOnce(&mut crate::helptext::Help)) {
+    if let Some(Screen::Help(help)) = app.screens.last_mut() {
+        f(help);
+    }
+}
+
+fn help_key(app: &mut App, key: Key) -> bool {
+    let rows = app.rows.saturating_sub(4) as usize;
+    match key.base {
+        BaseKey::Esc | BaseKey::F(3) | BaseKey::F(10) if !key.ctrl => {
+            app.screens.pop();
+        }
+        BaseKey::Up => help_scroll(app, |help| help.scroll = help.scroll.saturating_sub(1)),
+        BaseKey::Down => help_scroll(app, |help| help.scroll += 1),
+        BaseKey::PageUp => help_scroll(app, |help| {
+            help.scroll = help.scroll.saturating_sub(rows.max(1))
+        }),
+        BaseKey::PageDown => help_scroll(app, |help| help.scroll += rows.max(1)),
+        BaseKey::Left | BaseKey::Char('h') if !key.ctrl => help_scroll(app, |help| {
+            if help.topic > 0 {
+                help.topic -= 1;
+                help.scroll = 0;
+            }
+        }),
+        BaseKey::Right | BaseKey::Char('l') if !key.ctrl => help_scroll(app, |help| {
+            if help.topic + 1 < Topic::all().len() {
+                help.topic += 1;
+                help.scroll = 0;
+            }
+        }),
+        BaseKey::Home => help_scroll(app, |help| help.scroll = 0),
+        _ => {}
+    }
+    true
+}
+
+fn find_key(app: &mut App, key: Key) -> bool {
+    let rows = app.rows.saturating_sub(4).max(1) as isize;
+    match (key.ctrl, key.alt, key.shift, key.base) {
+        (_, _, _, BaseKey::Esc) | (_, _, _, BaseKey::F(10)) if !key.ctrl => {
+            if let Some(Job::Find(f)) = app.job.as_mut() {
+                f.cancel = true;
+            }
+            app.screens.pop();
+        }
+        (_, _, _, BaseKey::Up) => {
+            if let Some(Screen::Find(find)) = app.screens.last_mut() {
+                find.move_by(-1);
+            }
+        }
+        (_, _, _, BaseKey::Down) => {
+            if let Some(Screen::Find(find)) = app.screens.last_mut() {
+                find.move_by(1);
+            }
+        }
+        (_, _, _, BaseKey::PageUp) => {
+            if let Some(Screen::Find(find)) = app.screens.last_mut() {
+                find.move_by(-rows);
+            }
+        }
+        (_, _, _, BaseKey::PageDown) => {
+            if let Some(Screen::Find(find)) = app.screens.last_mut() {
+                find.move_by(rows);
+            }
+        }
+        (_, _, _, BaseKey::F(3)) => {
+            let hit = match app.screens.last() {
+                Some(Screen::Find(find)) => find
+                    .hits
+                    .get(find.cursor)
+                    .map(|h| (h.path.clone(), h.is_dir)),
+                _ => None,
+            };
+            if let Some((path, false)) = hit {
+                if let Ok(v) = crate::viewer::Viewer::open(&path, app.config.viewer_wrap) {
+                    app.screens.push(Screen::Viewer(v));
+                }
+            }
+        }
+        (_, _, _, BaseKey::Enter) => {
+            let hit = match app.screens.last() {
+                Some(Screen::Find(find)) => find.hits.get(find.cursor).cloned(),
+                _ => None,
+            };
+            if let Some(hit) = hit {
+                app.enter_dir(hit.dir);
+                app.active_side_mut().files.position_on(&hit.name);
+                app.screens.pop();
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn switch_view_file(app: &mut App, next: bool) {
+    let Some(path) = actions::adjacent_file(app, next) else {
+        return;
+    };
+    app.screens.pop();
+    if let Ok(v) = crate::viewer::Viewer::open(&path, app.config.viewer_wrap) {
+        app.remember_view(&path);
+        app.screens.push(Screen::Viewer(v));
+        let files = &mut app.active_side_mut().files;
+        files.move_by(if next { 1 } else { -1 });
+    }
+}
+
+fn panel_key(app: &mut App, key: Key) {
+    let page = panel_page(app);
+    match (key.ctrl, key.alt, key.shift, key.base) {
+        (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
+        (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
+        (false, false, false, BaseKey::F(3)) => actions::view(app),
+        (false, false, false, BaseKey::F(4)) => actions::edit(app, false),
+        (false, false, true, BaseKey::F(4)) => actions::edit(app, true),
+        (false, false, false, BaseKey::F(5)) => actions::run_menu(app, "copy"),
+        (false, false, false, BaseKey::F(6)) => actions::run_menu(app, "move"),
+        (false, true, false, BaseKey::F(6)) => actions::run_menu(app, "link"),
+        (false, false, false, BaseKey::F(7)) => actions::run_menu(app, "mkdir"),
+        (false, true, false, BaseKey::F(7)) => actions::run_menu(app, "find"),
+        (false, false, false, BaseKey::F(8)) | (false, false, true, BaseKey::F(8)) => {
+            actions::run_menu(app, "delete")
+        }
+        (false, true, false, BaseKey::Delete) => actions::run_menu(app, "wipe"),
+        (false, false, false, BaseKey::F(9)) => actions::menu_bar(app),
+        (false, false, true, BaseKey::F(9)) => actions::run_menu(app, "save"),
+        (false, false, false, BaseKey::F(10)) => actions::quit_ask(app),
+        (false, false, true, BaseKey::F(10)) => {
+            if let Some(id) = app.last_menu.clone() {
+                actions::run_menu(app, &id);
+            }
+        }
+        (false, false, false, BaseKey::F(11)) => actions::run_menu(app, "plugins"),
+        (false, false, false, BaseKey::F(12)) => actions::run_menu(app, "screens"),
+        (false, true, false, BaseKey::F(1)) => app
+            .modal
+            .push(Modal::List(crate::menus::drive_menu(SideId::Left))),
+        (false, true, false, BaseKey::F(2)) => app
+            .modal
+            .push(Modal::List(crate::menus::drive_menu(SideId::Right))),
+        (false, true, false, BaseKey::F(8)) => actions::run_menu(app, "history"),
+        (false, true, false, BaseKey::F(9)) => actions::run_menu(app, "video"),
+        (false, true, false, BaseKey::F(10)) => actions::run_menu(app, "findfolder"),
+        (false, true, false, BaseKey::F(11)) => actions::run_menu(app, "viewhs"),
+        (false, true, false, BaseKey::F(12)) => actions::run_menu(app, "foldhs"),
+        (true, false, false, BaseKey::F(1)) => actions::run_menu(app, "left.toggle"),
+        (true, false, false, BaseKey::F(2)) => actions::run_menu(app, "right.toggle"),
+        (true, false, false, BaseKey::F(3)) => app.set_sort(SortBy::Name),
+        (true, false, false, BaseKey::F(4)) => app.set_sort(SortBy::Ext),
+        (true, false, false, BaseKey::F(5)) => app.set_sort(SortBy::Write),
+        (true, false, false, BaseKey::F(6)) => app.set_sort(SortBy::Size),
+        (true, false, false, BaseKey::F(7)) => app.set_sort(SortBy::Unsorted),
+        (true, false, false, BaseKey::F(8)) => app.set_sort(SortBy::Create),
+        (true, false, false, BaseKey::F(9)) => app.set_sort(SortBy::Access),
+        (true, false, false, BaseKey::F(10)) => actions::run_menu(app, "describe"),
+        (true, false, false, BaseKey::F(11)) => app.set_sort(SortBy::Owner),
+        (true, false, false, BaseKey::F(12)) => {
+            app.modal.push(Modal::List(crate::menus::sort_menu(app)))
+        }
+        (false, false, true, BaseKey::F(1)) => actions::run_menu(app, "add"),
+        (false, false, true, BaseKey::F(2)) => actions::run_menu(app, "extract"),
+        (false, false, true, BaseKey::F(3)) => actions::run_menu(app, "arc"),
+        (false, false, true, BaseKey::F(11)) => {
+            app.config.sort_groups = !app.config.sort_groups;
+            app.apply_shared_flags();
+        }
+        (false, false, true, BaseKey::F(12)) => {
+            app.config.select_on_top = !app.config.select_on_top;
+            app.apply_shared_flags();
+        }
+        (true, false, false, BaseKey::Char('u') | BaseKey::Char('U')) => {
+            actions::run_menu(app, "swap")
+        }
+        (true, false, false, BaseKey::Char('o') | BaseKey::Char('O')) => {
+            actions::run_menu(app, "togglepanels")
+        }
+        (true, false, false, BaseKey::Char('p') | BaseKey::Char('P')) => {
+            let other = app.active.other();
+            let vis = &mut app.side_mut(other).visible;
+            *vis = !*vis;
+        }
+        (true, false, false, BaseKey::Char('r') | BaseKey::Char('R')) => {
+            app.active_side_mut().files.reload(None)
+        }
+        (true, false, false, BaseKey::Char('m') | BaseKey::Char('M')) => {
+            actions::run_menu(app, "restore")
+        }
+        (true, false, false, BaseKey::Char('h') | BaseKey::Char('H')) => {
+            let files = &mut app.active_side_mut().files;
+            files.opt.show_hidden = !files.opt.show_hidden;
+            files.reload(None);
+        }
+        (true, false, false, BaseKey::Char('n') | BaseKey::Char('N')) => {
+            let files = &mut app.active_side_mut().files;
+            files.opt.short_names = !files.opt.short_names;
+        }
+        (true, false, false, BaseKey::Char('l') | BaseKey::Char('L')) => {
+            let side = app.active;
+            let view = app.side(side).view;
+            if view == PanelView::Info {
+                app.side_mut(side).view = PanelView::Files;
+            } else {
+                app.side_mut(side).view = PanelView::Info;
+            }
+        }
+        (true, false, false, BaseKey::Char('q') | BaseKey::Char('Q')) => {
+            let side = app.active;
+            let view = app.side(side).view;
+            app.side_mut(side).view = if view == PanelView::Quick {
+                PanelView::Files
+            } else {
+                PanelView::Quick
+            };
+        }
+        (true, false, false, BaseKey::Char('t') | BaseKey::Char('T')) => {
+            let side = app.active;
+            if app.side(side).view == PanelView::Tree {
+                app.side_mut(side).view = PanelView::Files;
+            } else {
+                actions::run_menu(
+                    app,
+                    if side == SideId::Left {
+                        "left.tree"
+                    } else {
+                        "right.tree"
+                    },
+                );
+            }
+        }
+        (true, false, false, BaseKey::Char('a') | BaseKey::Char('A')) => {
+            actions::run_menu(app, "attr")
+        }
+        (true, false, false, BaseKey::Char('g') | BaseKey::Char('G')) => {
+            actions::run_menu(app, "apply")
+        }
+        (true, false, false, BaseKey::Char('z') | BaseKey::Char('Z')) => {
+            actions::run_menu(app, "describe")
+        }
+        (true, false, false, BaseKey::Char('i') | BaseKey::Char('I')) => {
+            actions::run_menu(app, "filter")
+        }
+        (true, false, false, BaseKey::Char('w') | BaseKey::Char('W')) => {
+            actions::run_menu(app, "procs")
+        }
+        (true, false, false, BaseKey::Char('e') | BaseKey::Char('E')) => history_step(app, true),
+        (true, false, false, BaseKey::Char('x') | BaseKey::Char('X')) => history_step(app, false),
+        (true, false, false, BaseKey::Char('y') | BaseKey::Char('Y')) => app.cmdline.clear(),
+        (true, false, false, BaseKey::Char('\\') | BaseKey::Char('|'))
+        | (true, false, false, BaseKey::Char('/')) => {
+            app.go_root();
+        }
+        (true, false, false, BaseKey::PageUp) => app.go_parent(),
+        (true, false, false, BaseKey::Char(c @ '0'..='9')) => {
+            let mode = view_mode(crate::filelist::mode_from_digit(
+                c.to_digit(10).unwrap_or(3) as u8,
+            ))
+            .id;
+            app.active_side_mut().files.mode = mode;
+            app.active_side_mut().view = PanelView::Files;
+        }
+        (true, false, false, BaseKey::Left) if app.cmdline.is_empty() => {
+            app.split = app.split.saturating_sub(5).max(15);
+        }
+        (true, false, false, BaseKey::Right) if app.cmdline.is_empty() => {
+            app.split = (app.split + 5).min(85);
+        }
+        (true, false, false, BaseKey::Up) => app.gap = (app.gap + 1).min(app.rows / 3),
+        (true, false, false, BaseKey::Down) => app.gap = app.gap.saturating_sub(1),
+        (true, false, false, BaseKey::Enter) => insert_name(app, false),
+        (true, false, false, BaseKey::Char('f') | BaseKey::Char('F')) => insert_name(app, true),
+        (false, true, false, BaseKey::Char(c)) if c.is_ascii_alphanumeric() => {
+            app.fast.push(c.to_ascii_lowercase());
+            let prefix = app.fast.clone();
+            app.active_side_mut().files.jump_prefix(&prefix);
+        }
+        (false, false, false, BaseKey::Tab) => {
+            if app.config.tab_complete && !app.cmdline.is_empty() {
+                complete(app);
+            } else {
+                app.active = app.active.other();
+                app.fast.clear();
+            }
+        }
+        (false, false, false, BaseKey::BackTab) => {
+            app.active = app.active.other();
+        }
+        (false, false, false, BaseKey::Esc) => {
+            if !app.fast.is_empty() {
+                app.fast.clear();
+            } else if !app.cmdline.is_empty() {
+                app.cmdline.clear();
+            } else if app.screens.is_empty() && app.active_side().view != PanelView::Files {
+                app.active_side_mut().view = PanelView::Files;
+            }
+        }
+        (false, false, false, BaseKey::Enter) => {
+            if app.active_side().view == PanelView::Tree {
+                if let Some(row) = app.active_side().tree.current().cloned() {
+                    let other = app.active.other();
+                    let opt = app.side(other).files.opt.clone();
+                    let mode = app.side(other).files.mode;
+                    app.side_mut(other).files = crate::filelist::FileList::open(
+                        crate::filelist::Place::Dir(row.path.clone()),
+                        opt,
+                        mode,
+                    );
+                    app.enter_dir(row.path);
+                }
+            } else if app.active_side().view == PanelView::Procs {
+                if let Some(proc) = app.active_side().procs.current().cloned() {
+                    app.modal.push(message(
+                        "Process",
+                        format!(
+                            "{} pid {} user {} mem {}",
+                            proc.name,
+                            proc.pid,
+                            proc.user,
+                            crate::interf::thousands(proc.memory)
+                        ),
+                    ));
+                }
+            } else {
+                actions::execute_cmdline(app);
+            }
+        }
+        (false, false, false, BaseKey::Up) => move_panel(app, -1, page),
+        (false, false, false, BaseKey::Down) => move_panel(app, 1, page),
+        (false, false, false, BaseKey::PageUp) => move_panel(app, -(page as isize).max(1), page),
+        (false, false, false, BaseKey::PageDown) => move_panel(app, page.max(1) as isize, page),
+        (false, false, false, BaseKey::Home) => {
+            if app.cmdline.is_empty() {
+                jump_ends(app, true);
+            } else {
+                app.cmdline.cursor = 0;
+            }
+        }
+        (false, false, false, BaseKey::End) => {
+            if app.cmdline.is_empty() {
+                jump_ends(app, false);
+            } else {
+                app.cmdline.cursor = app.cmdline.text.chars().count();
+            }
+        }
+        (false, false, false, BaseKey::Left) => {
+            if app.active_side().view == PanelView::Files
+                && view_mode(app.active_side().files.mode).name_columns > 1
+                && app.cmdline.is_empty()
+            {
+                let rows = page.max(1);
+                app.active_side_mut().files.move_by(-(rows as isize));
+            } else if app.active_side().view == PanelView::Tree {
+                app.active_side_mut().tree.toggle();
+            } else {
+                app.cmdline.left();
+            }
+        }
+        (false, false, false, BaseKey::Right) => {
+            if app.active_side().view == PanelView::Files
+                && view_mode(app.active_side().files.mode).name_columns > 1
+                && app.cmdline.is_empty()
+            {
+                let rows = page.max(1);
+                app.active_side_mut().files.move_by(rows as isize);
+            } else if app.active_side().view == PanelView::Tree {
+                app.active_side_mut().tree.toggle();
+            } else {
+                app.cmdline.right();
+            }
+        }
+        (false, false, false, BaseKey::Insert) => {
+            let folders = app.config.select_folders;
+            let files = &mut app.active_side_mut().files;
+            if files.toggle_select(folders) {
+                files.move_by(1);
+            }
+        }
+        (false, false, false, BaseKey::Delete) if app.cmdline.is_empty() => {
+            if app.active_side().view == PanelView::Procs {
+                actions::kill_proc_ask(app);
+            } else {
+                actions::run_menu(app, "delete");
+            }
+        }
+        (false, false, false, BaseKey::Backspace) => {
+            if !app.cmdline.is_empty() {
+                app.cmdline.backspace();
+            }
+        }
+        (false, false, false, BaseKey::Delete) => app.cmdline.delete(),
+        (false, false, false, BaseKey::Char('+')) if app.cmdline.is_empty() => {
+            actions::run_menu(app, "select")
+        }
+        (false, false, false, BaseKey::Char('-')) if app.cmdline.is_empty() => {
+            actions::run_menu(app, "unselect")
+        }
+        (false, false, false, BaseKey::Char('*')) if app.cmdline.is_empty() => {
+            actions::run_menu(app, "invert")
+        }
+        (false, false, false, BaseKey::Char(c)) if !key.ctrl && !key.alt => {
+            app.fast.clear();
+            app.cmdline.insert(&c.to_string());
+        }
+        _ => {}
+    }
+}
+
+fn move_panel(app: &mut App, delta: isize, page: usize) {
+    app.fast.clear();
+    match app.active_side().view {
+        PanelView::Files | PanelView::Info | PanelView::Quick => {
+            app.active_side_mut().files.move_by(delta);
+            app.active_side_mut().files.ensure_visible(page.max(1));
+        }
+        PanelView::Tree => {
+            app.active_side_mut().tree.move_by(delta);
+            app.active_side_mut().tree.ensure(page.max(1));
+        }
+        PanelView::Procs => {
+            app.active_side_mut().procs.move_by(delta);
+        }
+    }
+}
+
+fn jump_ends(app: &mut App, home: bool) {
+    match app.active_side().view {
+        PanelView::Tree => {
+            let n = app.active_side().tree.rows.len();
+            if n > 0 {
+                app.active_side_mut().tree.cursor = if home { 0 } else { n - 1 };
+            }
+        }
+        PanelView::Procs => {
+            let n = app.active_side().procs.rows.len();
+            if n > 0 {
+                app.active_side_mut().procs.cursor = if home { 0 } else { n - 1 };
+            }
+        }
+        _ => {
+            let n = app.active_side().files.len_view();
+            if n > 0 {
+                app.active_side_mut().files.cursor = if home { 0 } else { n - 1 };
+            }
+        }
+    }
+}
+
+fn history_step(app: &mut App, older: bool) {
+    let len = app.config.history_cmd.len();
+    if len == 0 {
+        return;
+    }
+    let pos = match app.cmdline.history_pos {
+        None => {
+            if older {
+                0
+            } else {
+                return;
+            }
+        }
+        Some(p) if older => (p + 1).min(len - 1),
+        Some(p) => p.saturating_sub(1),
+    };
+    if let Some(line) = app.config.history_cmd.get(pos) {
+        app.cmdline.text = line.clone();
+        app.cmdline.cursor = app.cmdline.text.chars().count();
+        app.cmdline.history_pos = Some(pos);
+    }
+}
+
+fn insert_name(app: &mut App, full: bool) {
+    let Some(entry) = app.active_side().files.current() else {
+        return;
+    };
+    if entry.is_up {
+        return;
+    }
+    let text = if full {
+        entry.info.path.to_string_lossy().to_string()
+    } else {
+        entry.info.name.clone()
+    };
+    let text = if app.config.quote_names {
+        crate::platform::path::quote_if_needed(&text)
+    } else {
+        text
+    };
+    app.cmdline.insert(&text);
+    app.cmdline.insert(" ");
+}
+
+fn complete(app: &mut App) {
+    if app.complete.is_empty() {
+        let prefix = app.cmdline.text.clone();
+        let token = prefix
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        let mut hits = Vec::new();
+        for &idx in &app.active_side().files.view {
+            let name = app.active_side().files.entries[idx].info.name.clone();
+            if name.to_ascii_lowercase().starts_with(&token) {
+                hits.push(name);
+            }
+        }
+        app.complete = hits;
+        app.complete_at = 0;
+    }
+    if app.complete.is_empty() {
+        return;
+    }
+    let name = app.complete[app.complete_at % app.complete.len()].clone();
+    app.complete_at += 1;
+    if let Some(pos) = app.cmdline.text.rfind(|c: char| c.is_whitespace()) {
+        let keep = app.cmdline.text[..=pos].to_string();
+        app.cmdline.text = keep;
+    } else {
+        app.cmdline.text.clear();
+    }
+    let quoted = if app.config.quote_names {
+        crate::platform::path::quote_if_needed(&name)
+    } else {
+        name
+    };
+    app.cmdline.insert(&quoted);
+}
+
+fn paste(app: &mut App, text: &str) {
+    if let Some(modal) = app.modal.last_mut() {
+        modal.paste(text);
+        return;
+    }
+    if let Some(Screen::Editor(ed)) = app.screens.last_mut() {
+        ed.insert_text(text);
+        return;
+    }
+    if app.screens.is_empty() {
+        app.cmdline.insert(text);
+    }
+}
+
+fn on_mouse(app: &mut App, mouse: Mouse) {
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width: app.cols,
+        height: app.rows,
+    };
+    let regions = draw::layout(app, area);
+    match mouse.kind {
+        MouseKind::ScrollUp => move_panel(app, -3, panel_page(app)),
+        MouseKind::ScrollDown => move_panel(app, 3, panel_page(app)),
+        MouseKind::Down(MouseButton::Left) => {
+            if let Some(bar) = regions.keybar {
+                if mouse.y == bar.y && bar.width > 0 {
+                    let slot = (mouse.x - bar.x) as usize * 12 / bar.width as usize;
+                    let f = (slot as u8).saturating_add(1).min(12);
+                    on_key(
+                        app,
+                        Key {
+                            base: BaseKey::F(f),
+                            ctrl: false,
+                            alt: false,
+                            shift: false,
+                        },
+                    );
+                    return;
+                }
+            }
+            if let Some(rect) = regions.left {
+                if in_rect(mouse, rect) {
+                    app.active = SideId::Left;
+                    click_panel(app, rect, mouse);
+                    return;
+                }
+            }
+            if let Some(rect) = regions.right {
+                if in_rect(mouse, rect) {
+                    app.active = SideId::Right;
+                    click_panel(app, rect, mouse);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn click_panel(app: &mut App, rect: Rect, mouse: Mouse) {
+    if app.active_side().view != PanelView::Files {
+        return;
+    }
+    let header = rect.y + 2;
+    if mouse.y < header || mouse.y + 2 >= rect.y + rect.height {
+        return;
+    }
+    let row = (mouse.y - header) as usize;
+    let files = &mut app.active_side_mut().files;
+    let mode = view_mode(files.mode);
+    let inner_h = rect.height.saturating_sub(4) as usize;
+    if mode.name_columns > 1 {
+        let col_w = (rect.width.saturating_sub(2) / mode.name_columns as u16).max(1);
+        let col = ((mouse.x.saturating_sub(rect.x + 1)) / col_w) as usize;
+        let idx = files.scroll + col * inner_h.max(1) + row;
+        if idx < files.len_view() {
+            files.cursor = idx;
+        }
+    } else {
+        let idx = files.scroll + row;
+        if idx < files.len_view() {
+            files.cursor = idx;
+        }
+    }
+}
+
+fn in_rect(mouse: Mouse, rect: Rect) -> bool {
+    mouse.x >= rect.x
+        && mouse.y >= rect.y
+        && mouse.x < rect.x + rect.width
+        && mouse.y < rect.y + rect.height
+}
+
+fn panel_page(app: &App) -> usize {
+    let key = if app.config.show_keybar { 1 } else { 0 };
+    let height = app.rows.saturating_sub(key + 1 + app.gap);
+    height.saturating_sub(4) as usize
+}
+
+fn message(title: &str, text: String) -> Modal {
+    Modal::Ask(crate::widgets::Message {
+        id: "info".into(),
+        title: title.into(),
+        lines: text.lines().map(|s| s.to_string()).collect(),
+        buttons: vec!["&Ok".into()],
+        button: 0,
+        warn: false,
+    })
+}
+
+fn cancel_job(app: &mut App) {
+    if let Some(job) = app.job.as_mut() {
+        match job {
+            Job::Transfer(t) => t.cancel = true,
+            Job::Delete(d) => d.cancel = true,
+            Job::Find(f) => f.cancel = true,
+            Job::Count(c) => c.cancel = true,
+        }
+    }
+}

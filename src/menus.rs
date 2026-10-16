@@ -1,0 +1,328 @@
+//! Far's menu bar: Left, Files, Commands, Options, Right. Item ids are stable command names.
+
+use crate::filelist::{mode_from_digit, view_mode};
+use crate::state::{App, PanelView, Side, SideId};
+use crate::widgets::{HItem, HMenu, HTab, VItem, VMenu};
+
+pub fn main_menu(app: &App) -> HMenu {
+    let right_active = app.active == SideId::Right;
+    HMenu {
+        current: if right_active { 4 } else { 0 },
+        tabs: vec![
+            panel_tab("Left", "left", &app.left),
+            files_tab(),
+            commands_tab(),
+            options_tab(),
+            panel_tab("Right", "right", &app.right),
+        ],
+    }
+}
+
+fn panel_tab(title: &str, side: &str, panel: &Side) -> HTab {
+    let mode = panel.files.mode;
+    let id = |name: &str| format!("{side}.{name}");
+    let mut items = vec![
+        HItem::item(&id("mode.1"), "&Brief", "Ctrl+1")
+            .check(mode == 1 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.2"), "&Medium", "Ctrl+2")
+            .check(mode == 2 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.3"), "&Full", "Ctrl+3")
+            .check(mode == 3 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.4"), "&Wide", "Ctrl+4")
+            .check(mode == 4 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.5"), "&Detailed", "Ctrl+5")
+            .check(mode == 5 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.6"), "D&escriptions", "Ctrl+6")
+            .check(mode == 6 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.7"), "&Long descriptions", "Ctrl+7")
+            .check(mode == 7 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.8"), "&Owners", "Ctrl+8")
+            .check(mode == 8 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.9"), "Lin&ks", "Ctrl+9")
+            .check(mode == 9 && panel.view == PanelView::Files),
+        HItem::item(&id("mode.0"), "&Alternative full", "Ctrl+0")
+            .check(mode == 0 && panel.view == PanelView::Files),
+        HItem::sep(),
+        HItem::item(&id("info"), "&Info panel", "Ctrl+L").check(panel.view == PanelView::Info),
+        HItem::item(&id("tree"), "&Tree panel", "Ctrl+T").check(panel.view == PanelView::Tree),
+        HItem::item(&id("quick"), "&Quick view", "Ctrl+Q").check(panel.view == PanelView::Quick),
+        HItem::sep(),
+        HItem::item(&id("sort"), "&Sort modes", "Ctrl+F12"),
+        HItem::item(&id("longnames"), "Show long &names", "Ctrl+N")
+            .check(!panel.files.opt.short_names),
+        HItem::item(
+            &id("toggle"),
+            "Panel &on/off",
+            if side == "left" { "Ctrl+F1" } else { "Ctrl+F2" },
+        ),
+        HItem::item(&id("reread"), "&Reread", "Ctrl+R"),
+        HItem::item(
+            &id("drive"),
+            if side == "left" {
+                "&Change drive"
+            } else {
+                "&Change drive"
+            },
+            if side == "left" { "Alt+F1" } else { "Alt+F2" },
+        ),
+    ];
+    let _ = view_mode(mode);
+    let _ = mode_from_digit;
+    // Keep the checked mode readable if the view is files.
+    let _ = &mut items;
+    HTab {
+        title: if side == "left" {
+            "&Left".into()
+        } else {
+            "&Right".into()
+        },
+        items,
+        cursor: 2,
+    }
+    .with_title(title)
+}
+
+trait TitleFix {
+    fn with_title(self, title: &str) -> Self;
+}
+impl TitleFix for HTab {
+    fn with_title(mut self, title: &str) -> Self {
+        self.title = match title {
+            "Left" => "&Left".into(),
+            _ => "&Right".into(),
+        };
+        self
+    }
+}
+
+fn files_tab() -> HTab {
+    HTab {
+        title: "&Files".into(),
+        cursor: 0,
+        items: vec![
+            HItem::item("view", "&View", "F3"),
+            HItem::item("edit", "&Edit", "F4"),
+            HItem::item("copy", "&Copy", "F5"),
+            HItem::item("move", "&Rename or move", "F6"),
+            HItem::item("link", "Create &link", "Alt+F6"),
+            HItem::item("mkdir", "Make &folder", "F7"),
+            HItem::item("delete", "&Delete", "F8"),
+            HItem::item("wipe", "&Wipe", "Alt+Del"),
+            HItem::sep(),
+            HItem::item("add", "&Add to archive", "Shift+F1"),
+            HItem::item("extract", "E&xtract", "Shift+F2"),
+            HItem::item("arc", "Arc&hive commands", "Shift+F3"),
+            HItem::sep(),
+            HItem::item("attr", "File &attributes", "Ctrl+A"),
+            HItem::item("apply", "Appl&y command", "Ctrl+G"),
+            HItem::item("describe", "Descri&be", "Ctrl+Z"),
+            HItem::sep(),
+            HItem::item("select", "&Select group", "+"),
+            HItem::item("unselect", "&Unselect group", "-"),
+            HItem::item("invert", "&Invert selection", "*"),
+            HItem::item("restore", "&Restore selection", "Ctrl+M"),
+        ],
+    }
+}
+
+fn commands_tab() -> HTab {
+    HTab {
+        title: "&Commands".into(),
+        cursor: 0,
+        items: vec![
+            HItem::item("find", "&Find file", "Alt+F7"),
+            HItem::item("history", "&History", "Alt+F8"),
+            HItem::item("video", "&Video mode", "Alt+F9"),
+            HItem::item("findfolder", "Find &folder", "Alt+F10"),
+            HItem::item("viewhs", "&View history", "Alt+F11"),
+            HItem::item("foldhs", "Folder h&istory", "Alt+F12"),
+            HItem::sep(),
+            HItem::item("swap", "&Swap panels", "Ctrl+U"),
+            HItem::item("togglepanels", "&Panels on/off", "Ctrl+O"),
+            HItem::item("compare", "&Compare folders", ""),
+            HItem::sep(),
+            HItem::item("usermenu", "&Edit user menu", ""),
+            HItem::item("assoc", "File &associations", ""),
+            HItem::item("shortcuts", "Folder s&hortcuts", ""),
+            HItem::item("filter", "File &filter", "Ctrl+I"),
+            HItem::sep(),
+            HItem::item("plugins", "Pl&ugin commands", "F11"),
+            HItem::item("screens", "&Screens", "F12"),
+            HItem::item("procs", "&Process list", "Ctrl+W"),
+            HItem::item("hotplug", "Hot&plug list", ""),
+            HItem::item("restore-size", "Restore panel &size", "Ctrl+Num5"),
+        ],
+    }
+}
+
+fn options_tab() -> HTab {
+    HTab {
+        title: "&Options".into(),
+        cursor: 0,
+        items: vec![
+            HItem::item("opt.system", "&System settings", ""),
+            HItem::item("opt.panel", "&Panel settings", ""),
+            HItem::item("opt.tree", "&Tree settings", ""),
+            HItem::item("opt.interface", "&Interface settings", ""),
+            HItem::item("opt.language", "&Languages", ""),
+            HItem::item("opt.plugcfg", "Pl&ugins configuration", ""),
+            HItem::item("opt.plugman", "Plugin &manager", ""),
+            HItem::item("opt.dialog", "&Dialog settings", ""),
+            HItem::item("opt.vmenu", "&Menu settings", ""),
+            HItem::item("opt.cmdline", "&Command line settings", ""),
+            HItem::item("opt.complete", "A&utocomplete", ""),
+            HItem::item("opt.info", "&Info panel settings", ""),
+            HItem::item("opt.masks", "&File mask groups", ""),
+            HItem::sep(),
+            HItem::item("opt.confirm", "&Confirmations", ""),
+            HItem::item("opt.modes", "File panel &modes", ""),
+            HItem::item("opt.desc", "File &descriptions", ""),
+            HItem::item("opt.folderinfo", "Fol&der information", ""),
+            HItem::sep(),
+            HItem::item("opt.viewer", "&Viewer settings", ""),
+            HItem::item("opt.editor", "&Editor settings", ""),
+            HItem::item("opt.codepage", "Code &pages", ""),
+            HItem::sep(),
+            HItem::item("opt.colors", "&Colors", ""),
+            HItem::item("opt.hilight", "Files &highlighting", ""),
+            HItem::sep(),
+            HItem::item("save", "&Save setup", "Shift+F9"),
+        ],
+    }
+}
+
+pub fn sort_menu(app: &App) -> VMenu {
+    use crate::config::SortBy;
+    let opt = &app.active_side().files.opt;
+    let item = |id: &str, label: &str, on: bool| VItem::item(id, label, "").check(on);
+    VMenu::new(
+        "sort",
+        "Sort by",
+        vec![
+            item("name", "&Name", opt.sort == SortBy::Name),
+            item("ext", "E&xtension", opt.sort == SortBy::Ext),
+            item("write", "&Write time", opt.sort == SortBy::Write),
+            item("create", "&Creation time", opt.sort == SortBy::Create),
+            item("access", "&Access time", opt.sort == SortBy::Access),
+            item("size", "&Size", opt.sort == SortBy::Size),
+            item("unsorted", "&Unsorted", opt.sort == SortBy::Unsorted),
+            item("owner", "&Owner", opt.sort == SortBy::Owner),
+            VItem::sep(),
+            item("reverse", "&Reverse", opt.reverse),
+            item("dirs", "&Directories first", opt.dirs_first),
+            item("selected", "Selected &first", opt.selected_first),
+            item("groups", "Sort &groups", opt.group_sort),
+        ],
+    )
+}
+
+pub fn drive_menu(side: SideId) -> VMenu {
+    let vols = crate::platform::fs::volumes();
+    let mut items = Vec::new();
+    for vol in vols {
+        let label = if vol.label.is_empty() {
+            format!("{}  {}", vol.name, vol.kind.label())
+        } else {
+            format!("{}  {}  {}", vol.name, vol.label, vol.kind.label())
+        };
+        let mut item = VItem::item(&crate::platform::path::display(&vol.root), &label, "");
+        item.id = crate::platform::path::display(&vol.root);
+        items.push(item);
+    }
+    if items.is_empty() {
+        items.push(VItem::item("/", "/", ""));
+    }
+    let id = match side {
+        SideId::Left => "drive.left",
+        SideId::Right => "drive.right",
+    };
+    VMenu::new(id, "Change drive", items)
+}
+
+pub fn history_menu(id: &str, title: &str, rows: &[String]) -> VMenu {
+    let items = if rows.is_empty() {
+        vec![VItem::item("", "(empty)", "").disable(true)]
+    } else {
+        rows.iter().map(|r| VItem::item(r, r, "")).collect()
+    };
+    VMenu::new(id, title, items)
+}
+
+pub fn path_menu(id: &str, title: &str, rows: &[std::path::PathBuf]) -> VMenu {
+    let texts: Vec<String> = rows
+        .iter()
+        .map(|p| crate::platform::path::display(p))
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
+    let _ = refs;
+    let items = if rows.is_empty() {
+        vec![VItem::item("", "(empty)", "").disable(true)]
+    } else {
+        rows.iter()
+            .map(|p| {
+                let d = crate::platform::path::display(p);
+                VItem::item(&d, &d, "")
+            })
+            .collect()
+    };
+    VMenu::new(id, title, items)
+}
+
+pub fn screen_menu(app: &App) -> VMenu {
+    let mut items = vec![VItem::item("panels", "Panels", "")];
+    for (i, screen) in app.screens.iter().enumerate() {
+        items.push(VItem::item(&format!("screen.{i}"), &screen.title(), ""));
+    }
+    VMenu::new("screens", "Screens", items)
+}
+
+pub fn plugin_menu(app: &App) -> VMenu {
+    let mut items = Vec::new();
+    if app.config.plugin_hello {
+        items.push(VItem::item("hello", "&Hello plugin", ""));
+    }
+    if app.config.plugin_temp {
+        items.push(VItem::item("tmp.open", "&Temporary panel", ""));
+        items.push(VItem::item(
+            "tmp.add",
+            "&Add selected to temporary panel",
+            "",
+        ));
+        items.push(VItem::item("tmp.clear", "&Clear temporary panel", ""));
+    }
+    if app.config.plugin_proc {
+        items.push(VItem::item("proc", "&Process list", ""));
+    }
+    items.push(VItem::item("arc", "&Archive commands", ""));
+    if items.is_empty() {
+        items.push(VItem::item("", "(no plugins)", "").disable(true));
+    }
+    VMenu::new("plugins", "Plugin commands", items)
+}
+
+pub fn user_menu(app: &App) -> VMenu {
+    let mut items: Vec<VItem> = app
+        .config
+        .user_menu
+        .iter()
+        .enumerate()
+        .map(|(i, item)| VItem::item(&format!("{i}"), &item.label, ""))
+        .collect();
+    if items.is_empty() {
+        items.push(VItem::item("", "(empty — edit it from Commands)", "").disable(true));
+    }
+    VMenu::new("usermenu", "User menu", items)
+}
+
+pub fn mode_menu() -> VMenu {
+    let mut items = Vec::new();
+    for id in [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 0] {
+        let mode = view_mode(crate::filelist::mode_from_digit(id));
+        items.push(VItem::item(
+            &format!("mode.{id}"),
+            mode.title,
+            &format!("Ctrl+{id}"),
+        ));
+    }
+    VMenu::new("modes", "File panel modes", items)
+}

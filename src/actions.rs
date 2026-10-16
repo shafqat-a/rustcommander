@@ -1,0 +1,1794 @@
+//! Commands behind Far's keys and menus. Dialogs collect input; jobs do the work.
+
+use std::path::{Path, PathBuf};
+
+use crate::archive;
+use crate::config::{Config, HighlightRule, SortBy, UserItem};
+use crate::editor::Editor;
+use crate::filelist::{self, Entry, FileList, Place};
+use crate::findfile::FindQuery;
+use crate::helptext::{Help, Topic};
+use crate::jobs::{self, Job, OverwriteChoice};
+use crate::menus;
+use crate::platform::{self, fs};
+use crate::state::{fs_dir, App, PanelView, Screen, ShellCmd, SideId};
+use crate::tree::TreePanel;
+use crate::viewer::Viewer;
+use crate::widgets::{edit_field, Button, Done, Field, Form, Message, Modal, VItem, VMenu};
+
+pub fn menu_bar(app: &mut App) {
+    app.modal.push(Modal::Menu(menus::main_menu(app)));
+}
+
+pub fn run_menu(app: &mut App, id: &str) {
+    app.last_menu = Some(id.to_string());
+    if let Some(rest) = id.strip_prefix("left.") {
+        panel_cmd(app, SideId::Left, rest);
+        return;
+    }
+    if let Some(rest) = id.strip_prefix("right.") {
+        panel_cmd(app, SideId::Right, rest);
+        return;
+    }
+    match id {
+        "view" => view(app),
+        "edit" => edit(app, false),
+        "copy" => transfer_dialog(app, false),
+        "move" => transfer_dialog(app, true),
+        "link" => link_dialog(app),
+        "mkdir" => mkdir_dialog(app),
+        "delete" => delete_dialog(app, false),
+        "wipe" => delete_dialog(app, true),
+        "add" => add_archive_dialog(app),
+        "extract" => extract_selected(app),
+        "arc" => app.modal.push(Modal::List(archive_menu())),
+        "attr" => attr_dialog(app),
+        "apply" => apply_dialog(app),
+        "describe" => describe_dialog(app),
+        "select" => select_dialog(app, true),
+        "unselect" => select_dialog(app, false),
+        "invert" => {
+            let folders = app.config.select_folders;
+            app.active_side_mut().files.invert_selection(folders);
+        }
+        "restore" => {
+            let names = app.saved_selection.clone();
+            app.active_side_mut().files.restore_selection(&names);
+        }
+        "find" => find_dialog(app),
+        "history" => app.modal.push(Modal::List(menus::history_menu(
+            "history.cmd",
+            "Command history",
+            &app.config.history_cmd,
+        ))),
+        "video" => video_info(app),
+        "findfolder" => {
+            let side = app.active;
+            open_tree(app, side);
+        }
+        "viewhs" => app.modal.push(Modal::List(menus::path_menu(
+            "history.view",
+            "View history",
+            &app.config.history_view,
+        ))),
+        "foldhs" => app.modal.push(Modal::List(menus::path_menu(
+            "history.folder",
+            "Folder history",
+            &app.config.history_folder,
+        ))),
+        "swap" => {
+            std::mem::swap(&mut app.left, &mut app.right);
+        }
+        "togglepanels" => {
+            let hide = app.left.visible || app.right.visible;
+            app.left.visible = !hide;
+            app.right.visible = !hide;
+        }
+        "compare" => compare(app, false),
+        "usermenu" => edit_user_menu(app),
+        "assoc" => assoc_menu(app),
+        "shortcuts" => shortcut_menu(app),
+        "filter" => filter_dialog(app),
+        "plugins" => app.modal.push(Modal::List(menus::plugin_menu(app))),
+        "screens" => app.modal.push(Modal::List(menus::screen_menu(app))),
+        "procs" => open_procs(app, app.active),
+        "hotplug" => hotplug(app),
+        "restore-size" => {
+            app.split = 50;
+            app.gap = 0;
+        }
+        "save" => match app.save() {
+            Ok(()) => info(app, "Save setup", "Setup saved."),
+            Err(err) => warn(app, "Save setup", &err),
+        },
+        "opt.system" => flags(
+            app,
+            "opt.system",
+            "System settings",
+            vec![
+                ("&Use trash for delete", app.config.use_trash),
+                ("Select &folders", app.config.select_folders),
+                ("&Auto save setup", app.config.auto_save),
+            ],
+        ),
+        "opt.panel" => flags(
+            app,
+            "opt.panel",
+            "Panel settings",
+            vec![
+                ("&Directories first", app.config.dirs_first),
+                ("Selected files &first", app.config.select_on_top),
+                ("Sort &groups", app.config.sort_groups),
+                ("Show &hidden files", app.active_side().files.opt.show_hidden),
+            ],
+        ),
+        "opt.tree" => flags(app, "opt.tree", "Tree settings", vec![("&Open tree on the active panel", true)]),
+        "opt.interface" => flags(
+            app,
+            "opt.interface",
+            "Interface settings",
+            vec![
+                ("Show &clock", app.config.show_clock),
+                ("Show &key bar", app.config.show_keybar),
+                ("Use &mouse", app.config.use_mouse),
+            ],
+        ),
+        "opt.language" => info(app, "Languages", "The interface language is English."),
+        "opt.plugcfg" | "opt.plugman" => flags(
+            app,
+            "opt.plugman",
+            "Plugins",
+            vec![
+                ("&Temporary panel", app.config.plugin_temp),
+                ("&Process list", app.config.plugin_proc),
+                ("&Hello sample", app.config.plugin_hello),
+            ],
+        ),
+        "opt.dialog" => info(app, "Dialog settings", "Enter confirms the default button. Esc cancels. Alt+letter presses a button."),
+        "opt.vmenu" => info(app, "Menu settings", "Letters jump to hotkeys. Esc closes a menu."),
+        "opt.cmdline" => flags(
+            app,
+            "opt.cmdline",
+            "Command line",
+            vec![("&Quote names with spaces", app.config.quote_names)],
+        ),
+        "opt.complete" => flags(app, "opt.complete", "Autocomplete", vec![("&Tab completes file names", app.config.tab_complete)]),
+        "opt.info" => info(app, "Info panel", "The info panel shows the current file, attributes, and free disk space."),
+        "opt.masks" => info(
+            app,
+            "File mask groups",
+            "<exec> programs   <arc> archives   <dir> directories\nMasks: *.txt,*.md    exclude with |    example *|*.bak",
+        ),
+        "opt.confirm" => flags(
+            app,
+            "opt.confirm",
+            "Confirmations",
+            vec![
+                ("&Quit", app.config.confirm_quit),
+                ("&Delete", app.config.confirm_delete),
+                ("&Overwrite", app.config.confirm_overwrite),
+            ],
+        ),
+        "opt.modes" => app.modal.push(Modal::List(menus::mode_menu())),
+        "opt.desc" => flags(
+            app,
+            "opt.desc",
+            "File descriptions",
+            vec![("Read &descript.ion", app.config.read_descriptions)],
+        ),
+        "opt.folderinfo" => info(app, "Folder information", "F3 on a directory counts its size. Descriptions live in descript.ion."),
+        "opt.viewer" => flags(app, "opt.viewer", "Viewer", vec![("&Wrap lines", app.config.viewer_wrap)]),
+        "opt.editor" => editor_settings(app),
+        "opt.codepage" => info(app, "Code pages", "In the viewer, F8 switches UTF-8 and Latin-1."),
+        "opt.colors" => color_menu(app),
+        "opt.hilight" => hilight_menu(app),
+        other => info(app, "Command", &format!("{other} is not available.")),
+    }
+}
+
+fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
+    if let Some(digit) = cmd.strip_prefix("mode.") {
+        if let Ok(d) = digit.parse::<u8>() {
+            let mode = filelist::mode_from_digit(d);
+            let panel = app.side_mut(side);
+            panel.files.mode = mode;
+            panel.view = PanelView::Files;
+        }
+        return;
+    }
+    match cmd {
+        "info" => app.side_mut(side).view = PanelView::Info,
+        "tree" => open_tree(app, side),
+        "quick" => app.side_mut(side).view = PanelView::Quick,
+        "sort" => {
+            app.active = side;
+            app.modal.push(Modal::List(menus::sort_menu(app)));
+        }
+        "longnames" => {
+            let files = &mut app.side_mut(side).files;
+            files.opt.short_names = !files.opt.short_names;
+        }
+        "toggle" => {
+            let vis = &mut app.side_mut(side).visible;
+            *vis = !*vis;
+        }
+        "reread" => app.side_mut(side).files.reload(None),
+        "drive" => app.modal.push(Modal::List(menus::drive_menu(side))),
+        _ => {}
+    }
+}
+
+fn open_tree(app: &mut App, side: SideId) {
+    let root = fs_dir(&app.side(side).files).unwrap_or_else(platform::env::current_dir);
+    let panel = app.side_mut(side);
+    panel.tree = TreePanel::from_root(&root);
+    panel.view = PanelView::Tree;
+}
+
+fn open_procs(app: &mut App, side: SideId) {
+    let list = crate::state::ProcList::load();
+    let panel = app.side_mut(side);
+    panel.procs = list;
+    panel.view = PanelView::Procs;
+}
+
+pub fn view(app: &mut App) {
+    let Some(entry) = app.active_side().files.current().cloned() else {
+        return;
+    };
+    if entry.is_up {
+        return;
+    }
+    if entry.info.is_dir && entry.inner.is_none() {
+        app.job = Some(Job::Count(jobs::plan_count(entry.info.path.clone())));
+        return;
+    }
+    if entry.inner.is_some() {
+        if let Some(path) = materialize(&entry) {
+            open_viewer(app, &path);
+        }
+        return;
+    }
+    open_viewer(app, &entry.info.path);
+}
+
+fn open_viewer(app: &mut App, path: &Path) {
+    match Viewer::open(path, app.config.viewer_wrap) {
+        Ok(v) => {
+            app.remember_view(path);
+            app.screens.push(Screen::Viewer(v));
+        }
+        Err(err) => warn(app, "Viewer", &err),
+    }
+}
+
+pub fn edit(app: &mut App, create: bool) {
+    if create {
+        app.modal.push(Modal::Form(text_form(
+            "newfile",
+            "New file",
+            "File name:",
+            "",
+            "&Edit",
+            "&Cancel",
+        )));
+        return;
+    }
+    let Some(entry) = app.active_side().files.current().cloned() else {
+        return;
+    };
+    if entry.is_up || entry.info.is_dir {
+        return;
+    }
+    if entry.inner.is_some() {
+        if let Some(path) = materialize(&entry) {
+            open_editor(app, &path);
+        }
+        return;
+    }
+    open_editor(app, &entry.info.path);
+}
+
+pub fn edit_path(app: &mut App, path: &Path) {
+    open_editor(app, path);
+}
+
+fn open_editor(app: &mut App, path: &Path) {
+    match Editor::open(path, app.config.editor_tab, app.config.editor_backup) {
+        Ok(ed) => app.screens.push(Screen::Editor(ed)),
+        Err(err) => warn(app, "Editor", &err),
+    }
+}
+
+fn materialize(entry: &Entry) -> Option<PathBuf> {
+    let inner = entry.inner.clone()?;
+    let dest = platform::env::temp_dir().join(format!("rc-view-{}", entry.info.name));
+    archive::extract_one(&entry.info.path, &inner, &dest).ok()?;
+    Some(dest)
+}
+
+pub fn transfer_dialog(app: &mut App, moving: bool) {
+    let targets = app.active_side().files.targets();
+    if targets.is_empty() {
+        return;
+    }
+    let dest = platform::path::display(&app.other_dir());
+    let title = if moving { "Rename or move" } else { "Copy" };
+    let id = if moving { "move" } else { "copy" };
+    let prompt = if targets.len() == 1 {
+        format!(
+            "{} \"{}\" to",
+            if moving { "Move" } else { "Copy" },
+            targets[0].info.name
+        )
+    } else {
+        format!(
+            "{} {} items to",
+            if moving { "Move" } else { "Copy" },
+            targets.len()
+        )
+    };
+    app.modal.push(Modal::Form(Form {
+        id: id.into(),
+        title: title.into(),
+        warn: false,
+        width: 60,
+        fields: vec![
+            Field::Label(prompt),
+            edit_field(dest),
+            Field::Check {
+                label: "Follow &symbolic links".into(),
+                value: false,
+            },
+        ],
+        buttons: vec![
+            Button {
+                label: if moving { "&Move" } else { "&Copy" }.into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn link_dialog(app: &mut App) {
+    let Some(entry) = current_file(app) else {
+        return;
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "link".into(),
+        title: "Create link".into(),
+        warn: false,
+        width: 60,
+        fields: vec![
+            Field::Label(format!("Link to {}", entry.info.name)),
+            edit_field(platform::path::display(
+                &app.other_dir().join(&entry.info.name),
+            )),
+            Field::Check {
+                label: "&Symbolic link".into(),
+                value: true,
+            },
+        ],
+        buttons: vec![
+            Button {
+                label: "&Create".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn mkdir_dialog(app: &mut App) {
+    app.modal.push(Modal::Form(text_form(
+        "mkdir",
+        "Make folder",
+        "Create the folder",
+        "",
+        "&Create",
+        "&Cancel",
+    )));
+}
+
+fn delete_dialog(app: &mut App, wipe: bool) {
+    let targets = app.active_side().files.targets();
+    if targets.is_empty() {
+        return;
+    }
+    if app.active_side().files.place.is_temp() {
+        remove_from_temp(app);
+        return;
+    }
+    let names: Vec<String> = targets
+        .iter()
+        .take(8)
+        .map(|e| e.info.name.clone())
+        .collect();
+    let mut lines = vec![format!("Delete {} item(s)?", targets.len())];
+    lines.extend(names);
+    if wipe {
+        lines.push("Wipe overwrites file data before removal.".into());
+    } else if app.config.use_trash {
+        lines.push("Items go to the trash folder.".into());
+    }
+    if app.config.confirm_delete {
+        ask(
+            app,
+            if wipe { "wipe" } else { "delete" },
+            if wipe { "Wipe" } else { "Delete" },
+            lines,
+            &["&Delete", "&Cancel"],
+            true,
+        );
+    } else {
+        start_delete(app, wipe);
+    }
+}
+
+fn select_dialog(app: &mut App, select: bool) {
+    app.modal.push(Modal::Form(text_form(
+        if select { "select" } else { "unselect" },
+        if select { "Select" } else { "Unselect" },
+        "File mask",
+        "*.*",
+        if select { "&Select" } else { "&Unselect" },
+        "&Cancel",
+    )));
+}
+
+fn find_dialog(app: &mut App) {
+    let dir = platform::path::display(&app.work_dir());
+    app.modal.push(Modal::Form(Form {
+        id: "find".into(),
+        title: "Find file".into(),
+        warn: false,
+        width: 64,
+        fields: vec![
+            Field::Label("A file mask:".into()),
+            edit_field("*.*"),
+            Field::Label("Containing text:".into()),
+            edit_field(""),
+            Field::Label("Search in:".into()),
+            edit_field(dir),
+            Field::Check {
+                label: "&Case sensitive".into(),
+                value: false,
+            },
+        ],
+        buttons: vec![
+            Button {
+                label: "&Search".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn filter_dialog(app: &mut App) {
+    let current = app.active_side().files.opt.filter.clone();
+    app.modal.push(Modal::Form(text_form(
+        "filter",
+        "File filter",
+        "Mask (empty shows all)",
+        &current,
+        "&Set",
+        "&Cancel",
+    )));
+}
+
+fn apply_dialog(app: &mut App) {
+    app.modal.push(Modal::Form(text_form(
+        "apply",
+        "Apply command",
+        "Command  (!.! full  !@ name  !^ stem  ! ext)",
+        "echo !.!",
+        "&Apply",
+        "&Cancel",
+    )));
+}
+
+fn describe_dialog(app: &mut App) {
+    let Some(entry) = current_file(app) else {
+        return;
+    };
+    app.modal.push(Modal::Form(text_form(
+        "describe",
+        "Describe",
+        &format!("Description of {}", entry.info.name),
+        &entry.description,
+        "&Save",
+        "&Cancel",
+    )));
+}
+
+fn attr_dialog(app: &mut App) {
+    let Some(entry) = current_file(app) else {
+        return;
+    };
+    let a = &entry.info.attributes;
+    app.modal.push(Modal::Form(Form {
+        id: "attr".into(),
+        title: "Attributes".into(),
+        warn: false,
+        width: 48,
+        fields: vec![
+            Field::Label(entry.info.name.clone()),
+            Field::Label(format!("Mode  {:o}", a.mode)),
+            edit_field(format!("{:o}", a.mode)),
+            Field::Check {
+                label: "&Read only".into(),
+                value: a.read_only,
+            },
+            Field::Check {
+                label: "&Hidden".into(),
+                value: a.hidden,
+            },
+            Field::Check {
+                label: "&System".into(),
+                value: a.system,
+            },
+            Field::Check {
+                label: "&Archive".into(),
+                value: a.archive,
+            },
+        ],
+        buttons: vec![
+            Button {
+                label: "&Set".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn add_archive_dialog(app: &mut App) {
+    let name = "archive.zip".to_string();
+    let dest = platform::path::display(&app.other_dir().join(name));
+    app.modal.push(Modal::Form(text_form(
+        "zipadd",
+        "Add to archive",
+        "Zip file",
+        &dest,
+        "&Add",
+        "&Cancel",
+    )));
+}
+
+fn archive_menu() -> VMenu {
+    VMenu::new(
+        "arc.menu",
+        "Archive commands",
+        vec![
+            VItem::item("add", "&Add to zip", "Shift+F1"),
+            VItem::item("extract", "&Extract", "Shift+F2"),
+            VItem::item("test", "&Test archive", ""),
+        ],
+    )
+}
+
+fn editor_settings(app: &mut App) {
+    app.modal.push(Modal::Form(Form {
+        id: "opt.editor".into(),
+        title: "Editor".into(),
+        warn: false,
+        width: 40,
+        fields: vec![
+            Field::Label("Tab size".into()),
+            edit_field(app.config.editor_tab.to_string()),
+            Field::Check {
+                label: "Create &backup (.bak)".into(),
+                value: app.config.editor_backup,
+            },
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn color_menu(app: &mut App) {
+    let cur = app.config.color_scheme.clone();
+    let item = |id: &str, label: &str| VItem::item(id, label, "").check(cur == id);
+    app.modal.push(Modal::List(VMenu::new(
+        "colors",
+        "Colors",
+        vec![
+            item("default", "&Default (Far)"),
+            item("black", "&Black"),
+            item("midnight", "&Midnight"),
+            item("white", "&White"),
+        ],
+    )));
+}
+
+fn hilight_menu(app: &mut App) {
+    let mut items: Vec<VItem> = app
+        .config
+        .highlights
+        .iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            VItem::item(
+                &format!("keep.{i}"),
+                &format!("{}  fg{}", rule.mask, rule.fg),
+                "",
+            )
+        })
+        .collect();
+    items.push(VItem::sep());
+    items.push(VItem::item("add", "&Add rule", ""));
+    items.push(VItem::item("clear", "&Clear rules", ""));
+    app.modal
+        .push(Modal::List(VMenu::new("hilight", "Highlighting", items)));
+}
+
+fn assoc_menu(app: &mut App) {
+    let mut items: Vec<VItem> = app
+        .config
+        .associations
+        .iter()
+        .enumerate()
+        .map(|(i, a)| VItem::item(&format!("{i}"), &format!("{}  {}", a.mask, a.command), ""))
+        .collect();
+    items.push(VItem::sep());
+    items.push(VItem::item("add", "&Add association", ""));
+    items.push(VItem::item("clear", "&Clear", ""));
+    app.modal
+        .push(Modal::List(VMenu::new("assoc", "File associations", items)));
+}
+
+fn shortcut_menu(app: &mut App) {
+    let mut items = Vec::new();
+    for i in 0..10 {
+        let label = match app.config.shortcuts.get(i).and_then(|s| s.clone()) {
+            Some(p) => format!("{i}  {}", platform::path::display(&p)),
+            None => format!("{i}  (not set)"),
+        };
+        items.push(VItem::item(&format!("go.{i}"), &label, ""));
+    }
+    items.push(VItem::sep());
+    items.push(VItem::item("set", "&Assign current folder to a slot", ""));
+    app.modal.push(Modal::List(VMenu::new(
+        "shortcuts",
+        "Folder shortcuts",
+        items,
+    )));
+}
+
+fn hotplug(app: &mut App) {
+    let vols = fs::volumes();
+    let mut items = Vec::new();
+    for vol in vols {
+        if matches!(
+            vol.kind,
+            fs::VolumeKind::Removable | fs::VolumeKind::CdRom | fs::VolumeKind::Remote
+        ) {
+            let label = format!("{}  {}", vol.name, vol.kind.label());
+            let id = platform::path::display(&vol.root);
+            items.push(VItem::item(&id, &label, ""));
+        }
+    }
+    if items.is_empty() {
+        items.push(VItem::item("", "No removable volumes", "").disable(true));
+    }
+    app.modal
+        .push(Modal::List(VMenu::new("hotplug", "Hotplug", items)));
+}
+
+fn video_info(app: &mut App) {
+    info(
+        app,
+        "Video mode",
+        &format!(
+            "Terminal size  {} x {}\nThe host terminal owns the real video mode.\nCtrl+Up/Down changes the panel height. Ctrl+Left/Right changes the split.",
+            app.cols, app.rows
+        ),
+    );
+}
+
+pub fn help(app: &mut App, topic: Topic) {
+    app.screens.push(Screen::Help(Help::open(topic)));
+}
+
+pub fn quit_ask(app: &mut App) {
+    if app.config.confirm_quit {
+        ask(
+            app,
+            "quit",
+            "Quit",
+            vec!["Do you want to quit rustcommander?".into()],
+            &["&Yes", "&No"],
+            false,
+        );
+    } else {
+        finish_quit(app);
+    }
+}
+
+fn finish_quit(app: &mut App) {
+    if app.config.auto_save {
+        let _ = app.save();
+    }
+    app.quit = true;
+}
+
+pub fn on_done(app: &mut App, done: Done) {
+    match done {
+        Done::Menu { id } => run_menu(app, &id),
+        Done::Pick { menu, item } => on_pick(app, &menu, &item),
+        Done::Ask { id, button } => on_ask(app, &id, button),
+        Done::Form {
+            id,
+            texts,
+            checks,
+            button,
+        } => {
+            if button != 0 {
+                return;
+            }
+            on_form(app, &id, &texts, &checks);
+        }
+    }
+}
+
+fn on_pick(app: &mut App, menu: &str, item: &str) {
+    match menu {
+        "sort" => sort_pick(app, item),
+        "drive.left" => open_on_side(app, SideId::Left, PathBuf::from(item)),
+        "drive.right" => open_on_side(app, SideId::Right, PathBuf::from(item)),
+        "history.cmd" => {
+            app.cmdline.text = item.to_string();
+            app.cmdline.cursor = app.cmdline.text.chars().count();
+        }
+        "history.folder" | "hotplug" => {
+            let path = PathBuf::from(item);
+            if fs::is_dir(&path) {
+                app.enter_dir(path);
+            }
+        }
+        "history.view" => {
+            let path = PathBuf::from(item);
+            if fs::exists(&path) {
+                open_viewer(app, &path);
+            }
+        }
+        "screens" => screen_pick(app, item),
+        "plugins" => plugin_pick(app, item),
+        "usermenu" => {
+            if let Ok(i) = item.parse::<usize>() {
+                if let Some(cmd) = app.config.user_menu.get(i).map(|u| u.command.clone()) {
+                    if cmd.is_empty() {
+                        app.shell = Some(ShellCmd {
+                            line: platform::process::shell_program(),
+                            cwd: app.work_dir(),
+                        });
+                    } else if let Some(entry) = current_file(app) {
+                        let line = expand_template(&cmd, &entry.info.path);
+                        app.shell = Some(ShellCmd {
+                            line,
+                            cwd: app.work_dir(),
+                        });
+                    } else {
+                        app.shell = Some(ShellCmd {
+                            line: cmd,
+                            cwd: app.work_dir(),
+                        });
+                    }
+                }
+            }
+        }
+        "modes" => {
+            if let Some(d) = item.strip_prefix("mode.") {
+                if let Ok(n) = d.parse::<u8>() {
+                    app.active_side_mut().files.mode = filelist::mode_from_digit(n);
+                    app.active_side_mut().view = PanelView::Files;
+                }
+            }
+        }
+        "colors" => {
+            app.config.color_scheme = item.to_string();
+        }
+        "hilight" => match item {
+            "add" => app.modal.push(Modal::Form(text_form(
+                "hilight.add",
+                "Highlight",
+                "mask fg   example *.log 8",
+                "*.log 8",
+                "&Add",
+                "&Cancel",
+            ))),
+            "clear" => app.config.highlights.clear(),
+            _ => {}
+        },
+        "assoc" => match item {
+            "add" => app.modal.push(Modal::Form(Form {
+                id: "assoc.add".into(),
+                title: "Association".into(),
+                warn: false,
+                width: 64,
+                fields: vec![
+                    Field::Label("Mask".into()),
+                    edit_field("*.*"),
+                    Field::Label("Command".into()),
+                    edit_field("echo !.!"),
+                ],
+                buttons: vec![
+                    Button {
+                        label: "&Add".into(),
+                    },
+                    Button {
+                        label: "&Cancel".into(),
+                    },
+                ],
+                focus: 0,
+                button: 0,
+            })),
+            "clear" => app.config.associations.clear(),
+            _ => {}
+        },
+        "shortcuts" => {
+            if let Some(n) = item.strip_prefix("go.") {
+                if let Ok(i) = n.parse::<usize>() {
+                    if let Some(Some(path)) = app.config.shortcuts.get(i).cloned() {
+                        app.enter_dir(path);
+                    }
+                }
+            } else if item == "set" {
+                app.modal.push(Modal::Form(text_form(
+                    "shortcut.set",
+                    "Assign shortcut",
+                    "Slot 0-9",
+                    "0",
+                    "&Set",
+                    "&Cancel",
+                )));
+            }
+        }
+        "arc.menu" => match item {
+            "add" => add_archive_dialog(app),
+            "extract" => extract_selected(app),
+            "test" => test_archive(app),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn sort_pick(app: &mut App, item: &str) {
+    match item {
+        "name" | "ext" | "write" | "create" | "access" | "size" | "unsorted" | "owner"
+        | "reverse" => {
+            let files = &mut app.active_side_mut().files;
+            match item {
+                "name" => files.opt.sort = SortBy::Name,
+                "ext" => files.opt.sort = SortBy::Ext,
+                "write" => files.opt.sort = SortBy::Write,
+                "create" => files.opt.sort = SortBy::Create,
+                "access" => files.opt.sort = SortBy::Access,
+                "size" => files.opt.sort = SortBy::Size,
+                "unsorted" => files.opt.sort = SortBy::Unsorted,
+                "owner" => files.opt.sort = SortBy::Owner,
+                "reverse" => files.opt.reverse = !files.opt.reverse,
+                _ => {}
+            }
+            files.rebuild_view();
+        }
+        "dirs" => {
+            app.config.dirs_first = !app.config.dirs_first;
+            app.apply_shared_flags();
+        }
+        "selected" => {
+            app.config.select_on_top = !app.config.select_on_top;
+            app.apply_shared_flags();
+        }
+        "groups" => {
+            app.config.sort_groups = !app.config.sort_groups;
+            app.apply_shared_flags();
+        }
+        _ => {}
+    }
+}
+
+fn screen_pick(app: &mut App, item: &str) {
+    if item == "panels" {
+        app.screens.clear();
+        return;
+    }
+    if let Some(i) = item
+        .strip_prefix("screen.")
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        if i < app.screens.len() {
+            let screen = app.screens.remove(i);
+            app.screens.push(screen);
+        }
+    }
+}
+
+fn plugin_pick(app: &mut App, item: &str) {
+    match item {
+        "hello" => info(app, "Hello", "Hello from the plugin list.\nPlugins are commands registered beside the panels, the same idea as Far's F11 menu."),
+        "tmp.open" => {
+            let items = app.temp_items.clone();
+            let side = app.active_side_mut();
+            let opt = side.files.opt.clone();
+            let mode = side.files.mode;
+            side.files = FileList::open(Place::Temp { title: "Temporary panel".into(), items }, opt, mode);
+            side.view = PanelView::Files;
+        }
+        "tmp.add" => {
+            let extra: Vec<PathBuf> = app.active_side().files.targets().into_iter().map(|e| e.info.path).collect();
+            for path in extra {
+                if !app.temp_items.contains(&path) {
+                    app.temp_items.push(path);
+                }
+            }
+            info(app, "Temporary panel", &format!("{} path(s) on the temporary panel.", app.temp_items.len()));
+        }
+        "tmp.clear" => {
+            app.temp_items.clear();
+            if app.active_side().files.place.is_temp() {
+                let side = app.active_side_mut();
+                let opt = side.files.opt.clone();
+                let mode = side.files.mode;
+                side.files = FileList::open(Place::Temp { title: "Temporary panel".into(), items: Vec::new() }, opt, mode);
+            }
+        }
+        "proc" => open_procs(app, app.active),
+        "arc" => app.modal.push(Modal::List(archive_menu())),
+        _ => {}
+    }
+}
+
+fn on_ask(app: &mut App, id: &str, button: usize) {
+    match id {
+        "quit" if button == 0 => finish_quit(app),
+        "delete" if button == 0 => start_delete(app, false),
+        "wipe" if button == 0 => start_delete(app, true),
+        "editor.save" => {
+            if button == 0 {
+                let saved = match app.screens.last_mut() {
+                    Some(Screen::Editor(ed)) => ed.save(),
+                    _ => Ok(()),
+                };
+                if let Err(err) = saved {
+                    warn(app, "Editor", &err);
+                    return;
+                }
+                app.screens.pop();
+                app.refresh_both();
+            } else if button == 1 {
+                app.screens.pop();
+            }
+        }
+        "overwrite" => {
+            let choice = match button {
+                0 => OverwriteChoice::Overwrite,
+                1 => OverwriteChoice::All,
+                2 => OverwriteChoice::Skip,
+                3 => OverwriteChoice::SkipAll,
+                _ => OverwriteChoice::Cancel,
+            };
+            if let Some(Job::Transfer(t)) = app.job.as_mut() {
+                jobs::resolve_conflict(t, choice);
+            }
+        }
+        "proc.kill" if button == 0 => {
+            if let Some(pid) = app.active_side().procs.current().map(|p| p.pid) {
+                if let Err(err) = platform::process::terminate(pid) {
+                    warn(app, "Process", &err.to_string());
+                } else {
+                    open_procs(app, app.active);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
+    match id {
+        "copy" | "move" => {
+            let dest = texts.first().map(|s| s.as_str()).unwrap_or("");
+            let follow = checks.first().copied().unwrap_or(false);
+            let moving = id == "move";
+            let targets = app.active_side().files.targets();
+            let base = app.work_dir();
+            match jobs::plan_transfer(&targets, dest, &base, moving, follow) {
+                Ok(mut job) => {
+                    if !app.config.confirm_overwrite {
+                        job.policy = jobs::Policy::Overwrite;
+                    }
+                    app.job = Some(Job::Transfer(job));
+                }
+                Err(err) => warn(app, "Copy", &err),
+            }
+        }
+        "mkdir" => {
+            let name = texts.first().map(|s| s.as_str()).unwrap_or("");
+            if name.is_empty() {
+                return;
+            }
+            let path = platform::path::parse_user(&app.work_dir(), name);
+            if let Err(err) = fs::create_dir(&path) {
+                warn(app, "Make folder", &err.to_string());
+            } else {
+                app.active_side_mut().files.reload(None);
+                app.active_side_mut()
+                    .files
+                    .position_on(path.file_name().and_then(|s| s.to_str()).unwrap_or(name));
+            }
+        }
+        "select" | "unselect" => {
+            let mask = texts.first().cloned().unwrap_or_else(|| "*.*".into());
+            let folders = app.config.select_folders;
+            app.saved_selection = app.active_side().files.selected_snapshot();
+            app.active_side_mut()
+                .files
+                .select_mask(&mask, id == "select", folders);
+        }
+        "find" => {
+            let mask = texts.first().cloned().unwrap_or_else(|| "*.*".into());
+            let text = texts.get(1).cloned().unwrap_or_default();
+            let root = texts
+                .get(2)
+                .map(|s| platform::path::parse_user(&app.work_dir(), s))
+                .unwrap_or_else(|| app.work_dir());
+            let query = FindQuery {
+                mask,
+                text,
+                root,
+                case_sensitive: checks.first().copied().unwrap_or(false),
+                archives: false,
+            };
+            let session = crate::findfile::FindSession::start(&query);
+            app.screens.push(Screen::Find(session));
+            app.job = Some(Job::Find(jobs::plan_find(query)));
+        }
+        "filter" => {
+            let mask = texts.first().cloned().unwrap_or_default();
+            let files = &mut app.active_side_mut().files;
+            files.opt.filter = mask;
+            files.rebuild_view();
+        }
+        "apply" => {
+            let tmpl = texts.first().cloned().unwrap_or_default();
+            let targets = app.active_side().files.targets();
+            let cwd = app.work_dir();
+            let mut script = String::new();
+            for ent in &targets {
+                script.push_str(&expand_template(&tmpl, &ent.info.path));
+                script.push('\n');
+            }
+            if !script.is_empty() {
+                app.shell = Some(ShellCmd { line: script, cwd });
+            }
+        }
+        "describe" => {
+            let text = texts.first().cloned().unwrap_or_default();
+            let Some(dir) = fs_dir(&app.active_side().files) else {
+                return;
+            };
+            let Some(name) = app
+                .active_side()
+                .files
+                .current()
+                .map(|e| e.info.name.clone())
+            else {
+                return;
+            };
+            if let Err(err) = filelist::save_description(&dir, &name, &text) {
+                warn(app, "Describe", &err);
+            } else {
+                app.active_side_mut().files.reload(None);
+            }
+        }
+        "attr" => {
+            let Some(path) = current_file(app).map(|e| e.info.path.clone()) else {
+                return;
+            };
+            let mut attr = fs::metadata(&path)
+                .map(|m| m.attributes)
+                .unwrap_or_default();
+            if let Some(mode) = texts
+                .first()
+                .and_then(|s| u32::from_str_radix(s.trim(), 8).ok())
+            {
+                attr.mode = mode;
+            }
+            attr.read_only = checks.first().copied().unwrap_or(attr.read_only);
+            attr.hidden = checks.get(1).copied().unwrap_or(attr.hidden);
+            attr.system = checks.get(2).copied().unwrap_or(attr.system);
+            attr.archive = checks.get(3).copied().unwrap_or(attr.archive);
+            if let Err(err) = platform::security::apply(&path, &attr) {
+                warn(app, "Attributes", &err.to_string());
+            }
+            app.active_side_mut().files.reload(None);
+        }
+        "link" => {
+            let Some(entry) = current_file(app) else {
+                return;
+            };
+            let dest = texts
+                .first()
+                .map(|s| platform::path::parse_user(&app.work_dir(), s))
+                .unwrap_or_default();
+            let symbolic = checks.first().copied().unwrap_or(true);
+            let result = if symbolic {
+                fs::symlink(&entry.info.path, &dest, entry.info.is_dir)
+            } else {
+                fs::hard_link(&entry.info.path, &dest)
+            };
+            if let Err(err) = result {
+                warn(app, "Link", &err.to_string());
+            }
+            app.refresh_both();
+        }
+        "zipadd" => {
+            let dest = texts
+                .first()
+                .map(|s| platform::path::parse_user(&app.work_dir(), s))
+                .unwrap_or_default();
+            let targets = app.active_side().files.targets();
+            app.job = Some(Job::Transfer(jobs::plan_zip_add(&targets, &dest)));
+        }
+        "newfile" => {
+            let name = texts.first().cloned().unwrap_or_default();
+            if name.is_empty() {
+                return;
+            }
+            let path = platform::path::parse_user(&app.work_dir(), &name);
+            open_editor(app, &path);
+        }
+        "opt.system" => {
+            app.config.use_trash = checks.first().copied().unwrap_or(false);
+            app.config.select_folders = checks.get(1).copied().unwrap_or(true);
+            app.config.auto_save = checks.get(2).copied().unwrap_or(true);
+        }
+        "opt.panel" => {
+            app.config.dirs_first = checks.first().copied().unwrap_or(true);
+            app.config.select_on_top = checks.get(1).copied().unwrap_or(false);
+            app.config.sort_groups = checks.get(2).copied().unwrap_or(false);
+            let hidden = checks.get(3).copied().unwrap_or(false);
+            app.active_side_mut().files.opt.show_hidden = hidden;
+            app.apply_shared_flags();
+            app.active_side_mut().files.reload(None);
+        }
+        "opt.interface" => {
+            app.config.show_clock = checks.first().copied().unwrap_or(true);
+            app.config.show_keybar = checks.get(1).copied().unwrap_or(true);
+            app.config.use_mouse = checks.get(2).copied().unwrap_or(true);
+        }
+        "opt.plugman" => {
+            app.config.plugin_temp = checks.first().copied().unwrap_or(true);
+            app.config.plugin_proc = checks.get(1).copied().unwrap_or(true);
+            app.config.plugin_hello = checks.get(2).copied().unwrap_or(true);
+        }
+        "opt.cmdline" => app.config.quote_names = checks.first().copied().unwrap_or(true),
+        "opt.complete" => app.config.tab_complete = checks.first().copied().unwrap_or(true),
+        "opt.confirm" => {
+            app.config.confirm_quit = checks.first().copied().unwrap_or(true);
+            app.config.confirm_delete = checks.get(1).copied().unwrap_or(true);
+            app.config.confirm_overwrite = checks.get(2).copied().unwrap_or(true);
+        }
+        "opt.desc" => {
+            app.config.read_descriptions = checks.first().copied().unwrap_or(true);
+            app.apply_shared_flags();
+            app.refresh_both();
+        }
+        "opt.viewer" => app.config.viewer_wrap = checks.first().copied().unwrap_or(false),
+        "opt.editor" => {
+            if let Some(n) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
+                app.config.editor_tab = n.clamp(1, 16);
+            }
+            app.config.editor_backup = checks.first().copied().unwrap_or(false);
+        }
+        "hilight.add" => {
+            if let Some((mask, fg)) = texts.first().and_then(|s| s.rsplit_once(' ')) {
+                if let Ok(fg) = fg.trim().parse::<u8>() {
+                    app.config.highlights.push(HighlightRule {
+                        mask: mask.trim().to_string(),
+                        fg,
+                    });
+                }
+            }
+        }
+        "assoc.add" => {
+            let mask = texts.first().cloned().unwrap_or_default();
+            let command = texts.get(1).cloned().unwrap_or_default();
+            if !mask.is_empty() && !command.is_empty() {
+                app.config
+                    .associations
+                    .push(crate::config::Association { mask, command });
+            }
+        }
+        "shortcut.set" => {
+            if let Some(i) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
+                if i < 10 {
+                    let path = app.work_dir();
+                    if app.config.shortcuts.len() < 10 {
+                        app.config.shortcuts.resize(10, None);
+                    }
+                    app.config.shortcuts[i] = Some(path);
+                }
+            }
+        }
+        "goto" => {
+            if let Some(n) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
+                if let Some(Screen::Viewer(v)) = app.screens.last_mut() {
+                    v.goto_line(n);
+                }
+            }
+        }
+        "search" => {
+            let text = texts.first().cloned().unwrap_or_default();
+            match app.screens.last_mut() {
+                Some(Screen::Viewer(v)) => {
+                    v.search = text;
+                    if !v.search_next() {
+                        // leave a note in status via search string
+                    }
+                }
+                Some(Screen::Editor(e)) => {
+                    e.search = text;
+                    e.search_next();
+                }
+                Some(Screen::Help(h)) => {
+                    let _ = h;
+                }
+                _ => {}
+            }
+        }
+        "replace" => {
+            let find = texts.first().cloned().unwrap_or_default();
+            let repl = texts.get(1).cloned().unwrap_or_default();
+            if let Some(Screen::Editor(e)) = app.screens.last_mut() {
+                e.search = find;
+                e.replace = repl;
+                e.replace_one();
+            }
+        }
+        "saveas" => {
+            let name = texts.first().cloned().unwrap_or_default();
+            if name.is_empty() {
+                return;
+            }
+            let path = platform::path::parse_user(&app.work_dir(), &name);
+            if let Some(Screen::Editor(e)) = app.screens.last_mut() {
+                if let Err(err) = e.save_as(path) {
+                    warn(app, "Editor", &err);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn start_delete(app: &mut App, wipe: bool) {
+    let targets = app.active_side().files.targets();
+    app.saved_selection = app.active_side().files.selected_snapshot();
+    app.job = Some(Job::Delete(jobs::plan_delete(
+        &targets,
+        wipe,
+        app.config.use_trash && !wipe,
+    )));
+}
+
+fn remove_from_temp(app: &mut App) {
+    let names: Vec<String> = app
+        .active_side()
+        .files
+        .targets()
+        .into_iter()
+        .map(|e| e.info.name)
+        .collect();
+    app.temp_items.retain(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .map(|n| !names.contains(&n.to_string()))
+            .unwrap_or(true)
+    });
+    let items = app.temp_items.clone();
+    let side = app.active_side_mut();
+    let opt = side.files.opt.clone();
+    let mode = side.files.mode;
+    side.files = FileList::open(
+        Place::Temp {
+            title: "Temporary panel".into(),
+            items,
+        },
+        opt,
+        mode,
+    );
+}
+
+pub fn extract_selected(app: &mut App) {
+    let targets = app.active_side().files.targets();
+    if targets.is_empty() {
+        return;
+    }
+    let dest_dir = app.other_dir();
+    if targets.iter().any(|e| e.inner.is_some()) {
+        match jobs::plan_transfer(
+            &targets,
+            &platform::path::display(&dest_dir),
+            &app.work_dir(),
+            false,
+            true,
+        ) {
+            Ok(job) => app.job = Some(Job::Transfer(job)),
+            Err(err) => warn(app, "Extract", &err),
+        }
+        return;
+    }
+    for ent in targets {
+        if archive::kind_of(&ent.info.path).is_some() {
+            let folder = dest_dir.join(ent.info.path.file_stem().unwrap_or_default());
+            if let Err(err) = archive::extract_tree(&ent.info.path, "", &folder) {
+                warn(app, "Extract", &err.to_string());
+                return;
+            }
+        }
+    }
+    app.refresh_both();
+}
+
+fn test_archive(app: &mut App) {
+    let Some(entry) = current_file(app) else {
+        return;
+    };
+    let path = if entry.inner.is_some() {
+        None
+    } else {
+        Some(entry.info.path.clone())
+    };
+    let Some(path) = path else {
+        info(app, "Archive", "Already inside an archive.");
+        return;
+    };
+    match archive::list_all(&path) {
+        Ok(members) => info(
+            app,
+            "Archive",
+            &format!("{} members in {}", members.len(), path.display()),
+        ),
+        Err(err) => warn(app, "Archive", &err.to_string()),
+    }
+}
+
+pub fn compare(app: &mut App, contents: bool) {
+    let left = snapshot(&app.left.files);
+    let right = snapshot(&app.right.files);
+    mark_diff(&mut app.left.files, &right, contents);
+    mark_diff(&mut app.right.files, &left, contents);
+}
+
+fn snapshot(list: &FileList) -> Vec<(String, u64, u64, bool)> {
+    list.entries
+        .iter()
+        .filter(|e| !e.is_up)
+        .map(|e| {
+            (
+                e.info.name.to_ascii_lowercase(),
+                e.info.size,
+                platform::chrono::epoch_secs(e.info.written),
+                e.info.is_dir,
+            )
+        })
+        .collect()
+}
+
+fn mark_diff(list: &mut FileList, other: &[(String, u64, u64, bool)], contents: bool) {
+    for ent in &mut list.entries {
+        if ent.is_up {
+            continue;
+        }
+        let name = ent.info.name.to_ascii_lowercase();
+        let same = other.iter().any(|(n, size, time, dir)| {
+            n == &name
+                && *dir == ent.info.is_dir
+                && (*dir
+                    || (*size == ent.info.size
+                        && *time == platform::chrono::epoch_secs(ent.info.written)
+                        && !contents))
+        });
+        ent.selected = !same;
+    }
+}
+
+fn edit_user_menu(app: &mut App) {
+    let path = platform::env::config_dir().join("usermenu.txt");
+    if !fs::exists(&path) {
+        let mut text = String::from("# label | command\n");
+        for item in &app.config.user_menu {
+            text.push_str(&item.label);
+            text.push('|');
+            text.push_str(&item.command);
+            text.push('\n');
+        }
+        let _ = fs::write_bytes(&path, text.as_bytes());
+    }
+    open_editor(app, &path);
+    app.config.user_menu = read_user_menu(&path);
+}
+
+fn read_user_menu(path: &Path) -> Vec<UserItem> {
+    let Ok(bytes) = fs::read_bytes(path) else {
+        return Config::default().user_menu;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut items = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((label, command)) = line.split_once('|') {
+            items.push(UserItem {
+                label: label.trim().to_string(),
+                command: command.trim().to_string(),
+            });
+        }
+    }
+    if items.is_empty() {
+        Config::default().user_menu
+    } else {
+        items
+    }
+}
+
+pub fn expand_template(tmpl: &str, file: &Path) -> String {
+    let name = file
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = file
+        .extension()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let full = file.to_string_lossy().to_string();
+    let mut out = tmpl.replace("!!", "\u{1}");
+    out = out.replace("!.!", &full);
+    out = out.replace("!@", &name);
+    out = out.replace("!^", &stem);
+    out = out.replace('!', &ext);
+    out.replace('\u{1}', "!")
+}
+
+pub fn run_current_or_insert(app: &mut App) {
+    match app.activate_current() {
+        crate::state::Activate::RunFile(entry) => {
+            if let Some(cmd) = association_for(app, &entry) {
+                let line = expand_template(&cmd, &entry.info.path);
+                app.shell = Some(ShellCmd {
+                    line,
+                    cwd: app.work_dir(),
+                });
+                return;
+            }
+            if fs::is_executable(&entry.info) && entry.inner.is_none() {
+                app.shell = Some(ShellCmd {
+                    line: platform::path::quote_if_needed(&entry.info.path.to_string_lossy()),
+                    cwd: app.work_dir(),
+                });
+                return;
+            }
+            let name = if app.config.quote_names {
+                platform::path::quote_if_needed(&entry.info.name)
+            } else {
+                entry.info.name.clone()
+            };
+            app.cmdline.insert(&name);
+        }
+        _ => {}
+    }
+}
+
+fn association_for(app: &App, entry: &Entry) -> Option<String> {
+    let mask_name = &entry.info.name;
+    for assoc in &app.config.associations {
+        if crate::filemasks::Mask::new(&assoc.mask).matches(mask_name, entry.info.is_dir) {
+            return Some(assoc.command.clone());
+        }
+    }
+    None
+}
+
+pub fn execute_cmdline(app: &mut App) {
+    let line = app.cmdline.text.trim().to_string();
+    if line.is_empty() {
+        run_current_or_insert(app);
+        return;
+    }
+    Config::push_history(&mut app.config.history_cmd, line.clone(), 64);
+    app.shell = Some(ShellCmd {
+        line,
+        cwd: app.work_dir(),
+    });
+    app.cmdline.clear();
+}
+
+pub fn poll_job_prompt(app: &mut App) {
+    let need = matches!(&app.job, Some(Job::Transfer(t)) if t.paused.is_some());
+    let already = app
+        .modal
+        .iter()
+        .any(|m| matches!(m, Modal::Ask(a) if a.id == "overwrite"));
+    if need && !already {
+        let name = match &app.job {
+            Some(Job::Transfer(t)) => t
+                .paused
+                .as_ref()
+                .map(|c| c.dst.display().to_string())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        ask(
+            app,
+            "overwrite",
+            "Overwrite",
+            vec![format!("{name} exists."), "Overwrite it?".into()],
+            &["&Overwrite", "&All", "&Skip", "S&kip all", "&Cancel"],
+            true,
+        );
+    }
+}
+
+pub fn finish_if_done(app: &mut App, done: bool) {
+    if !done {
+        return;
+    }
+    let Some(job) = app.job.take() else { return };
+    match job {
+        Job::Transfer(t) => {
+            app.refresh_both();
+            if let Some(err) = t.error {
+                warn(app, t.label, &err);
+            }
+        }
+        Job::Delete(d) => {
+            app.refresh_both();
+            if let Some(err) = d.error {
+                warn(app, "Delete", &err);
+            }
+        }
+        Job::Find(f) => {
+            if let Some(Screen::Find(session)) = app
+                .screens
+                .iter_mut()
+                .rev()
+                .find(|s| matches!(s, Screen::Find(_)))
+            {
+                session.scanning = false;
+                session.current.clear();
+            }
+            if let Some(err) = f.error {
+                warn(app, "Find", &err);
+            }
+        }
+        Job::Count(c) => {
+            info(
+                app,
+                "Folder",
+                &format!(
+                    "{}\n{} directories\n{} files\n{} bytes",
+                    c.title,
+                    c.dirs,
+                    c.files,
+                    crate::interf::thousands(c.bytes)
+                ),
+            );
+        }
+    }
+}
+
+pub fn search_dialog(app: &mut App) {
+    app.modal.push(Modal::Form(text_form(
+        "search", "Search", "Find", "", "&Find", "&Cancel",
+    )));
+}
+
+pub fn replace_dialog(app: &mut App) {
+    app.modal.push(Modal::Form(Form {
+        id: "replace".into(),
+        title: "Replace".into(),
+        warn: false,
+        width: 50,
+        fields: vec![
+            Field::Label("Find".into()),
+            edit_field(""),
+            Field::Label("Replace with".into()),
+            edit_field(""),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Replace".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+pub fn goto_dialog(app: &mut App) {
+    app.modal.push(Modal::Form(text_form(
+        "goto", "Go to", "Line", "1", "&Go", "&Cancel",
+    )));
+}
+
+pub fn save_as_dialog(app: &mut App) {
+    let name = app
+        .screens
+        .last()
+        .and_then(|s| match s {
+            Screen::Editor(e) => Some(
+                e.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    app.modal.push(Modal::Form(text_form(
+        "saveas",
+        "Save as",
+        "File name",
+        &name,
+        "&Save",
+        "&Cancel",
+    )));
+}
+
+pub fn kill_proc_ask(app: &mut App) {
+    let Some(proc) = app.active_side().procs.current().cloned() else {
+        return;
+    };
+    ask(
+        app,
+        "proc.kill",
+        "Process",
+        vec![format!("End {} (pid {})?", proc.name, proc.pid)],
+        &["&End", "&Cancel"],
+        true,
+    );
+}
+
+fn current_file(app: &App) -> Option<Entry> {
+    app.active_side()
+        .files
+        .current()
+        .filter(|e| !e.is_up)
+        .cloned()
+}
+
+fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
+    if !fs::is_dir(&path) {
+        return;
+    }
+    let opt = app.side(side).files.opt.clone();
+    let mode = app.side(side).files.mode;
+    let panel = app.side_mut(side);
+    panel.files = FileList::open(Place::Dir(path.clone()), opt, mode);
+    panel.view = PanelView::Files;
+    panel.tree = TreePanel::from_root(&path);
+    app.push_folder_history(path);
+}
+
+fn flags(app: &mut App, id: &str, title: &str, rows: Vec<(&str, bool)>) {
+    let fields = rows
+        .into_iter()
+        .map(|(label, value)| Field::Check {
+            label: label.into(),
+            value,
+        })
+        .collect();
+    app.modal.push(Modal::Form(Form {
+        id: id.into(),
+        title: title.into(),
+        warn: false,
+        width: 52,
+        fields,
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn text_form(id: &str, title: &str, label: &str, value: &str, ok: &str, cancel: &str) -> Form {
+    Form {
+        id: id.into(),
+        title: title.into(),
+        warn: false,
+        width: 62,
+        fields: vec![Field::Label(label.into()), edit_field(value)],
+        buttons: vec![
+            Button { label: ok.into() },
+            Button {
+                label: cancel.into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }
+}
+
+fn ask(app: &mut App, id: &str, title: &str, lines: Vec<String>, buttons: &[&str], warn_box: bool) {
+    app.modal.push(Modal::Ask(Message {
+        id: id.into(),
+        title: title.into(),
+        lines,
+        buttons: buttons.iter().map(|s| (*s).to_string()).collect(),
+        button: 0,
+        warn: warn_box,
+    }));
+}
+
+fn info(app: &mut App, title: &str, text: &str) {
+    let lines = text.lines().map(|s| s.to_string()).collect();
+    ask(app, "info", title, lines, &["&Ok"], false);
+}
+
+fn warn(app: &mut App, title: &str, text: &str) {
+    let lines = text.lines().map(|s| s.to_string()).collect();
+    ask(app, "warn", title, lines, &["&Ok"], true);
+}
+
+pub fn user_menu(app: &mut App) {
+    // Reload in case the user just edited the file.
+    let path = platform::env::config_dir().join("usermenu.txt");
+    if fs::exists(&path) {
+        app.config.user_menu = read_user_menu(&path);
+    }
+    app.modal.push(Modal::List(menus::user_menu(app)));
+}
+
+pub fn adjacent_file(app: &mut App, next: bool) -> Option<PathBuf> {
+    let files = &app.active_side().files;
+    let cur = files.cursor as isize + if next { 1 } else { -1 };
+    if cur < 0 || cur >= files.len_view() as isize {
+        return None;
+    }
+    let idx = files.view[cur as usize];
+    let ent = &files.entries[idx];
+    if ent.is_up || ent.info.is_dir {
+        return None;
+    }
+    Some(ent.info.path.clone())
+}

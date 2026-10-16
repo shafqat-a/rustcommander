@@ -1,0 +1,670 @@
+//! Stepped file jobs: copy, move, delete, find, folder size.
+//! One step is one file (or one directory expansion) so the screen can refresh.
+
+use std::path::{Path, PathBuf};
+
+use crate::archive;
+use crate::filelist::{Entry, Place};
+use crate::filemasks::Mask;
+use crate::findfile::{FindQuery, Hit};
+use crate::platform::fs::{self, RenameOutcome};
+use crate::state::{App, Screen};
+
+#[derive(Clone, Debug)]
+pub enum Job {
+    Transfer(Transfer),
+    Delete(DeleteJob),
+    Find(FindJob),
+    Count(CountJob),
+}
+
+impl Job {
+    pub fn paused(&self) -> bool {
+        match self {
+            Self::Transfer(t) => t.paused.is_some(),
+            _ => false,
+        }
+    }
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Transfer(t) => t.label,
+            Self::Delete(d) => {
+                if d.wipe {
+                    "Wipe"
+                } else {
+                    "Delete"
+                }
+            }
+            Self::Find(_) => "Find",
+            Self::Count(_) => "Folder size",
+        }
+    }
+    pub fn line(&self) -> String {
+        match self {
+            Self::Transfer(t) => format!(
+                "{}  {} files  {}",
+                t.current,
+                t.files,
+                crate::interf::thousands(t.bytes)
+            ),
+            Self::Delete(d) => format!("{}  {} items", d.current, d.done),
+            Self::Find(f) => f.current.clone(),
+            Self::Count(c) => format!("{} files  {}", c.files, crate::interf::thousands(c.bytes)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Ask,
+    Overwrite,
+    Skip,
+}
+
+#[derive(Clone, Debug)]
+pub struct Conflict {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+enum Node {
+    Dir {
+        src: PathBuf,
+        dst: PathBuf,
+    },
+    File {
+        src: PathBuf,
+        dst: PathBuf,
+    },
+    Extract {
+        archive: PathBuf,
+        inner: String,
+        dst: PathBuf,
+        is_dir: bool,
+    },
+    AddZip {
+        archive: PathBuf,
+        src: PathBuf,
+        inner: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Transfer {
+    pub label: &'static str,
+    pub moving: bool,
+    stack: Vec<Node>,
+    pub policy: Policy,
+    pub follow_links: bool,
+    pub current: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub error: Option<String>,
+    pub cancel: bool,
+    pub paused: Option<Conflict>,
+    pub dest_hint: String,
+    /// Overwrite the next existing file, then go back to asking.
+    once: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeleteJob {
+    stack: Vec<PathBuf>,
+    pub wipe: bool,
+    pub trash: bool,
+    pub current: String,
+    pub done: u64,
+    pub error: Option<String>,
+    pub cancel: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct FindJob {
+    query: FindQuery,
+    stack: Vec<PathBuf>,
+    hold: Vec<Hit>,
+    pub current: String,
+    pub cancel: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CountJob {
+    stack: Vec<PathBuf>,
+    pub files: u64,
+    pub bytes: u64,
+    pub dirs: u64,
+    pub cancel: bool,
+    pub title: String,
+}
+
+pub fn plan_transfer(
+    entries: &[Entry],
+    dest_input: &str,
+    base: &Path,
+    moving: bool,
+    follow_links: bool,
+) -> Result<Transfer, String> {
+    let multi = entries.len() > 1;
+    let ends = crate::platform::path::ends_with_separator(dest_input);
+    let dest = crate::platform::path::parse_user(base, dest_input);
+    let dest_is_dir = fs::is_dir(&dest) || ends || multi;
+    if multi && !dest_is_dir && fs::exists(&dest) && !fs::is_dir(&dest) {
+        return Err("destination is not a directory".into());
+    }
+    let mut stack = Vec::new();
+    for ent in entries.iter().rev() {
+        let target = if dest_is_dir {
+            dest.join(&ent.info.name)
+        } else {
+            dest.clone()
+        };
+        push_entry(&mut stack, ent, &target, follow_links)?;
+    }
+    Ok(Transfer {
+        label: if moving { "Move" } else { "Copy" },
+        moving,
+        stack,
+        policy: Policy::Ask,
+        follow_links,
+        current: String::new(),
+        files: 0,
+        bytes: 0,
+        error: None,
+        cancel: false,
+        paused: None,
+        dest_hint: crate::platform::path::display(&dest),
+        once: false,
+    })
+}
+
+fn push_entry(
+    stack: &mut Vec<Node>,
+    ent: &Entry,
+    target: &Path,
+    follow_links: bool,
+) -> Result<(), String> {
+    match &ent.inner {
+        Some(inner) => {
+            if let Place::Archive { path, .. } = place_of(ent) {
+                stack.push(Node::Extract {
+                    archive: path,
+                    inner: inner.clone(),
+                    dst: target.to_path_buf(),
+                    is_dir: ent.info.is_dir,
+                });
+                return Ok(());
+            }
+        }
+        None => {}
+    }
+    if ent.info.is_dir && !(ent.info.is_symlink && !follow_links) {
+        stack.push(Node::Dir {
+            src: ent.info.path.clone(),
+            dst: target.to_path_buf(),
+        });
+    } else {
+        stack.push(Node::File {
+            src: ent.info.path.clone(),
+            dst: target.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn place_of(ent: &Entry) -> Place {
+    // Archive entries carry the archive path in `info.path` (the archive file) and `inner`.
+    if ent.inner.is_some() {
+        Place::Archive {
+            path: ent.info.path.clone(),
+            prefix: String::new(),
+        }
+    } else {
+        Place::Dir(ent.info.path.clone())
+    }
+}
+
+pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
+    let mut stack = Vec::new();
+    for ent in entries.iter().rev() {
+        if ent.is_up || ent.inner.is_some() {
+            continue;
+        }
+        stack.push(Node::AddZip {
+            archive: archive_path.to_path_buf(),
+            src: ent.info.path.clone(),
+            inner: ent.info.name.clone(),
+        });
+    }
+    Transfer {
+        label: "Add to archive",
+        moving: false,
+        stack,
+        policy: Policy::Overwrite,
+        follow_links: true,
+        current: archive_path.display().to_string(),
+        files: 0,
+        bytes: 0,
+        error: None,
+        cancel: false,
+        paused: None,
+        dest_hint: archive_path.display().to_string(),
+        once: false,
+    }
+}
+
+pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
+    let mut stack = Vec::new();
+    for ent in entries.iter().rev() {
+        if ent.is_up || ent.inner.is_some() {
+            continue;
+        }
+        stack.push(ent.info.path.clone());
+    }
+    DeleteJob {
+        stack,
+        wipe,
+        trash,
+        current: String::new(),
+        done: 0,
+        error: None,
+        cancel: false,
+    }
+}
+
+pub fn plan_find(query: FindQuery) -> FindJob {
+    FindJob {
+        stack: vec![query.root.clone()],
+        hold: Vec::new(),
+        current: crate::platform::path::display(&query.root),
+        query,
+        cancel: false,
+        error: None,
+    }
+}
+
+pub fn plan_count(path: PathBuf) -> CountJob {
+    let title = path.display().to_string();
+    CountJob {
+        stack: vec![path],
+        files: 0,
+        bytes: 0,
+        dirs: 0,
+        cancel: false,
+        title,
+    }
+}
+
+/// Returns true when the job has finished (success or error).
+pub fn step(app: &mut App) -> bool {
+    if app.job.as_ref().is_none_or(|job| job.paused()) {
+        return app.job.is_none();
+    }
+    if matches!(app.job, Some(Job::Find(_))) {
+        return step_find_job(app);
+    }
+    let Some(job) = app.job.as_mut() else {
+        return true;
+    };
+    match job {
+        Job::Transfer(t) => step_transfer(t),
+        Job::Delete(d) => step_delete(d),
+        Job::Find(_) => true,
+        Job::Count(c) => step_count(c),
+    }
+}
+
+fn step_find_job(app: &mut App) -> bool {
+    let (hit, current, scanning_hit, scanning_miss, done) = {
+        let Some(Job::Find(f)) = app.job.as_mut() else {
+            return true;
+        };
+        let hit = step_find(f);
+        let current = f.current.clone();
+        let scanning_hit = !f.stack.is_empty();
+        let scanning_miss = !f.stack.is_empty() && !f.cancel;
+        let done = f.cancel || (f.stack.is_empty() && f.hold.is_empty()) || f.error.is_some();
+        (hit, current, scanning_hit, scanning_miss, done)
+    };
+    if let Some(Screen::Find(session)) = app
+        .screens
+        .iter_mut()
+        .rev()
+        .find(|s| matches!(s, Screen::Find(_)))
+    {
+        if hit.is_some() {
+            if let Some(hit) = hit {
+                session.hits.push(hit);
+            }
+            session.scanning = scanning_hit;
+        } else {
+            session.scanning = scanning_miss;
+        }
+        session.current = current;
+    }
+    done
+}
+
+fn step_transfer(t: &mut Transfer) -> bool {
+    if t.cancel {
+        return true;
+    }
+    let Some(node) = t.stack.pop() else {
+        return true;
+    };
+    match node {
+        Node::Dir { src, dst } => {
+            t.current = src.display().to_string();
+            if let Err(err) = fs::create_dir(&dst) {
+                t.error = Some(err.to_string());
+                return true;
+            }
+            match fs::read_directory(&src) {
+                Ok(list) => {
+                    for info in list.into_iter().rev() {
+                        let child = dst.join(&info.name);
+                        if info.is_dir && !(info.is_symlink && !t.follow_links) {
+                            t.stack.push(Node::Dir {
+                                src: info.path,
+                                dst: child,
+                            });
+                        } else {
+                            t.stack.push(Node::File {
+                                src: info.path,
+                                dst: child,
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    t.error = Some(err.to_string());
+                    return true;
+                }
+            }
+            false
+        }
+        Node::File { src, dst } => {
+            t.current = src.display().to_string();
+            if fs::exists(&dst) && t.policy == Policy::Ask {
+                t.stack.push(Node::File {
+                    src: src.clone(),
+                    dst: dst.clone(),
+                });
+                t.paused = Some(Conflict { src, dst });
+                return false;
+            }
+            if fs::exists(&dst) && t.policy == Policy::Skip {
+                return false;
+            }
+            if t.moving {
+                match fs::rename(&src, &dst) {
+                    Ok(RenameOutcome::Moved) => {
+                        t.files += 1;
+                        if t.once {
+                            t.policy = Policy::Ask;
+                            t.once = false;
+                        }
+                    }
+                    Ok(RenameOutcome::CrossDevice) => {
+                        if let Err(err) = copy_one(&src, &dst) {
+                            t.error = Some(err);
+                            return true;
+                        }
+                        if let Err(err) = fs::remove_file(&src) {
+                            t.error = Some(err.to_string());
+                            return true;
+                        }
+                        t.files += 1;
+                        t.bytes += fs::file_len(&dst).unwrap_or(0);
+                        if t.once {
+                            t.policy = Policy::Ask;
+                            t.once = false;
+                        }
+                    }
+                    Err(err) => {
+                        t.error = Some(err.to_string());
+                        return true;
+                    }
+                }
+            } else if let Err(err) = copy_one(&src, &dst) {
+                t.error = Some(err);
+                return true;
+            } else {
+                t.files += 1;
+                t.bytes += fs::file_len(&dst).unwrap_or(0);
+            }
+            if t.once {
+                t.policy = Policy::Ask;
+                t.once = false;
+            }
+            false
+        }
+        Node::Extract {
+            archive,
+            inner,
+            dst,
+            is_dir,
+        } => {
+            t.current = inner.clone();
+            if is_dir {
+                if let Err(err) = fs::create_dir(&dst) {
+                    t.error = Some(err.to_string());
+                    return true;
+                }
+                match archive::list(&archive, &inner) {
+                    Ok(members) => {
+                        for member in members.into_iter().rev() {
+                            let child_inner = if inner.is_empty() {
+                                member.name.clone()
+                            } else {
+                                format!("{}/{}", inner.trim_matches('/'), member.name)
+                            };
+                            t.stack.push(Node::Extract {
+                                archive: archive.clone(),
+                                inner: child_inner,
+                                dst: dst.join(&member.name),
+                                is_dir: member.is_dir,
+                            });
+                        }
+                        false
+                    }
+                    Err(err) => {
+                        t.error = Some(err.to_string());
+                        true
+                    }
+                }
+            } else {
+                match archive::extract_one(&archive, &inner, &dst) {
+                    Ok(n) => {
+                        t.files += 1;
+                        t.bytes += n;
+                        false
+                    }
+                    Err(err) => {
+                        t.error = Some(err.to_string());
+                        true
+                    }
+                }
+            }
+        }
+        Node::AddZip {
+            archive,
+            src,
+            inner,
+        } => {
+            t.current = inner.clone();
+            match archive::zip_add(&archive, &[(src, inner)]) {
+                Ok(()) => {
+                    t.files += 1;
+                    false
+                }
+                Err(err) => {
+                    t.error = Some(err.to_string());
+                    true
+                }
+            }
+        }
+    }
+}
+
+fn copy_one(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::copy_file(src, dst, fs::CopyFlag::AllowOverwrite, None)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
+    if t.paused.take().is_none() {
+        return;
+    }
+    match choice {
+        OverwriteChoice::Overwrite => {
+            t.policy = Policy::Overwrite;
+            t.once = true;
+        }
+        OverwriteChoice::All => {
+            t.policy = Policy::Overwrite;
+            t.once = false;
+        }
+        OverwriteChoice::Skip => {
+            t.stack.pop();
+            t.policy = Policy::Ask;
+        }
+        OverwriteChoice::SkipAll => {
+            t.stack.pop();
+            t.policy = Policy::Skip;
+        }
+        OverwriteChoice::Cancel => {
+            t.cancel = true;
+            t.stack.clear();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverwriteChoice {
+    Overwrite,
+    All,
+    Skip,
+    SkipAll,
+    Cancel,
+}
+
+fn step_delete(d: &mut DeleteJob) -> bool {
+    if d.cancel {
+        return true;
+    }
+    let Some(path) = d.stack.pop() else {
+        return true;
+    };
+    d.current = path.display().to_string();
+    let result = if d.trash {
+        fs::move_to_trash(&path)
+    } else if d.wipe {
+        fs::wipe(&path)
+    } else {
+        fs::remove_tree(&path)
+    };
+    match result {
+        Ok(()) => {
+            d.done += 1;
+            false
+        }
+        Err(err) => {
+            d.error = Some(format!("{}: {err}", path.display()));
+            true
+        }
+    }
+}
+
+fn step_find(f: &mut FindJob) -> Option<Hit> {
+    if f.cancel {
+        f.stack.clear();
+        f.hold.clear();
+        return None;
+    }
+    if !f.hold.is_empty() {
+        return Some(f.hold.remove(0));
+    }
+    let dir = f.stack.pop()?;
+    f.current = crate::platform::path::display(&dir);
+    let list = match fs::read_directory(&dir) {
+        Ok(v) => v,
+        Err(err) => {
+            f.error = Some(err.to_string());
+            return None;
+        }
+    };
+    let mask = Mask::new(&f.query.mask);
+    for info in list {
+        if info.is_dir && !info.is_symlink {
+            f.stack.push(info.path.clone());
+        }
+        if !mask.matches(&info.name, info.is_dir) {
+            continue;
+        }
+        if !f.query.text.is_empty()
+            && !info.is_dir
+            && !file_contains(&info.path, &f.query.text, f.query.case_sensitive)
+        {
+            continue;
+        }
+        f.hold.push(Hit {
+            path: info.path,
+            name: info.name,
+            dir: dir.clone(),
+            size: info.size,
+            is_dir: info.is_dir,
+        });
+    }
+    if f.hold.is_empty() {
+        None
+    } else {
+        Some(f.hold.remove(0))
+    }
+}
+
+fn file_contains(path: &Path, needle: &str, case_sensitive: bool) -> bool {
+    let Ok(len) = fs::file_len(path) else {
+        return false;
+    };
+    if len > 2 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(bytes) = fs::read_bytes(path) else {
+        return false;
+    };
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if case_sensitive {
+        text.contains(needle)
+    } else {
+        text.to_ascii_lowercase()
+            .contains(&needle.to_ascii_lowercase())
+    }
+}
+
+fn step_count(c: &mut CountJob) -> bool {
+    if c.cancel {
+        return true;
+    }
+    let Some(dir) = c.stack.pop() else {
+        return true;
+    };
+    let Ok(list) = fs::read_directory(&dir) else {
+        return false;
+    };
+    for info in list {
+        if info.is_dir && !info.is_symlink {
+            c.dirs += 1;
+            c.stack.push(info.path);
+        } else if !info.is_dir {
+            c.files += 1;
+            c.bytes += info.size;
+        }
+    }
+    false
+}
