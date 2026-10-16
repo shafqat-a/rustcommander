@@ -118,7 +118,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         ),
         "opt.plugman" => plugins_manager_settings(app),
         "opt.dialog" => dialog_settings(app),
-        "opt.vmenu" => info(app, "Menu settings", "Letters jump to hotkeys. Esc closes a menu."),
+        "opt.vmenu" => vmenu_settings(app),
         "opt.cmdline" => flags(
             app,
             "opt.cmdline",
@@ -716,12 +716,13 @@ pub fn on_done(app: &mut App, done: Done) {
             id,
             texts,
             checks,
+            combos,
             button,
         } => {
             if button != 0 {
                 return;
             }
-            on_form(app, &id, &texts, &checks);
+            on_form(app, &id, &texts, &checks, &combos);
         }
     }
 }
@@ -988,7 +989,7 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
     }
 }
 
-fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
+fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &[i64]) {
     match id {
         "copy" | "move" => {
             let dest = texts.first().map(|s| s.as_str()).unwrap_or("");
@@ -1196,6 +1197,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool]) {
             app.config.dialog.apply_form(texts, checks);
             if let Ok(db) = crate::configdb::ConfigDb::open() {
                 let _ = app.config.write_dialog(&db);
+            }
+        }
+        "opt.vmenu" => {
+            app.config.vmenu.apply_form(combos);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_vmenu(&db);
             }
         }
         "opt.cmdline" => app.config.quote_names = checks.first().copied().unwrap_or(true),
@@ -1924,6 +1931,54 @@ fn system_settings(app: &mut App) {
         focus: 0,
         button: 0,
     }));
+}
+
+fn vmenu_settings(app: &mut App) {
+    let vmenu = &app.config.vmenu;
+    let items = vmenu_click_items();
+    let combo = |label: &str, value: i64| Field::Combo {
+        label: crate::lang::msg(label),
+        value,
+        items: items.clone(),
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.vmenu".into(),
+        title: crate::lang::msg("MConfigVMenuTitle"),
+        warn: false,
+        width: 78,
+        fields: vec![
+            combo("MConfigVMenuLBtnClick", vmenu.l_btn_click),
+            combo("MConfigVMenuRBtnClick", vmenu.r_btn_click),
+            combo("MConfigVMenuMBtnClick", vmenu.m_btn_click),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn vmenu_click_items() -> Vec<(i64, String)> {
+    vec![
+        (
+            config::VMENU_CLICK_CANCEL,
+            crate::lang::msg("MConfigVMenuClickCancel"),
+        ),
+        (
+            config::VMENU_CLICK_APPLY,
+            crate::lang::msg("MConfigVMenuClickApply"),
+        ),
+        (
+            config::VMENU_CLICK_IGNORE,
+            crate::lang::msg("MConfigVMenuClickIgnore"),
+        ),
+    ]
 }
 
 fn dialog_settings(app: &mut App) {

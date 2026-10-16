@@ -314,8 +314,20 @@ impl HMenu {
 #[derive(Clone, Debug)]
 pub enum Field {
     Label(String),
-    Edit { value: String, cursor: usize },
-    Check { label: String, value: bool },
+    Edit {
+        value: String,
+        cursor: usize,
+    },
+    Check {
+        label: String,
+        value: bool,
+    },
+    /// `value` selects one of `items`. Left and Right change it. No popup.
+    Combo {
+        label: String,
+        value: i64,
+        items: Vec<(i64, String)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -356,12 +368,18 @@ impl Form {
             .collect()
     }
 
-    fn focus_count(&self) -> usize {
-        let n = self
-            .fields
+    pub fn combos(&self) -> Vec<i64> {
+        self.fields
             .iter()
-            .filter(|f| matches!(f, Field::Edit { .. } | Field::Check { .. }))
-            .count();
+            .filter_map(|f| match f {
+                Field::Combo { value, .. } => Some(*value),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn focus_count(&self) -> usize {
+        let n = self.fields.iter().filter(|f| field_focusable(f)).count();
         if self.buttons.is_empty() {
             n
         } else {
@@ -409,6 +427,15 @@ impl Form {
                 }
                 return WidgetOut::Stay;
             }
+            BaseKey::Left | BaseKey::Right if !self.on_buttons() && self.focused_is_combo() => {
+                let dir = if matches!(key.base, BaseKey::Left) {
+                    -1
+                } else {
+                    1
+                };
+                self.step_focused_combo(dir);
+                return WidgetOut::Stay;
+            }
             BaseKey::Char(' ') if self.focused_is_check() && !key.ctrl => {
                 self.toggle_focused();
                 return WidgetOut::Stay;
@@ -453,6 +480,7 @@ impl Form {
             id: self.id.clone(),
             texts: self.edits(),
             checks: self.checks(),
+            combos: self.combos(),
             button,
         })
     }
@@ -463,10 +491,16 @@ impl Form {
             .unwrap_or(false)
     }
 
+    fn focused_is_combo(&self) -> bool {
+        self.focused_field()
+            .map(|f| matches!(f, Field::Combo { .. }))
+            .unwrap_or(false)
+    }
+
     fn focused_field(&self) -> Option<&Field> {
         self.fields
             .iter()
-            .filter(|f| matches!(f, Field::Edit { .. } | Field::Check { .. }))
+            .filter(|f| field_focusable(f))
             .nth(self.focus)
     }
 
@@ -474,8 +508,27 @@ impl Form {
         let focus = self.focus;
         self.fields
             .iter_mut()
-            .filter(|f| matches!(f, Field::Edit { .. } | Field::Check { .. }))
+            .filter(|f| field_focusable(f))
             .nth(focus)
+    }
+
+    fn step_focused_combo(&mut self, dir: isize) {
+        let Some(Field::Combo { value, items, .. }) = self.focused_edit_mut() else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let next_value = {
+            let current = items
+                .iter()
+                .position(|(item, _)| item == value)
+                .unwrap_or(0);
+            let len = items.len() as isize;
+            let next = (current as isize + dir).rem_euclid(len) as usize;
+            items[next].0
+        };
+        *value = next_value;
     }
 
     fn toggle_focused(&mut self) {
@@ -487,13 +540,15 @@ impl Form {
     fn check_index_by_hotkey(&self, want: char) -> Option<usize> {
         let mut n = 0;
         for f in &self.fields {
-            if let Field::Check { label, .. } = f {
-                if hotkey_char(label) == Some(want) {
-                    return Some(n);
+            match f {
+                Field::Check { label, .. } => {
+                    if hotkey_char(label) == Some(want) {
+                        return Some(n);
+                    }
+                    n += 1;
                 }
-                n += 1;
-            } else if matches!(f, Field::Edit { .. }) {
-                n += 1;
+                Field::Edit { .. } | Field::Combo { .. } => n += 1,
+                Field::Label(_) => {}
             }
         }
         None
@@ -633,6 +688,7 @@ pub enum Done {
         id: String,
         texts: Vec<String>,
         checks: Vec<bool>,
+        combos: Vec<i64>,
         button: usize,
     },
     Ask {
@@ -643,6 +699,13 @@ pub enum Done {
 
 pub fn plain(label: &str) -> String {
     strip_hotkey(label)
+}
+
+fn field_focusable(field: &Field) -> bool {
+    matches!(
+        field,
+        Field::Edit { .. } | Field::Check { .. } | Field::Combo { .. }
+    )
 }
 
 pub fn edit_field(value: impl Into<String>) -> Field {

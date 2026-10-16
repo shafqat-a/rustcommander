@@ -59,6 +59,9 @@ pub struct Config {
     /// Far `Dialog` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub dialog: DialogSettings,
+    /// Far `VMenu` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub vmenu: VMenuSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -138,6 +141,14 @@ pub(crate) const PLUGIN_CONFIRMATIONS_KEY: &str = "PluginConfirmations";
 pub(crate) const DIALOG_KEY: &str = "Dialog";
 /// A checked dialog mouse box. Far stores `0xFFFF`, not `1`.
 pub(crate) const DIALOG_MOUSE_ON: i64 = 0xFFFF;
+/// Far `NKeyVMenu` (`VMenu`).
+pub(crate) const VMENU_KEY: &str = "VMenu";
+/// Far `VMENUCLICK_IGNORE`.
+pub(crate) const VMENU_CLICK_IGNORE: i64 = 0;
+/// Far `VMENUCLICK_CANCEL`.
+pub(crate) const VMENU_CLICK_CANCEL: i64 = 1;
+/// Far `VMENUCLICK_APPLY`.
+pub(crate) const VMENU_CLICK_APPLY: i64 = 2;
 /// Stored name when `Language` / `Main` or `Help` is missing.
 pub(crate) const DEFAULT_LANGUAGE: &str = "English";
 
@@ -828,6 +839,50 @@ impl DialogSettings {
     }
 }
 
+/// Far `VMenu` rows behind Options → Menu settings.
+/// Click actions are integers: ignore is 0, cancel is 1, apply is 2.
+#[derive(Clone, Debug)]
+pub struct VMenuSettings {
+    pub l_btn_click: i64,
+    pub r_btn_click: i64,
+    pub m_btn_click: i64,
+}
+
+impl Default for VMenuSettings {
+    fn default() -> Self {
+        Self {
+            l_btn_click: VMENU_CLICK_CANCEL,
+            r_btn_click: VMENU_CLICK_CANCEL,
+            m_btn_click: VMENU_CLICK_APPLY,
+        }
+    }
+}
+
+impl VMenuSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            l_btn_click: db.get_i64(VMENU_KEY, "LBtnClick", VMENU_CLICK_CANCEL),
+            r_btn_click: db.get_i64(VMENU_KEY, "RBtnClick", VMENU_CLICK_CANCEL),
+            m_btn_click: db.get_i64(VMENU_KEY, "MBtnClick", VMENU_CLICK_APPLY),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_i64(VMENU_KEY, "LBtnClick", self.l_btn_click)?;
+        db.set_i64(VMENU_KEY, "RBtnClick", self.r_btn_click)?;
+        db.set_i64(VMENU_KEY, "MBtnClick", self.m_btn_click)?;
+        Ok(())
+    }
+
+    /// Combo values follow dialog order: left, right, middle.
+    pub(crate) fn apply_form(&mut self, combos: &[i64]) {
+        let pick = |index: usize, current: i64| combos.get(index).copied().unwrap_or(current);
+        self.l_btn_click = pick(0, self.l_btn_click);
+        self.r_btn_click = pick(1, self.r_btn_click);
+        self.m_btn_click = pick(2, self.m_btn_click);
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -873,6 +928,7 @@ impl Default for Config {
             language: LanguageSettings::default(),
             plugins_manager: PluginsManagerSettings::default(),
             dialog: DialogSettings::default(),
+            vmenu: VMenuSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -934,6 +990,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_language(db);
         cfg.read_plugins_manager(db);
         cfg.read_dialog(db);
+        cfg.read_vmenu(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -997,6 +1054,7 @@ fn save_with(
         cfg.write_plugins_manager(db)
             .map_err(|err| err.to_string())?;
         cfg.write_dialog(db).map_err(|err| err.to_string())?;
+        cfg.write_vmenu(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1123,6 +1181,14 @@ impl Config {
         self.dialog.save(db)
     }
 
+    pub(crate) fn read_vmenu(&mut self, db: &crate::configdb::ConfigDb) {
+        self.vmenu = VMenuSettings::load(db);
+    }
+
+    pub(crate) fn write_vmenu(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.vmenu.save(db)
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -1145,7 +1211,7 @@ mod tests {
 
     use super::{
         load_with, save_with, Config, DialogSettings, InterfaceSettings, LanguageSettings,
-        PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings,
+        PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -1851,6 +1917,7 @@ mod tests {
                 crate::widgets::Field::Label(text) => text.clone(),
                 crate::widgets::Field::Edit { value, .. } => value.clone(),
                 crate::widgets::Field::Check { label, .. } => label.clone(),
+                crate::widgets::Field::Combo { label, .. } => label.clone(),
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -1867,6 +1934,7 @@ mod tests {
                 id: "opt.tree".into(),
                 texts: vec!["3".into()],
                 checks: vec![false],
+                combos: Vec::new(),
                 button: 1,
             },
         );
@@ -2256,6 +2324,7 @@ mod tests {
                 id: "opt.interface".into(),
                 texts: vec!["1".into(), "1".into(), "changed".into()],
                 checks: interface_checks(true),
+                combos: Vec::new(),
                 button: 1,
             },
         );
@@ -2575,6 +2644,7 @@ mod tests {
                 id: "opt.plugman".into(),
                 texts: Vec::new(),
                 checks: vec![false, false, true, true, true, true, true],
+                combos: Vec::new(),
                 button: 1,
             },
         );
@@ -2801,6 +2871,7 @@ mod tests {
                 id: "opt.dialog".into(),
                 texts: Vec::new(),
                 checks: vec![false, true, false, false, true, false],
+                combos: Vec::new(),
                 button: 1,
             },
         );
@@ -2838,6 +2909,204 @@ mod tests {
         };
         assert_eq!(mouse_checked(clear_form), Some(false));
         assert_eq!(app.config.dialog.mouse_button, 0);
+    }
+
+    #[test]
+    fn vmenu_settings() {
+        let scratch = Scratch::new("vmenu");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = VMenuSettings::load(&db);
+            assert_eq!(defaults.l_btn_click, 1);
+            assert_eq!(defaults.r_btn_click, 1);
+            assert_eq!(defaults.m_btn_click, 2);
+            assert_eq!(db.get_i64("VMenu", "LBtnClick", -1), -1);
+            assert_eq!(db.get_i64("VMenu", "RBtnClick", -1), -1);
+            assert_eq!(db.get_i64("VMenu", "MBtnClick", -1), -1);
+
+            let mut settings = defaults;
+            settings.apply_form(&[2, 0, 1]);
+            assert_eq!(settings.l_btn_click, 2, "left click apply is integer 2");
+            assert_eq!(settings.r_btn_click, 0, "right click ignore is integer 0");
+            assert_eq!(settings.m_btn_click, 1, "middle click cancel is integer 1");
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_i64("VMenu", "LBtnClick", -1),
+                2,
+                "left click apply survives reopen"
+            );
+            assert_eq!(db.get_string("VMenu", "LBtnClick"), None);
+            assert_eq!(db.get_i64("VMenu", "RBtnClick", -1), 0);
+            assert_eq!(db.get_string("VMenu", "RBtnClick"), None);
+            assert_eq!(db.get_i64("VMenu", "MBtnClick", -1), 1);
+            assert_eq!(db.get_string("VMenu", "MBtnClick"), None);
+            let loaded = VMenuSettings::load(&db);
+            assert_eq!(loaded.l_btn_click, 2);
+            assert_eq!(loaded.r_btn_click, 0);
+            assert_eq!(loaded.m_btn_click, 1);
+
+            let mut cfg = Config::default();
+            cfg.vmenu.l_btn_click = 1;
+            cfg.read_vmenu(&db);
+            assert_eq!(cfg.vmenu.l_btn_click, 2);
+            assert_eq!(cfg.vmenu.r_btn_click, 0);
+            assert_eq!(cfg.vmenu.m_btn_click, 1);
+
+            cfg.vmenu.l_btn_click = 0;
+            cfg.vmenu.r_btn_click = 2;
+            cfg.vmenu.m_btn_click = 1;
+            cfg.write_vmenu(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(db.get_i64("VMenu", "LBtnClick", -1), 0);
+            assert_eq!(db.get_i64("VMenu", "RBtnClick", -1), 2);
+            assert_eq!(db.get_i64("VMenu", "MBtnClick", -1), 1);
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.vmenu.l_btn_click = 2;
+            shown.vmenu.r_btn_click = 0;
+            shown.vmenu.m_btn_click = 1;
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert_eq!(booted.vmenu.l_btn_click, 2);
+            assert_eq!(booted.vmenu.r_btn_click, 0);
+            assert_eq!(booted.vmenu.m_btn_click, 1);
+        }
+
+        let items = vec![
+            (1, crate::lang::msg("MConfigVMenuClickCancel")),
+            (2, crate::lang::msg("MConfigVMenuClickApply")),
+            (0, crate::lang::msg("MConfigVMenuClickIgnore")),
+        ];
+        assert_eq!(items[0].1, "Cancel menu");
+        assert_eq!(items[1].1, "Execute selected item");
+        assert_eq!(items[2].1, "Do nothing");
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert_eq!(app.config.vmenu.l_btn_click, 1);
+        assert_eq!(app.config.vmenu.r_btn_click, 1);
+        assert_eq!(app.config.vmenu.m_btn_click, 2);
+        crate::actions::run_menu(&mut app, "opt.vmenu");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.vmenu must not push an info message"
+        );
+        let mut form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.vmenu must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.vmenu");
+        assert_eq!(form.title, crate::lang::msg("MConfigVMenuTitle"));
+        assert_eq!(form.title, "Menu settings");
+        assert!(form.edits().is_empty());
+        assert!(form.checks().is_empty());
+        assert_eq!(form.combos(), vec![1, 1, 2]);
+        let combos: Vec<(String, i64, Vec<(i64, String)>)> = form
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                crate::widgets::Field::Combo {
+                    label,
+                    value,
+                    items,
+                } => Some((label.clone(), *value, items.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(combos.len(), 3);
+        assert_eq!(form.fields.len(), 3);
+        assert_eq!(combos[0].0, crate::lang::msg("MConfigVMenuLBtnClick"));
+        assert_eq!(combos[0].0, "&Left mouse click outside a menu");
+        assert_eq!(combos[0].1, 1);
+        assert_eq!(combos[0].2, items);
+        assert_eq!(combos[1].0, crate::lang::msg("MConfigVMenuRBtnClick"));
+        assert_eq!(combos[1].0, "&Right mouse click outside a menu");
+        assert_eq!(combos[1].1, 1);
+        assert_eq!(combos[1].2, items);
+        assert_eq!(combos[2].0, crate::lang::msg("MConfigVMenuMBtnClick"));
+        assert_eq!(combos[2].0, "&Middle mouse click outside a menu");
+        assert_eq!(combos[2].1, 2);
+        assert_eq!(combos[2].2, items);
+
+        let area = ratatui::layout::Rect::new(0, 0, 120, 30);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Menu settings"), "{text}");
+        assert!(text.contains("Left mouse click outside a menu"), "{text}");
+        assert!(text.contains("Right mouse click outside a menu"), "{text}");
+        assert!(text.contains("Middle mouse click outside a menu"), "{text}");
+        assert!(text.contains("Cancel menu"), "{text}");
+        assert!(text.contains("Execute selected item"), "{text}");
+        assert!(!text.contains("&Left"), "{text}");
+        assert!(!text.contains("&Right"), "{text}");
+        assert!(!text.contains("&Middle"), "{text}");
+        assert!(!text.contains("Do nothing"), "{text}");
+        assert!(!text.contains("Letters jump to hotkeys"), "{text}");
+
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(form.combos(), vec![2, 1, 2]);
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(form.combos(), vec![0, 1, 2]);
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        assert_eq!(form.combos(), vec![2, 1, 2]);
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(form.combos(), vec![2, 2, 2]);
+        match form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) {
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Form {
+                id,
+                texts,
+                checks,
+                combos,
+                button,
+            }) => {
+                assert_eq!(id, "opt.vmenu");
+                assert!(texts.is_empty());
+                assert!(checks.is_empty());
+                assert_eq!(combos, vec![2, 2, 2]);
+                assert_eq!(button, 0);
+            }
+            other => panic!("Enter on a combo must submit the form, got {other:?}"),
+        }
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.vmenu".into(),
+                texts: Vec::new(),
+                checks: Vec::new(),
+                combos: vec![2, 0, 0],
+                button: 1,
+            },
+        );
+        assert_eq!(app.config.vmenu.l_btn_click, 1, "Cancel writes nothing");
+        assert_eq!(app.config.vmenu.r_btn_click, 1);
+        assert_eq!(app.config.vmenu.m_btn_click, 2);
+
+        app.config.vmenu.l_btn_click = 2;
+        app.config.vmenu.r_btn_click = 0;
+        app.config.vmenu.m_btn_click = 1;
+        crate::actions::run_menu(&mut app, "opt.vmenu");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.vmenu must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.id, "opt.vmenu");
+        assert_eq!(shown.combos(), vec![2, 0, 1]);
+        assert!(shown.fields.iter().any(|field| {
+            matches!(field, crate::widgets::Field::Combo { label, value, items }
+                if label == "&Left mouse click outside a menu"
+                    && *value == 2
+                    && items.iter().any(|(item, text)| *item == 2 && text == "Execute selected item"))
+        }));
     }
 
     /// Form checks in dialog order. Index 4 is the saver. Index 6 is copy time.

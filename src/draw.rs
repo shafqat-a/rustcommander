@@ -1027,6 +1027,35 @@ fn draw_form(form: &Form, area: Rect, buf: &mut Buffer, pal: &Palette) {
                 );
                 focus_i += 1;
             }
+            Field::Combo {
+                label,
+                value,
+                items,
+            } => {
+                let focused = !on_buttons && focus_i == form.focus;
+                let style = if focused { edit_sel } else { bg };
+                let value_style = if focused { edit_sel } else { edit };
+                let current = items
+                    .iter()
+                    .find(|(item, _)| item == value)
+                    .map(|(_, text)| text.as_str())
+                    .unwrap_or("");
+                let label_end = interf::put_hotkey(
+                    buf,
+                    rect.x + 2,
+                    y,
+                    rect.width.saturating_sub(4),
+                    label,
+                    style,
+                    hot,
+                );
+                let value_x = label_end.saturating_add(2);
+                let right = rect.x + rect.width - 2;
+                if value_x < right {
+                    interf::put_clip(buf, value_x, y, right - value_x, current, value_style);
+                }
+                focus_i += 1;
+            }
         }
     }
     let y = rect.y + rect.height - 2;
@@ -1056,7 +1085,12 @@ fn focus_len(form: &Form) -> usize {
     let n = form
         .fields
         .iter()
-        .filter(|f| matches!(f, Field::Edit { .. } | Field::Check { .. }))
+        .filter(|f| {
+            matches!(
+                f,
+                Field::Edit { .. } | Field::Check { .. } | Field::Combo { .. }
+            )
+        })
         .count();
     if form.buttons.is_empty() {
         n
