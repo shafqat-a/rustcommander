@@ -592,15 +592,19 @@ impl Config {
         system.save(db)
     }
 
-    /// `select_folders` follows `SelectFolders`.
+    /// `select_folders` follows `SelectFolders`. Both panels follow `ShowHidden`.
     pub(crate) fn read_panel(&mut self, db: &crate::configdb::ConfigDb) {
         self.panel = PanelSettings::load(db);
         self.select_folders = self.panel.select_folders;
+        self.left_hidden = self.panel.show_hidden;
+        self.right_hidden = self.panel.show_hidden;
     }
 
+    /// `ShowHidden` is the left panel's flag after `sync_config_from_panels`.
     pub(crate) fn write_panel(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
         let mut panel = self.panel.clone();
         panel.select_folders = self.select_folders;
+        panel.show_hidden = self.left_hidden;
         panel.save(db)
     }
 
@@ -1013,6 +1017,35 @@ mod tests {
         assert!(empty.get_bool("Panel", "SelectFolders", false));
         assert_eq!(empty.get_i64("Panel", "AutoUpdateLimit", -1), 0);
 
+        let boot = ConfigDb::open_at(&scratch.0.join("boot.db")).unwrap();
+        let mut hidden_off = PanelSettings::default();
+        hidden_off.show_hidden = false;
+        hidden_off.save(&boot).unwrap();
+        let json_path = scratch.0.join("boot.json");
+        let mut shown = Config::default();
+        shown.left_hidden = true;
+        shown.right_hidden = true;
+        save_with(None, &json_path, &shown).unwrap();
+        let booted = load_with(Some(&boot), &json_path);
+        assert!(
+            !booted.left_hidden,
+            "ShowHidden false hides the left panel after load_with"
+        );
+        assert!(
+            !booted.right_hidden,
+            "ShowHidden false hides the right panel after load_with"
+        );
+        assert!(!booted.panel.show_hidden);
+        let mut toggled = booted;
+        toggled.panel.show_hidden = true;
+        toggled.left_hidden = false;
+        toggled.right_hidden = true;
+        toggled.write_panel(&boot).unwrap();
+        assert!(
+            !boot.get_bool("Panel", "ShowHidden", true),
+            "ShowHidden is stored from left_hidden, not the stale dialog value"
+        );
+
         let mut limit = PanelSettings::default();
         limit.auto_update_limit = 9;
         limit.show_hidden = true;
@@ -1122,6 +1155,8 @@ mod tests {
 
         app.left.files.opt.show_hidden = true;
         app.right.files.opt.show_hidden = true;
+        app.config.left_hidden = true;
+        app.config.right_hidden = true;
         app.config.panel.show_hidden = false;
         app.config.panel.select_folders = true;
         app.config.dirs_first = true;
@@ -1130,6 +1165,8 @@ mod tests {
         crate::actions::apply_panel_flags(&mut app);
         assert!(!app.left.files.opt.show_hidden);
         assert!(!app.right.files.opt.show_hidden);
+        assert!(!app.config.left_hidden);
+        assert!(!app.config.right_hidden);
         assert!(app.config.select_folders);
         assert!(app.config.dirs_first);
         assert!(app.config.select_on_top);

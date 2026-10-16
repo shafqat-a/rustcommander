@@ -291,6 +291,7 @@ impl App {
         self.config.right_reverse = self.right.files.opt.reverse;
         self.config.left_hidden = self.left.files.opt.show_hidden;
         self.config.right_hidden = self.right.files.opt.show_hidden;
+        self.config.panel.show_hidden = self.config.left_hidden;
         self.config.split = self.split;
         self.config.dirs_first = self.left.files.opt.dirs_first;
         self.config.select_on_top = self.left.files.opt.selected_first;

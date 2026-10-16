@@ -1689,6 +1689,8 @@ fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
 pub(crate) fn apply_panel_flags(app: &mut App) {
     app.config.select_folders = app.config.panel.select_folders;
     let hidden = app.config.panel.show_hidden;
+    app.config.left_hidden = hidden;
+    app.config.right_hidden = hidden;
     app.left.files.opt.show_hidden = hidden;
     app.right.files.opt.show_hidden = hidden;
     app.left.files.reload(None);
