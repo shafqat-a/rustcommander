@@ -6411,7 +6411,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `choose_theme`
 - [ ] `list_themes`
 - [ ] `AddItem`
-- [ ] `SetColors`
+- [x] `SetColors`
 
 ## `old/far/shortcuts.cpp`
 

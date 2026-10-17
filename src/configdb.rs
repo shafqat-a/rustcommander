@@ -102,6 +102,29 @@ impl ConfigDb {
         self.set_raw(key, name, value)
     }
 
+    /// One `colors` blob. A missing row, or a value that is not a blob, is `None`.
+    pub fn get_color(&self, name: &str) -> Option<Vec<u8>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM colors WHERE name=?1",
+                rusqlite::params![name],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_color(&self, name: &str, value: &[u8]) -> io::Result<()> {
+        self.conn
+            .execute(
+                "REPLACE INTO colors (name, value) VALUES (?1, ?2)",
+                rusqlite::params![name, value],
+            )
+            .map_err(io_err)?;
+        Ok(())
+    }
+
     /// Child of `parent` named `name`. `parent` 0 is the root row.
     /// Pass `create` to insert the row when it is missing. Never returns id 0.
     pub fn child_key(&self, parent: i64, name: &str, create: bool) -> io::Result<Option<i64>> {

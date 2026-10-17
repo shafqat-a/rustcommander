@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod archive;
+pub mod colors;
 pub mod config;
 pub mod configdb;
 pub mod draw;

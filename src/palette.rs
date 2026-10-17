@@ -190,6 +190,111 @@ pub fn s(fg: u8, bg: u8) -> Style {
     Style::default().fg(ansi(fg)).bg(ansi(bg))
 }
 
+/// 24-byte little-endian FarColor. Flags are `0x0F`. Indexes sit at bytes 8 and 12.
+pub fn index_color(fg: u8, bg: u8) -> [u8; 24] {
+    let mut blob = [0u8; 24];
+    blob[0] = 0x0F;
+    blob[8] = fg & 15;
+    blob[11] = 0xFF;
+    blob[12] = bg & 15;
+    blob[15] = 0xFF;
+    blob
+}
+
+pub fn color_indexes(blob: &[u8]) -> Option<(u8, u8)> {
+    if blob.len() < 24 {
+        return None;
+    }
+    Some((blob[8] & 15, blob[12] & 15))
+}
+
+pub fn color_index(color: Option<Color>) -> u8 {
+    match color {
+        Some(Color::Black) => 0,
+        Some(Color::Blue) => 1,
+        Some(Color::Green) => 2,
+        Some(Color::Cyan) => 3,
+        Some(Color::Red) => 4,
+        Some(Color::Magenta) => 5,
+        Some(Color::Rgb(170, 85, 0)) => 6,
+        Some(Color::Gray) => 7,
+        Some(Color::DarkGray) => 8,
+        Some(Color::LightBlue) => 9,
+        Some(Color::LightGreen) => 10,
+        Some(Color::LightCyan) => 11,
+        Some(Color::LightRed) => 12,
+        Some(Color::LightMagenta) => 13,
+        Some(Color::LightYellow) => 14,
+        Some(Color::White) => 15,
+        Some(Color::Indexed(index)) => index & 15,
+        _ => 7,
+    }
+}
+
+/// Palette fields the scheme paints that have a `palette.cpp` name.
+/// `panel` is `Panel.Text`. File colors and the selected panel box have none.
+pub fn drawn_rows(pal: &Palette) -> Vec<(&'static str, u8, u8)> {
+    let mut rows = Vec::with_capacity(45);
+    let mut push = |name: &'static str, style: Style| {
+        rows.push((name, color_index(style.fg), color_index(style.bg)));
+    };
+    push("Menu.Box", pal.menu_box);
+    push("Menu.Title", pal.menu_title);
+    push("HMenu.Text", pal.hmenu);
+    push("HMenu.Text.Selected", pal.hmenu_sel);
+    push("HMenu.Highlight", pal.hmenu_hot);
+    push("HMenu.Highlight.Selected", pal.hmenu_hot_sel);
+    push("Panel.Text", pal.panel);
+    push("Panel.Text.Selected", pal.panel_sel);
+    push("Panel.Cursor", pal.panel_cursor);
+    push("Panel.Cursor.Selected", pal.panel_cursor_sel);
+    push("Panel.Title", pal.panel_title);
+    push("Panel.Title.Selected", pal.panel_title_sel);
+    push("Panel.Title.Column", pal.panel_col);
+    push("Panel.Info.Total", pal.panel_total);
+    push("Panel.Info.Selected", pal.panel_sel_info);
+    push("Panel.Box", pal.panel_box);
+    push("Dialog.Text", pal.dialog);
+    push("Dialog.Text.Highlight", pal.dialog_hot);
+    push("Dialog.Box", pal.dialog_box);
+    push("Dialog.Edit", pal.dialog_edit);
+    push("Dialog.Edit.Selected", pal.dialog_edit_sel);
+    push("Dialog.Button", pal.dialog_btn);
+    push("Dialog.Button.Selected", pal.dialog_btn_sel);
+    push("Dialog.Button.Highlight", pal.dialog_btn_hot);
+    push("Dialog.Button.Highlight.Selected", pal.dialog_btn_hot_sel);
+    push("Dialog.Disabled", pal.dialog_disabled);
+    push("WarnDialog.Text", pal.warn);
+    push("WarnDialog.Text.Highlight", pal.warn_hot);
+    push("WarnDialog.Button", pal.warn_btn);
+    push("WarnDialog.Button.Selected", pal.warn_btn_sel);
+    push("WarnDialog.Button.Highlight", pal.warn_btn_hot);
+    push("WarnDialog.Button.Highlight.Selected", pal.warn_btn_hot_sel);
+    push("Keybar.Num", pal.key_num);
+    push("Keybar.Text", pal.key_text);
+    push("Keybar.Background", pal.key_bg);
+    push("CommandLine", pal.cmdline);
+    push("CommandLine.Selected", pal.cmdline_sel);
+    push("Clock", pal.clock);
+    push("Viewer.Text", pal.viewer);
+    push("Viewer.Status", pal.viewer_status);
+    push("Editor.Text", pal.editor);
+    push("Editor.Status", pal.editor_status);
+    push("Editor.LineNumbers", pal.editor_ln);
+    push("Help.Text", pal.help);
+    push("Help.Text.Highlight", pal.help_hot);
+    push("Help.Topic", pal.help_topic);
+    push("Help.Topic.Selected", pal.help_topic_sel);
+    rows
+}
+
+pub fn drawn_index(pal: &Palette, name: &str) -> Option<(u8, u8)> {
+    drawn_rows(pal)
+        .into_iter()
+        .find(|(row, _, _)| *row == name)
+        .map(|(_, fg, bg)| (fg, bg))
+}
+
 pub fn ansi(i: u8) -> Color {
     match i & 15 {
         0 => Color::Black,

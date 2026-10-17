@@ -612,18 +612,119 @@ fn editor_settings(app: &mut App) {
 }
 
 fn color_menu(app: &mut App) {
-    let cur = app.config.color_scheme.clone();
-    let item = |id: &str, label: &str| VItem::item(id, label, "").check(cur == id);
+    let scheme = app.config.color_scheme.clone();
+    let mut items = Vec::new();
+    for row in crate::colors::top_groups() {
+        let crate::colors::Row::Group { msg, id } = row else {
+            continue;
+        };
+        items.push(VItem::item(id, &crate::lang::msg(msg), ""));
+    }
+    items.push(VItem::sep());
+    let item = |id: &str, label: &str| VItem::item(id, label, "").check(scheme == id);
+    items.push(item("default", "&Default (Far)"));
+    items.push(item("black", "&Black"));
+    items.push(item("midnight", "&Midnight"));
+    items.push(item("white", "&White"));
     app.modal.push(Modal::List(VMenu::new(
         "colors",
-        "Colors",
-        vec![
-            item("default", "&Default (Far)"),
-            item("black", "&Black"),
-            item("midnight", "&Midnight"),
-            item("white", "&White"),
-        ],
+        &crate::lang::msg("MSetColorGroupsTitle"),
+        items,
     )));
+}
+
+fn color_group_menu(id: &str) -> Option<VMenu> {
+    let (title, rows) = crate::colors::group(id)?;
+    let mut items = Vec::new();
+    for row in rows {
+        match row {
+            crate::colors::Row::Leaf { msg, name } => {
+                items.push(VItem::item(
+                    &format!("name:{name}"),
+                    &crate::lang::msg(msg),
+                    "",
+                ));
+            }
+            crate::colors::Row::Group { msg, id } => {
+                items.push(VItem::item(id, &crate::lang::msg(msg), ""));
+            }
+        }
+    }
+    Some(VMenu::new(
+        "colors.group",
+        &crate::lang::msg(title),
+        items,
+    ))
+}
+
+fn color_edit_form(app: &App, name: &str) -> Form {
+    let stored = crate::configdb::ConfigDb::open()
+        .ok()
+        .and_then(|db| db.get_color(name));
+    let (fg, bg) =
+        crate::colors::shown_indexes(stored.as_deref(), &app.config.color_scheme, name);
+    let title = crate::colors::leaf_msg(name)
+        .map(crate::lang::msg)
+        .unwrap_or_else(|| crate::lang::msg("MSetColorTitle"));
+    Form {
+        id: format!("colors.edit:{name}"),
+        title,
+        warn: false,
+        width: 40,
+        fields: vec![
+            Field::Label(crate::lang::msg("MSetColorForeground")),
+            edit_field(fg.to_string()),
+            Field::Label(crate::lang::msg("MSetColorBackground")),
+            edit_field(bg.to_string()),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }
+}
+
+fn apply_color_edit(app: &mut App, name: &str, texts: &[String]) {
+    let fg = parse_color_index(texts.first().map(String::as_str).unwrap_or(""));
+    let bg = parse_color_index(texts.get(1).map(String::as_str).unwrap_or(""));
+    if let Ok(db) = crate::configdb::ConfigDb::open() {
+        let _ = app.config.set_color_index(&db, name, fg, bg);
+    }
+}
+
+fn parse_color_index(text: &str) -> i64 {
+    text.trim().parse().unwrap_or(0)
+}
+
+fn color_pick(app: &mut App, item: &str) {
+    if crate::colors::is_scheme(item) {
+        match crate::configdb::ConfigDb::open() {
+            Ok(db) => {
+                let _ = app.config.choose_color_scheme(&db, item);
+            }
+            Err(_) => app.config.color_scheme = item.to_string(),
+        }
+        return;
+    }
+    if let Some(menu) = color_group_menu(item) {
+        app.modal.push(Modal::List(menu));
+    }
+}
+
+fn color_group_pick(app: &mut App, item: &str) {
+    if let Some(name) = item.strip_prefix("name:") {
+        app.modal.push(Modal::Form(color_edit_form(app, name)));
+        return;
+    }
+    if let Some(menu) = color_group_menu(item) {
+        app.modal.push(Modal::List(menu));
+    }
 }
 
 fn hilight_menu(app: &mut App) {
@@ -818,9 +919,8 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
                 }
             }
         }
-        "colors" => {
-            app.config.color_scheme = item.to_string();
-        }
+        "colors" => color_pick(app, item),
+        "colors.group" => color_group_pick(app, item),
         "opt.language" => {
             if app.config.language.choose(item) {
                 if let Ok(db) = crate::configdb::ConfigDb::open() {
@@ -1048,6 +1148,10 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
 }
 
 fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &[i64]) {
+    if let Some(name) = id.strip_prefix("colors.edit:") {
+        apply_color_edit(app, name, texts);
+        return;
+    }
     match id {
         "copy" | "move" => {
             let dest = texts.first().map(|s| s.as_str()).unwrap_or("");

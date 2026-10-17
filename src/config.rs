@@ -37,6 +37,9 @@ pub struct Config {
     pub editor_backup: bool,
     pub read_descriptions: bool,
     pub color_scheme: String,
+    /// Foreground and background from a stored `Panel.Text` row. Missing keeps the scheme.
+    #[serde(skip)]
+    pub panel_text: Option<(u8, u8)>,
     pub auto_save: bool,
     /// Far `System` and `System.Sort` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
@@ -1644,6 +1647,10 @@ pub(crate) fn read_only_on(lock: i64, bit: i64) -> bool {
     lock & bit != 0
 }
 
+fn clamp_color_index(value: i64) -> u8 {
+    value.clamp(0, 15) as u8
+}
+
 fn set_read_only_bit(lock: i64, bit: i64, on: bool) -> i64 {
     if on {
         lock | bit
@@ -1689,6 +1696,7 @@ impl Default for Config {
             editor_backup: false,
             read_descriptions: true,
             color_scheme: "default".to_string(),
+            panel_text: None,
             auto_save: false,
             system: SystemSettings::default(),
             panel: PanelSettings::default(),
@@ -1774,6 +1782,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_diz(db);
         cfg.read_viewer(db);
         cfg.read_editor(db);
+        cfg.read_panel_color(db);
         ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
@@ -1876,7 +1885,56 @@ impl Config {
     }
 
     pub fn palette(&self) -> palette::Palette {
-        palette::scheme(&self.color_scheme)
+        let mut pal = palette::scheme(&self.color_scheme);
+        if let Some((fg, bg)) = self.panel_text {
+            pal.panel = palette::s(fg, bg);
+        }
+        pal
+    }
+
+    /// A missing `Panel.Text` row leaves the scheme's panel colors in place.
+    pub(crate) fn read_panel_color(&mut self, db: &crate::configdb::ConfigDb) {
+        self.panel_text = db
+            .get_color("Panel.Text")
+            .as_deref()
+            .and_then(palette::color_indexes);
+    }
+
+    /// Indexes outside 0..=15 clamp. `Panel.Text` also updates [`Self::palette`].
+    pub(crate) fn set_color_index(
+        &mut self,
+        db: &crate::configdb::ConfigDb,
+        name: &str,
+        fg: i64,
+        bg: i64,
+    ) -> std::io::Result<()> {
+        let fg = clamp_color_index(fg);
+        let bg = clamp_color_index(bg);
+        db.set_color(name, &palette::index_color(fg, bg))?;
+        if name == "Panel.Text" {
+            self.panel_text = Some((fg, bg));
+        }
+        Ok(())
+    }
+
+    /// Sets `color_scheme` and writes a row for every palette field that scheme draws.
+    pub(crate) fn choose_color_scheme(
+        &mut self,
+        db: &crate::configdb::ConfigDb,
+        scheme: &str,
+    ) -> std::io::Result<()> {
+        if !crate::colors::is_scheme(scheme) {
+            return Ok(());
+        }
+        self.color_scheme = scheme.to_string();
+        let pal = palette::scheme(scheme);
+        let mut failed = Ok(());
+        for (name, fg, bg) in palette::drawn_rows(&pal) {
+            if let Err(err) = self.set_color_index(db, name, i64::from(fg), i64::from(bg)) {
+                failed = Err(err);
+            }
+        }
+        failed
     }
 
     /// `use_trash` follows `DeleteToRecycleBin`. `auto_save` follows `AutoSaveSetup`.
@@ -8384,6 +8442,54 @@ mod tests {
         assert_eq!(db.get_string("Editor", "DefaultCodePage"), None);
         assert_eq!(db.get_i64("Viewer", "TabSize", -2), 4);
         assert_eq!(db.get_i64("Editor", "TabSize", -2), 2);
+    }
+
+    #[test]
+    fn set_colors() {
+        let scratch = Scratch::new("colors");
+        let path = scratch.0.join("far.db");
+        let mut cfg = Config::default();
+        assert_eq!(cfg.palette().panel, crate::palette::s(11, 1));
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            cfg.set_color_index(&db, "Panel.Text", 11, 4).unwrap();
+            assert_eq!(
+                cfg.palette().panel,
+                crate::palette::s(11, 4),
+                "a present Panel.Text row replaces the panel colors"
+            );
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let blob = db.get_color("Panel.Text").expect("Panel.Text row");
+            assert_eq!(blob.len(), 24);
+            assert_eq!(blob[12], 4);
+            assert_eq!(blob[8], 11);
+            assert_eq!(blob[0], 0x0F);
+            assert_eq!(blob[11], 0xFF);
+            assert_eq!(blob[15], 0xFF);
+            assert!(blob[16..].iter().all(|byte| *byte == 0));
+            assert_eq!(
+                blob,
+                vec![
+                    0x0F, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0xFF, 4, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0,
+                    0, 0,
+                ]
+            );
+
+            let mut again = Config::default();
+            again.read_panel_color(&db);
+            assert_eq!(again.color_scheme, "default");
+            assert_eq!(again.palette().panel, crate::palette::s(11, 4));
+
+            cfg.choose_color_scheme(&db, "black").unwrap();
+            assert_eq!(cfg.color_scheme, "black");
+            let blob = db.get_color("Panel.Text").unwrap();
+            assert_eq!(blob.len(), 24);
+            assert_eq!(blob[8], 7);
+            assert_eq!(blob[12], 0);
+            assert_eq!(cfg.palette().panel, crate::palette::s(7, 0));
+        }
     }
 
     fn code_page_text(app: &crate::state::App) -> String {
