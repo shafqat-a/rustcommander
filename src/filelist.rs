@@ -2,6 +2,7 @@
 //! with sort, filter, selection, and view mode. Drawing lives elsewhere.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -181,6 +182,19 @@ pub struct Entry {
     pub is_up: bool,
     /// Path inside an archive, when this row comes from one.
     pub inner: Option<String>,
+    /// The provider of this item; a future plugin provider can use the same panel model.
+    pub source: ItemSource,
+    /// Position in the provider's enumeration, before panel sorting.
+    pub original_position: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItemSource {
+    Parent,
+    Disk,
+    Archive,
+    Temporary,
+    Plugin,
 }
 
 #[derive(Clone, Debug)]
@@ -191,6 +205,8 @@ pub struct ListOpt {
     pub selected_first: bool,
     pub group_sort: bool,
     pub show_hidden: bool,
+    pub treat_dot_files_as_hidden: bool,
+    pub show_dots_in_root: bool,
     pub short_names: bool,
     pub filter: String,
     pub read_descriptions: bool,
@@ -207,6 +223,8 @@ impl Default for ListOpt {
             selected_first: false,
             group_sort: false,
             show_hidden: false,
+            treat_dot_files_as_hidden: false,
+            show_dots_in_root: false,
             short_names: false,
             filter: String::new(),
             read_descriptions: true,
@@ -246,12 +264,18 @@ impl FileList {
     }
 
     pub fn reload(&mut self, keep_name: Option<&str>) {
-        let selected: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| e.selected)
-            .map(|e| e.info.name.clone())
-            .collect();
+        let mut previous: HashMap<_, VecDeque<bool>> = HashMap::new();
+        for entry in self.entries.iter().filter(|e| !e.is_up) {
+            previous
+                .entry((
+                    entry.info.name.clone(),
+                    entry.source,
+                    entry.info.path.clone(),
+                    entry.inner.clone(),
+                ))
+                .or_default()
+                .push_back(entry.selected);
+        }
         let current = keep_name
             .map(|s| s.to_string())
             .or_else(|| self.current().map(|e| e.info.name.clone()));
@@ -262,12 +286,20 @@ impl FileList {
             }
             Err(err) => {
                 self.error = Some(err);
-                self.entries = vec![up_entry()];
+                self.entries = parent_for(&self.place, &self.opt).into_iter().collect();
             }
         }
         for ent in &mut self.entries {
-            if selected.iter().any(|n| n == &ent.info.name) {
-                ent.selected = true;
+            if let Some(selected) = previous
+                .get_mut(&(
+                    ent.info.name.clone(),
+                    ent.source,
+                    ent.info.path.clone(),
+                    ent.inner.clone(),
+                ))
+                .and_then(VecDeque::pop_front)
+            {
+                ent.selected = selected;
             }
         }
         self.rebuild_view();
@@ -293,7 +325,12 @@ impl FileList {
                 if e.is_up {
                     return true;
                 }
-                if !self.opt.show_hidden && e.info.attributes.hidden {
+                if should_hide_files_from_view(
+                    self.opt.show_hidden,
+                    self.opt.treat_dot_files_as_hidden,
+                    &e.info.attributes,
+                    &e.info.name,
+                ) {
                     return false;
                 }
                 mask.matches(&e.info.name, e.info.is_dir)
@@ -480,6 +517,7 @@ impl FileList {
         if self.cursor >= self.view.len() {
             self.cursor = self.view.len() - 1;
         }
+        self.scroll = self.scroll.min(self.cursor);
     }
 
     pub fn cell_text(&self, entry: &Entry, col: Col) -> String {
@@ -538,7 +576,7 @@ impl FileList {
 }
 
 fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
-    let mut entries = vec![up_entry()];
+    let mut entries = Vec::new();
     match place {
         Place::Dir(path) => {
             let listed = fs::read_directory(path).map_err(|e| e.to_string())?;
@@ -547,7 +585,18 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
             } else {
                 std::collections::HashMap::new()
             };
-            for info in listed {
+            for (position, info) in listed.into_iter().enumerate() {
+                if info.name == "."
+                    || info.name == ".."
+                    || should_hide_files_from_view(
+                        opt.show_hidden,
+                        opt.treat_dot_files_as_hidden,
+                        &info.attributes,
+                        &info.name,
+                    )
+                {
+                    continue;
+                }
                 let description = descriptions.get(&info.name).cloned().unwrap_or_default();
                 entries.push(Entry {
                     info,
@@ -555,28 +604,28 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                     description,
                     is_up: false,
                     inner: None,
+                    source: ItemSource::Disk,
+                    original_position: position,
                 });
             }
         }
         Place::Archive { path, prefix } => {
             let members = archive::list(path, prefix).map_err(|e| e.to_string())?;
-            for member in members {
+            for (position, member) in members.into_iter().enumerate() {
                 let inner = if prefix.is_empty() {
                     member.name.clone()
                 } else {
                     format!("{}/{}", prefix.trim_matches('/'), member.name)
                 };
-                entries.push(synthetic(
-                    &member.name,
-                    member.size,
-                    member.is_dir,
-                    Some(inner),
-                    path,
-                ));
+                let mut entry =
+                    synthetic(&member.name, member.size, member.is_dir, Some(inner), path);
+                entry.source = ItemSource::Archive;
+                entry.original_position = position;
+                entries.push(entry);
             }
         }
         Place::Temp { items, .. } => {
-            for item in items {
+            for (position, item) in items.iter().enumerate() {
                 match fs::metadata(item) {
                     Ok(info) => entries.push(Entry {
                         info,
@@ -584,22 +633,52 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                         description: crate::platform::path::display(item),
                         is_up: false,
                         inner: None,
+                        source: ItemSource::Temporary,
+                        original_position: position,
                     }),
-                    Err(_) => entries.push(synthetic(
-                        &item
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| item.display().to_string()),
-                        0,
-                        false,
-                        None,
-                        item,
-                    )),
+                    Err(_) => {
+                        let mut entry = synthetic(
+                            &item
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| item.display().to_string()),
+                            0,
+                            false,
+                            None,
+                            item,
+                        );
+                        entry.source = ItemSource::Temporary;
+                        entry.original_position = position;
+                        entries.push(entry);
+                    }
                 }
             }
         }
     }
+    if let Some(mut parent) = parent_for(place, opt) {
+        parent.original_position = entries.len();
+        entries.push(parent);
+    }
     Ok(entries)
+}
+
+fn should_hide_files_from_view(
+    show_hidden: bool,
+    treat_dot_files_as_hidden: bool,
+    attributes: &security::Attributes,
+    name: &str,
+) -> bool {
+    !show_hidden
+        && (attributes.hidden
+            || attributes.system
+            || (treat_dot_files_as_hidden && name.starts_with('.')))
+}
+
+fn parent_for(place: &Place, opt: &ListOpt) -> Option<Entry> {
+    match place {
+        Place::Dir(path) if crate::platform::path::is_root(path) && !opt.show_dots_in_root => None,
+        _ => Some(up_entry()),
+    }
 }
 
 fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &Path) -> Entry {
@@ -625,6 +704,8 @@ fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &
         description: String::new(),
         is_up: false,
         inner,
+        source: ItemSource::Temporary,
+        original_position: 0,
     }
 }
 
@@ -651,6 +732,8 @@ fn up_entry() -> Entry {
         description: String::new(),
         is_up: true,
         inner: None,
+        source: ItemSource::Parent,
+        original_position: 0,
     }
 }
 
@@ -804,6 +887,192 @@ pub fn save_description(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = crate::platform::env::temp_dir().join(format!("rc-c1-{label}-{stamp}"));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_tree(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn read_file_names_keeps_dotfile_when_dot_treatment_is_off() {
+        let scratch = Scratch::new("dot");
+        fs::write_bytes(&scratch.0.join("a"), b"a").unwrap();
+        fs::write_bytes(&scratch.0.join(".dot"), b"dot").unwrap();
+        let list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        let names: Vec<_> = list
+            .view
+            .iter()
+            .map(|&i| list.entries[i].info.name.as_str())
+            .collect();
+        assert!(names.contains(&".dot"), "{names:?}");
+        assert_eq!(names.first(), Some(&".."));
+        assert_eq!(names.iter().filter(|&&name| name == "..").count(), 1);
+        let parent = list.current().unwrap();
+        assert!(parent.is_up && parent.info.is_dir);
+        assert_eq!(parent.info.alt_name, "..");
+        assert_eq!(parent.source, ItemSource::Parent);
+    }
+
+    #[test]
+    fn should_hide_files_from_view_uses_dot_setting_independently() {
+        let scratch = Scratch::new("hidden");
+        fs::write_bytes(&scratch.0.join(".dot"), b"dot").unwrap();
+        fs::write_bytes(&scratch.0.join("plain"), b"plain").unwrap();
+        let mut opt = ListOpt {
+            show_hidden: false,
+            ..ListOpt::default()
+        };
+        opt.treat_dot_files_as_hidden = true;
+        let hidden = FileList::open(Place::Dir(scratch.0.clone()), opt.clone(), 3);
+        assert!(!hidden.entries.iter().any(|e| e.info.name == ".dot"));
+        opt.show_hidden = true;
+        let shown = FileList::open(Place::Dir(scratch.0.clone()), opt, 3);
+        assert!(shown.entries.iter().any(|e| e.info.name == ".dot"));
+
+        let mut attributes = security::Attributes {
+            hidden: true,
+            ..security::Attributes::default()
+        };
+        assert!(should_hide_files_from_view(
+            false,
+            false,
+            &attributes,
+            "plain"
+        ));
+        attributes.hidden = false;
+        attributes.system = true;
+        assert!(should_hide_files_from_view(
+            false,
+            false,
+            &attributes,
+            "plain"
+        ));
+        assert!(!should_hide_files_from_view(
+            true,
+            true,
+            &attributes,
+            "plain"
+        ));
+    }
+
+    #[test]
+    fn fill_parent_point_obeys_root_setting() {
+        let root = crate::platform::path::root_of(Path::new("/tmp"));
+        let list = FileList::open(Place::Dir(root), ListOpt::default(), 3);
+        assert!(!list.entries.iter().any(|e| e.is_up));
+        let opt = ListOpt {
+            show_dots_in_root: true,
+            ..ListOpt::default()
+        };
+        let root = crate::platform::path::root_of(Path::new("/tmp"));
+        let shown = FileList::open(Place::Dir(root), opt, 3);
+        assert_eq!(shown.entries.iter().filter(|e| e.is_up).count(), 1);
+        assert_eq!(shown.current().map(|e| e.info.name.as_str()), Some(".."));
+    }
+
+    #[test]
+    fn read_file_names_preserves_symlink_identity() {
+        let scratch = Scratch::new("link");
+        fs::write_bytes(&scratch.0.join("target"), b"body").unwrap();
+        fs::create_dir(&scratch.0.join("subdir")).unwrap();
+        fs::symlink(Path::new("target"), &scratch.0.join("link"), false).unwrap();
+        let list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        let link = list.entries.iter().find(|e| e.info.name == "link").unwrap();
+        assert!(link.info.is_symlink);
+        assert_eq!(link.info.link_target.as_deref(), Some("target"));
+        assert!(list
+            .entries
+            .iter()
+            .any(|e| e.info.name == "subdir" && e.info.is_dir));
+    }
+
+    #[test]
+    fn read_file_names_records_provider_enumeration_position() {
+        let scratch = Scratch::new("order");
+        fs::write_bytes(&scratch.0.join("z"), b"z").unwrap();
+        fs::write_bytes(&scratch.0.join("a"), b"a").unwrap();
+        let enumerated = fs::read_directory(&scratch.0).unwrap();
+        let list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        for (position, info) in enumerated.iter().enumerate() {
+            let entry = list
+                .entries
+                .iter()
+                .find(|e| e.info.name == info.name)
+                .unwrap();
+            assert_eq!(entry.original_position, position);
+            assert_eq!(entry.source, ItemSource::Disk);
+        }
+        let parent = list
+            .entries
+            .iter()
+            .find(|e| e.source == ItemSource::Parent)
+            .unwrap();
+        assert_eq!(parent.original_position, enumerated.len());
+    }
+
+    #[test]
+    fn update_keeps_current_and_selected_item_after_same_name_replacement() {
+        let scratch = Scratch::new("refresh");
+        fs::write_bytes(&scratch.0.join("a"), b"before").unwrap();
+        fs::write_bytes(&scratch.0.join("b"), b"b").unwrap();
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        list.position_on("a");
+        list.current_mut().unwrap().selected = true;
+        fs::remove_file(&scratch.0.join("a")).unwrap();
+        fs::write_bytes(&scratch.0.join("a"), b"after replacement").unwrap();
+        list.reload(None);
+        let current = list.current().unwrap();
+        assert_eq!(current.info.name, "a");
+        assert!(current.selected);
+        assert_eq!(current.info.size, b"after replacement".len() as u64);
+        assert!(list.cursor < list.len_view());
+    }
+
+    #[test]
+    fn move_selection_does_not_select_every_duplicate_item() {
+        let scratch = Scratch::new("duplicates");
+        let path = scratch.0.join("same");
+        fs::write_bytes(&path, b"body").unwrap();
+        let place = Place::Temp {
+            title: "results".into(),
+            items: vec![path.clone(), path],
+        };
+        let mut list = FileList::open(place, ListOpt::default(), 3);
+        list.entries.iter_mut().find(|e| !e.is_up).unwrap().selected = true;
+        list.reload(None);
+        assert_eq!(list.entries.iter().filter(|e| e.selected).count(), 1);
+    }
+
+    #[test]
+    fn update_read_error_keeps_a_valid_parent_and_cursor() {
+        let scratch = Scratch::new("missing");
+        let missing = scratch.0.join("gone");
+        let mut list = FileList::open(Place::Dir(missing.clone()), ListOpt::default(), 3);
+        assert!(list.error.is_some());
+        assert_eq!(list.current().map(|e| e.info.name.as_str()), Some(".."));
+        assert!(list.cursor < list.len_view());
+        fs::create_dir(&missing).unwrap();
+        fs::write_bytes(&missing.join("now"), b"ready").unwrap();
+        list.reload(None);
+        assert!(list.error.is_none());
+        assert!(list.entries.iter().any(|e| e.info.name == "now"));
+        assert!(list.cursor < list.len_view());
+    }
 
     fn dummy(name: &str, dir: bool, size: u64) -> Entry {
         let mut e = synthetic(name, size, dir, None, Path::new(name));

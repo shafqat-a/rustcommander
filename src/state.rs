@@ -537,6 +537,8 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         } else {
             config.right_hidden
         },
+        treat_dot_files_as_hidden: config.panel.treat_dot_files_as_hidden,
+        show_dots_in_root: config.panel.show_dots_in_root,
         short_names: false,
         filter: String::new(),
         read_descriptions: config.read_descriptions,

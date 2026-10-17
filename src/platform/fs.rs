@@ -622,12 +622,14 @@ mod backend {
         true
     }
 
-    pub fn attributes(name: &str, meta: &Metadata, _is_symlink: bool, is_dir: bool) -> Attributes {
+    pub fn attributes(_name: &str, meta: &Metadata, _is_symlink: bool, is_dir: bool) -> Attributes {
         use std::os::unix::fs::MetadataExt;
         let mode = meta.mode() & 0o777;
         Attributes {
             read_only: mode & 0o222 == 0,
-            hidden: name.starts_with('.') && name != "." && name != "..",
+            // Unix has no independent hidden file attribute. The panel applies
+            // Far's TreatDotFilesAsHidden option to names separately.
+            hidden: false,
             system: false,
             archive: true,
             directory: is_dir,

@@ -452,6 +452,7 @@ pub(crate) fn parse_collation(text: &str) -> Option<i64> {
 #[derive(Clone, Debug)]
 pub struct PanelSettings {
     pub show_hidden: bool,
+    pub treat_dot_files_as_hidden: bool,
     pub highlight: bool,
     pub select_folders: bool,
     pub right_click_select: bool,
@@ -474,6 +475,7 @@ impl Default for PanelSettings {
     fn default() -> Self {
         Self {
             show_hidden: true,
+            treat_dot_files_as_hidden: false,
             highlight: true,
             select_folders: false,
             right_click_select: false,
@@ -498,6 +500,7 @@ impl PanelSettings {
     pub fn load(db: &crate::configdb::ConfigDb) -> Self {
         Self {
             show_hidden: db.get_bool(PANEL_KEY, "ShowHidden", true),
+            treat_dot_files_as_hidden: db.get_bool(PANEL_KEY, "TreatDotFilesAsHidden", false),
             highlight: db.get_bool(PANEL_KEY, "Highlight", true),
             select_folders: db.get_bool(PANEL_KEY, "SelectFolders", false),
             right_click_select: db.get_bool(PANEL_KEY, "RightClickSelect", false),
@@ -519,6 +522,7 @@ impl PanelSettings {
 
     pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
         db.set_bool(PANEL_KEY, "ShowHidden", self.show_hidden)?;
+        db.set_bool(PANEL_KEY, "TreatDotFilesAsHidden", self.treat_dot_files_as_hidden)?;
         db.set_bool(PANEL_KEY, "Highlight", self.highlight)?;
         db.set_bool(PANEL_KEY, "SelectFolders", self.select_folders)?;
         db.set_bool(PANEL_KEY, "RightClickSelect", self.right_click_select)?;
@@ -3000,6 +3004,7 @@ mod tests {
             let db = ConfigDb::open_at(&path).unwrap();
             let mut settings = PanelSettings::default();
             settings.show_hidden = false;
+            settings.treat_dot_files_as_hidden = true;
             settings.highlight = false;
             settings.select_folders = true;
             settings.auto_update_limit = 0;
@@ -3026,6 +3031,7 @@ mod tests {
                 "ShowHidden must round-trip a value that is not the default"
             );
             assert_eq!(db.get_string("Panel", "ShowHidden"), None);
+            assert!(db.get_bool("Panel", "TreatDotFilesAsHidden", false));
             assert!(!db.get_bool("Panel", "Highlight", true));
             assert!(db.get_bool("Panel", "SelectFolders", false));
             assert!(!db.get_bool("Panel", "RightClickSelect", true));
@@ -3044,6 +3050,7 @@ mod tests {
             let loaded = PanelSettings::load(&db);
             assert_eq!(loaded.auto_update_limit, 0);
             assert!(!loaded.show_hidden);
+            assert!(loaded.treat_dot_files_as_hidden);
             assert!(loaded.select_folders);
             assert!(!loaded.highlight);
             assert!(!loaded.auto_update_remote_drive);
@@ -3058,6 +3065,9 @@ mod tests {
             cfg.read_panel(&db);
             assert!(cfg.select_folders);
             assert!(!cfg.panel.show_hidden);
+            let list = crate::state::list_opt(&cfg, true);
+            assert!(list.treat_dot_files_as_hidden);
+            assert!(list.show_dots_in_root);
         }
 
         let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();

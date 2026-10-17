@@ -2134,6 +2134,10 @@ pub(crate) fn apply_panel_flags(app: &mut App) {
     app.config.right_hidden = hidden;
     app.left.files.opt.show_hidden = hidden;
     app.right.files.opt.show_hidden = hidden;
+    app.left.files.opt.treat_dot_files_as_hidden = app.config.panel.treat_dot_files_as_hidden;
+    app.right.files.opt.treat_dot_files_as_hidden = app.config.panel.treat_dot_files_as_hidden;
+    app.left.files.opt.show_dots_in_root = app.config.panel.show_dots_in_root;
+    app.right.files.opt.show_dots_in_root = app.config.panel.show_dots_in_root;
     app.left.files.reload(None);
     app.right.files.reload(None);
 }

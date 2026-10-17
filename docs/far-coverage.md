@@ -3288,7 +3288,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::ProcessPluginEvent`
 - [ ] `FileList::Update`
 - [ ] `FileList::UpdateIfRequired`
-- [ ] `ShouldHideFilesFromView`
+- [x] `ShouldHideFilesFromView`
 - [ ] `FileList::ReadFileNames`
 - [ ] `end`
 - [ ] `Text`
@@ -3305,7 +3305,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::ReadDiz`
 - [ ] `Read`
 - [ ] `FileList::ReadSortGroups`
-- [ ] `FileList::FillParentPoint`
+- [x] `FileList::FillParentPoint`
 - [ ] `FileList::UpdateHeight`
 - [ ] `FileList::DisplayObject`
 - [ ] `FileList::ShowFileList`
