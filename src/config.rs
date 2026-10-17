@@ -1651,6 +1651,9 @@ fn clamp_color_index(value: i64) -> u8 {
     value.clamp(0, 15) as u8
 }
 
+const COLOR_SCHEME_KEY: &str = "Colors";
+const COLOR_SCHEME_NAME: &str = "Scheme";
+
 fn set_read_only_bit(lock: i64, bit: i64, on: bool) -> i64 {
     if on {
         lock | bit
@@ -1782,6 +1785,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_diz(db);
         cfg.read_viewer(db);
         cfg.read_editor(db);
+        cfg.read_color_scheme(db);
         cfg.read_panel_color(db);
         ensure_default_mask_groups(db);
     } else {
@@ -1892,6 +1896,17 @@ impl Config {
         pal
     }
 
+    /// A stored scheme replaces the document. A missing row keeps the document value.
+    /// This is not `Scaffold` / `color_scheme`, which is the one-time import snapshot.
+    pub(crate) fn read_color_scheme(&mut self, db: &crate::configdb::ConfigDb) {
+        let Some(scheme) = db.get_string(COLOR_SCHEME_KEY, COLOR_SCHEME_NAME) else {
+            return;
+        };
+        if crate::colors::is_scheme(&scheme) {
+            self.color_scheme = scheme;
+        }
+    }
+
     /// A missing `Panel.Text` row leaves the scheme's panel colors in place.
     pub(crate) fn read_panel_color(&mut self, db: &crate::configdb::ConfigDb) {
         self.panel_text = db
@@ -1917,7 +1932,7 @@ impl Config {
         Ok(())
     }
 
-    /// Sets `color_scheme` and writes a row for every palette field that scheme draws.
+    /// Stores the scheme, then writes a row for every palette field that scheme draws.
     pub(crate) fn choose_color_scheme(
         &mut self,
         db: &crate::configdb::ConfigDb,
@@ -1926,6 +1941,7 @@ impl Config {
         if !crate::colors::is_scheme(scheme) {
             return Ok(());
         }
+        db.set_string(COLOR_SCHEME_KEY, COLOR_SCHEME_NAME, scheme)?;
         self.color_scheme = scheme.to_string();
         let pal = palette::scheme(scheme);
         let mut failed = Ok(());
@@ -2414,7 +2430,8 @@ mod tests {
 
     use super::{
         delete_mask_group, insert_mask_group, load_with, restore_mask_groups, save_with,
-        AutoCompleteSettings, CmdlineSettings, Config, ConfirmationSettings, DialogSettings,
+        COLOR_SCHEME_KEY, COLOR_SCHEME_NAME, AutoCompleteSettings, CmdlineSettings, Config,
+        ConfirmationSettings, DialogSettings,
         DizSettings, EditorSettings, InfoPanelSettings, InterfaceSettings, LanguageSettings,
         PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
         ViewerSettings,
@@ -8484,11 +8501,30 @@ mod tests {
 
             cfg.choose_color_scheme(&db, "black").unwrap();
             assert_eq!(cfg.color_scheme, "black");
+            assert_eq!(
+                db.get_string(COLOR_SCHEME_KEY, COLOR_SCHEME_NAME).as_deref(),
+                Some("black")
+            );
+            assert_eq!(
+                db.get_string(SCAFFOLD_KEY, "color_scheme"),
+                None,
+                "the import snapshot is not the live scheme"
+            );
             let blob = db.get_color("Panel.Text").unwrap();
             assert_eq!(blob.len(), 24);
             assert_eq!(blob[8], 7);
             assert_eq!(blob[12], 0);
             assert_eq!(cfg.palette().panel, crate::palette::s(7, 0));
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let booted = load_with(Some(&db), &scratch.0.join("missing.json"));
+            assert_eq!(booted.color_scheme, "black");
+            let blob = db.get_color("Panel.Text").unwrap();
+            assert_eq!(blob[8], 7);
+            assert_eq!(blob[12], 0);
+            assert_eq!(booted.palette().panel, crate::palette::s(7, 0));
+            assert_eq!(db.get_string(SCAFFOLD_KEY, "color_scheme"), None);
         }
     }
 
