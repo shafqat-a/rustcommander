@@ -674,26 +674,11 @@ impl FileList {
     }
 
     pub fn rebuild_view(&mut self) {
-        let current = self.current().map(|e| {
-            (
-                e.source,
-                e.info.path.clone(),
-                e.inner.clone(),
-                e.original_position,
-            )
-        });
+        let current = self.current().map(|e| (e.source, e.info.path.clone(), e.inner.clone(), e.original_position));
         if self.opt.group_sort {
             let now = crate::platform::chrono::now();
             for entry in &mut self.entries {
-                entry.sort_group = self
-                    .opt
-                    .sort_group_rules
-                    .iter()
-                    .find(|rule| {
-                        !entry.is_up
-                            && rule.file_in_filter(&FilterFile::from_file_info(&entry.info), now)
-                    })
-                    .map_or(DEFAULT_SORT_GROUP, |rule| rule.sort_group);
+                entry.sort_group = self.opt.sort_group_rules.iter().find(|rule| !entry.is_up && rule.file_in_filter(&FilterFile::from_file_info(&entry.info), now)).map_or(DEFAULT_SORT_GROUP, |rule| rule.sort_group);
             }
         }
         let mask = Mask::new(&self.opt.filter);
@@ -724,15 +709,8 @@ impl FileList {
         if let Some(identity) = current {
             if let Some(position) = self.view.iter().position(|&i| {
                 let e = &self.entries[i];
-                (
-                    e.source,
-                    e.info.path.clone(),
-                    e.inner.clone(),
-                    e.original_position,
-                ) == identity
-            }) {
-                self.cursor = position;
-            }
+                (e.source, e.info.path.clone(), e.inner.clone(), e.original_position) == identity
+            }) { self.cursor = position; }
         }
         self.clamp_cursor();
     }
@@ -747,9 +725,7 @@ impl FileList {
             self.opt.reverse = if self.opt.sort == mode && self.opt.allow_reverse_sort {
                 !self.opt.reverse
             } else {
-                self.opt.sort_layers[mode as usize]
-                    .first()
-                    .map_or(false, |layer| layer.order == SortOrder::Descend)
+                self.opt.sort_layers[mode as usize].first().map_or(false, |layer| layer.order == SortOrder::Descend)
             };
         }
         self.apply_sort_mode(mode);
@@ -830,9 +806,7 @@ impl FileList {
             return false;
         }
         ent.selected = !ent.selected;
-        if self.opt.selected_first {
-            self.rebuild_view();
-        }
+        if self.opt.selected_first { self.rebuild_view(); }
         true
     }
 
@@ -849,9 +823,7 @@ impl FileList {
                 ent.selected = select;
             }
         }
-        if self.opt.selected_first {
-            self.rebuild_view();
-        }
+        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn invert_selection(&mut self, select_folders: bool) {
@@ -861,9 +833,7 @@ impl FileList {
             }
             ent.selected = !ent.selected;
         }
-        if self.opt.selected_first {
-            self.rebuild_view();
-        }
+        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn selected_snapshot(&self) -> Vec<String> {
@@ -878,9 +848,7 @@ impl FileList {
         for ent in &mut self.entries {
             ent.selected = names.iter().any(|n| n == &ent.info.name);
         }
-        if self.opt.selected_first {
-            self.rebuild_view();
-        }
+        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn targets(&self) -> Vec<Entry> {
@@ -1215,77 +1183,35 @@ fn up_entry() -> Entry {
 
 pub fn read_sort_group_rules(db: &crate::configdb::ConfigDb) -> Vec<FileFilterParams> {
     use crate::configdb::StoredValue;
-    let Some(root) = db.child_key(0, "SortGroups", false).ok().flatten() else {
-        return Vec::new();
-    };
+    let Some(root) = db.child_key(0, "SortGroups", false).ok().flatten() else { return Vec::new() };
     let children = db.list_children(root).unwrap_or_default();
-    let value_i = |key, name| match db.get_value(key, name) {
-        Some(StoredValue::Integer(value)) => value,
-        _ => 0,
-    };
-    let value_s = |key, name| match db.get_value(key, name) {
-        Some(StoredValue::Text(value)) => value,
-        _ => String::new(),
-    };
+    let value_i = |key, name| match db.get_value(key, name) { Some(StoredValue::Integer(value)) => value, _ => 0 };
+    let value_s = |key, name| match db.get_value(key, name) { Some(StoredValue::Text(value)) => value, _ => String::new() };
     let mut rules = Vec::new();
     for (prefix, start) in [("UpperGroup", 0), ("LowerGroup", DEFAULT_SORT_GROUP + 1)] {
-        let mut matches: Vec<_> = children
-            .iter()
-            .filter_map(|(key, name)| {
-                name.strip_prefix(prefix)?
-                    .parse::<i32>()
-                    .ok()
-                    .map(|index| (index, *key))
-            })
-            .collect();
+        let mut matches: Vec<_> = children.iter().filter_map(|(key, name)| name.strip_prefix(prefix)?.parse::<i32>().ok().map(|index| (index, *key))).collect();
         matches.sort_by_key(|&(index, _)| index);
         for (position, (_, key)) in matches.into_iter().enumerate() {
             let mut rule = FileFilterParams::default();
             rule.sort_group = start + position as i32;
             rule.title = value_s(key, "Title");
-            rule.set_mask(
-                value_i(key, "UseMask") != 0 || db.get_value(key, "UseMask").is_none(),
-                &value_s(key, "Mask"),
-            );
-            rule.set_size(
-                value_i(key, "UseSize") != 0,
-                &value_s(key, "SizeAboveS"),
-                &value_s(key, "SizeBelowS"),
-            );
-            rule.set_hard_links(
-                value_i(key, "UseHardLinks") != 0,
-                value_i(key, "HardLinksAbove") as u32,
-                value_i(key, "HardLinksBelow") as u32,
-            );
-            rule.set_attr(
-                value_i(key, "UseAttr") != 0,
-                value_i(key, "AttrSet") as u32,
-                value_i(key, "AttrClear") as u32,
-            );
+            rule.set_mask(value_i(key, "UseMask") != 0 || db.get_value(key, "UseMask").is_none(), &value_s(key, "Mask"));
+            rule.set_size(value_i(key, "UseSize") != 0, &value_s(key, "SizeAboveS"), &value_s(key, "SizeBelowS"));
+            rule.set_hard_links(value_i(key, "UseHardLinks") != 0, value_i(key, "HardLinksAbove") as u32, value_i(key, "HardLinksBelow") as u32);
+            rule.set_attr(value_i(key, "UseAttr") != 0, value_i(key, "AttrSet") as u32, value_i(key, "AttrClear") as u32);
             if value_i(key, "UseDate") != 0 {
-                let kind = match value_i(key, "DateType") {
-                    1 => DateType::Created,
-                    2 => DateType::Opened,
-                    3 => DateType::Changed,
-                    _ => DateType::Modified,
-                };
+                let kind = match value_i(key, "DateType") { 1 => DateType::Created, 2 => DateType::Opened, 3 => DateType::Changed, _ => DateType::Modified };
                 let after = value_i(key, "DateTimeAfter").max(0) as u64;
                 let before = value_i(key, "DateTimeBefore").max(0) as u64;
                 let dates = if value_i(key, "DateRelative") != 0 {
-                    FilterDates::Relative {
-                        after: Some(std::time::Duration::from_nanos(after.saturating_mul(100))),
-                        before: Some(std::time::Duration::from_nanos(before.saturating_mul(100))),
-                    }
+                    FilterDates::Relative { after: Some(std::time::Duration::from_nanos(after.saturating_mul(100))), before: Some(std::time::Duration::from_nanos(before.saturating_mul(100))) }
                 } else {
                     let convert = |ticks: u64| {
                         let secs = (ticks / 10_000_000).checked_sub(11_644_473_600)?;
                         let nanos = ((ticks % 10_000_000) * 100) as u32;
                         SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos))
                     };
-                    FilterDates::Absolute {
-                        after: convert(after),
-                        before: convert(before),
-                    }
+                    FilterDates::Absolute { after: convert(after), before: convert(before) }
                 };
                 rule.set_date(true, kind, dates);
             }
@@ -1317,10 +1243,7 @@ fn compare_entries(a: &Entry, b: &Entry, opt: &ListOpt) -> Ordering {
             Ordering::Greater
         };
     }
-    if opt.group_sort
-        && matches!(opt.sort, SortBy::Name | SortBy::NameOnly | SortBy::Ext)
-        && a.sort_group != b.sort_group
-    {
+    if opt.group_sort && matches!(opt.sort, SortBy::Name | SortBy::NameOnly | SortBy::Ext) && a.sort_group != b.sort_group {
         return a.sort_group.cmp(&b.sort_group);
     }
     for layer in &opt.sort_layers[opt.sort as usize] {
@@ -1328,11 +1251,7 @@ fn compare_entries(a: &Entry, b: &Entry, opt: &ListOpt) -> Ordering {
         if ord != Ordering::Equal {
             return if layer.by == opt.sort || layer.order == SortOrder::Keep {
                 if opt.reverse { ord.reverse() } else { ord }
-            } else if layer.order == SortOrder::Descend {
-                ord.reverse()
-            } else {
-                ord
-            };
+            } else if layer.order == SortOrder::Descend { ord.reverse() } else { ord };
         }
     }
     Ordering::Equal
@@ -1342,10 +1261,7 @@ fn compare_layer(a: &Entry, b: &Entry, by: SortBy, sort_folder_ext: bool) -> Ord
     match by {
         SortBy::Unsorted => a.original_position.cmp(&b.original_position),
         SortBy::Name => cmp_name(&a.info.name, &b.info.name),
-        SortBy::NameOnly => cmp_name(
-            name_only(&a.info.name, a.info.is_dir && !sort_folder_ext),
-            name_only(&b.info.name, b.info.is_dir && !sort_folder_ext),
-        ),
+        SortBy::NameOnly => cmp_name(name_only(&a.info.name, a.info.is_dir && !sort_folder_ext), name_only(&b.info.name, b.info.is_dir && !sort_folder_ext)),
         SortBy::Ext => cmp_name(ext_for(a, sort_folder_ext), ext_for(b, sort_folder_ext)),
         SortBy::Write => cmp_time(a.info.written, b.info.written),
         SortBy::Create => cmp_time(a.info.created, b.info.created),
@@ -1362,9 +1278,7 @@ fn compare_layer(a: &Entry, b: &Entry, by: SortBy, sort_folder_ext: bool) -> Ord
 }
 
 fn name_only(name: &str, suppress_extension: bool) -> &str {
-    if suppress_extension {
-        return name;
-    }
+    if suppress_extension { return name; }
     match name.rfind('.') {
         Some(i) => &name[..i],
         _ => name,
@@ -1372,14 +1286,9 @@ fn name_only(name: &str, suppress_extension: bool) -> &str {
 }
 
 fn ext_for(e: &Entry, sort_folder_ext: bool) -> &str {
-    if e.info.is_dir && !sort_folder_ext {
-        return "";
-    }
+    if e.info.is_dir && !sort_folder_ext { return ""; }
     let name = &e.info.name;
-    match name.rfind('.') {
-        Some(i) => &name[i..],
-        _ => "",
-    }
+    match name.rfind('.') { Some(i) => &name[i..], _ => "" }
 }
 
 fn cmp_name(a: &str, b: &str) -> Ordering {
@@ -1726,11 +1635,10 @@ mod tests {
         let link = list.entries.iter().find(|e| e.info.name == "link").unwrap();
         assert!(link.info.is_symlink);
         assert_eq!(link.info.link_target.as_deref(), Some("target"));
-        assert!(
-            list.entries
-                .iter()
-                .any(|e| e.info.name == "subdir" && e.info.is_dir)
-        );
+        assert!(list
+            .entries
+            .iter()
+            .any(|e| e.info.name == "subdir" && e.info.is_dir));
     }
 
     #[test]
@@ -1828,63 +1736,27 @@ mod tests {
 
     #[test]
     fn sort_file_list_uses_default_size_direction_and_name_tie() {
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "sort".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
-        list.entries = vec![
-            dummy("z", false, 1),
-            dummy("c", false, 4),
-            dummy("a", false, 4),
-            up_entry(),
-        ];
-        for (position, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = position;
-        }
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("z", false, 1), dummy("c", false, 4), dummy("a", false, 4), up_entry()];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
         list.rebuild_view();
         list.position_on("z");
         list.set_sort_mode(SortBy::Size, false);
-        let names: Vec<_> = list
-            .view
-            .iter()
-            .map(|&i| list.entries[i].info.name.as_str())
-            .collect();
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
         assert_eq!(names, ["..", "a", "c", "z"]);
         assert_eq!(list.current().unwrap().info.name, "z");
     }
 
     #[test]
     fn unsorted_restores_provider_order_after_reverse_and_selection() {
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "sort".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
-        list.entries = vec![
-            dummy("z", false, 1),
-            dummy("a", false, 2),
-            dummy("m", false, 3),
-            up_entry(),
-        ];
-        for (position, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = position;
-        }
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("z", false, 1), dummy("a", false, 2), dummy("m", false, 3), up_entry()];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
         list.rebuild_view();
         list.set_sort_mode(SortBy::Name, true);
         list.change_sort_order(true);
         list.set_sort_mode(SortBy::Unsorted, false);
-        let names: Vec<_> = list
-            .view
-            .iter()
-            .map(|&i| list.entries[i].info.name.as_str())
-            .collect();
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
         assert_eq!(names, ["..", "z", "a", "m"]);
     }
 
@@ -1895,45 +1767,20 @@ mod tests {
         let db = ConfigDb::open_at(&scratch.0.join("groups.db")).unwrap();
         let root = db.child_key(0, "SortGroups", true).unwrap().unwrap();
         let upper = db.child_key(root, "UpperGroup0", true).unwrap().unwrap();
-        db.set_value(upper, "Mask", &StoredValue::Text("z*".into()))
-            .unwrap();
-        db.set_value(upper, "UseMask", &StoredValue::Integer(1))
-            .unwrap();
+        db.set_value(upper, "Mask", &StoredValue::Text("z*".into())).unwrap();
+        db.set_value(upper, "UseMask", &StoredValue::Integer(1)).unwrap();
         let lower = db.child_key(root, "LowerGroup0", true).unwrap().unwrap();
-        db.set_value(lower, "Mask", &StoredValue::Text("a*".into()))
-            .unwrap();
-        db.set_value(lower, "UseMask", &StoredValue::Integer(1))
-            .unwrap();
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "groups".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
-        list.entries = vec![
-            dummy("a.txt", false, 3),
-            dummy("m.txt", false, 2),
-            dummy("z.txt", false, 1),
-        ];
-        for (position, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = position;
-        }
+        db.set_value(lower, "Mask", &StoredValue::Text("a*".into())).unwrap();
+        db.set_value(lower, "UseMask", &StoredValue::Integer(1)).unwrap();
+        let mut list = FileList::open(Place::Temp { title: "groups".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a.txt", false, 3), dummy("m.txt", false, 2), dummy("z.txt", false, 1)];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
         list.opt.group_sort = true;
         list.read_sort_groups(&db);
-        let names: Vec<_> = list
-            .view
-            .iter()
-            .map(|&i| list.entries[i].info.name.as_str())
-            .collect();
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
         assert_eq!(names, ["z.txt", "m.txt", "a.txt"]);
         list.set_sort_mode(SortBy::Size, false);
-        let names: Vec<_> = list
-            .view
-            .iter()
-            .map(|&i| list.entries[i].info.name.as_str())
-            .collect();
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
         assert_eq!(names, ["a.txt", "m.txt", "z.txt"]);
     }
 
@@ -1947,43 +1794,20 @@ mod tests {
         app.active = SideId::Right;
         let menu = crate::menus::sort_menu(&app);
         assert!(menu.items.iter().any(|item| item.id == "description"));
-        crate::actions::on_done(
-            &mut app,
-            Done::Pick {
-                menu: "sort".into(),
-                item: "allocation".into(),
-            },
-        );
+        crate::actions::on_done(&mut app, Done::Pick { menu: "sort".into(), item: "allocation".into() });
         assert_eq!(app.right.files.opt.sort, SortBy::Allocation);
         assert!(app.right.files.opt.reverse);
         assert_eq!(app.left.files.opt.sort, SortBy::Name);
-        crate::input::on_input(
-            &mut app,
-            Input::Key(Key {
-                base: BaseKey::F(10),
-                ctrl: true,
-                alt: false,
-                shift: false,
-            }),
-        );
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::F(10), ctrl: true, alt: false, shift: false }));
         assert_eq!(app.right.files.opt.sort, SortBy::Description);
         assert_eq!(app.left.files.opt.sort, SortBy::Name);
     }
 
     #[test]
     fn selected_first_reorders_after_toggle_without_losing_cursor() {
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "sort".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
         list.entries = vec![dummy("a", false, 1), dummy("z", false, 2)];
-        for (position, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = position;
-        }
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
         list.rebuild_view();
         list.set_selected_first_mode(true);
         list.position_on("z");
@@ -2000,13 +1824,7 @@ mod tests {
         let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
         app.active = SideId::Right;
         for item in ["dirs", "selected", "groups"] {
-            crate::actions::on_done(
-                &mut app,
-                Done::Pick {
-                    menu: "sort".into(),
-                    item: item.into(),
-                },
-            );
+            crate::actions::on_done(&mut app, Done::Pick { menu: "sort".into(), item: item.into() });
         }
         assert!(!app.right.files.opt.dirs_first);
         assert!(app.right.files.opt.selected_first);
@@ -2018,14 +1836,7 @@ mod tests {
 
     #[test]
     fn sort_file_list_compares_subsecond_times_and_nulls() {
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "sort".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
         let mut early = dummy("a", false, 0);
         let mut late = dummy("z", false, 0);
         early.info.written = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(10));
@@ -2033,15 +1844,9 @@ mod tests {
         let mut null = dummy("m", false, 0);
         null.info.written = None;
         list.entries = vec![early, null, late];
-        for (position, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = position;
-        }
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
         list.set_sort_mode(SortBy::Write, false);
-        let names: Vec<_> = list
-            .view
-            .iter()
-            .map(|&i| list.entries[i].info.name.as_str())
-            .collect();
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
         assert_eq!(names, ["z", "a", "m"]);
     }
 
@@ -2053,28 +1858,16 @@ mod tests {
         let path = scratch.0.join("layers.db");
         let mut config = Config::default();
         config.sort_layers[SortBy::Size as usize] = vec![
-            SortLayer {
-                by: SortBy::Size,
-                order: SortOrder::Descend,
-            },
-            SortLayer {
-                by: SortBy::Name,
-                order: SortOrder::Descend,
-            },
-            SortLayer {
-                by: SortBy::Unsorted,
-                order: SortOrder::Ascend,
-            },
+            SortLayer { by: SortBy::Size, order: SortOrder::Descend },
+            SortLayer { by: SortBy::Name, order: SortOrder::Descend },
+            SortLayer { by: SortBy::Unsorted, order: SortOrder::Ascend },
         ];
         {
             let db = ConfigDb::open_at(&path).unwrap();
             config.write_sort_layers(&db).unwrap();
         }
         let db = ConfigDb::open_at(&path).unwrap();
-        assert_eq!(
-            db.get_string("Panel.SortLayers", "6").as_deref(),
-            Some("S6:O3 S1:O3 S0:O2")
-        );
+        assert_eq!(db.get_string("Panel.SortLayers", "6").as_deref(), Some("S6:O3 S1:O3 S0:O2"));
         let mut loaded = Config::default();
         loaded.read_sort_layers(&db);
         let mut opt = ListOpt::default();
@@ -2107,66 +1900,21 @@ mod tests {
         let db = ConfigDb::open_at(&path).unwrap();
         let mut loaded = Config::default();
         loaded.read_panel_sort_state(&db);
-        assert_eq!(
-            (
-                loaded.left_sort,
-                loaded.left_reverse,
-                loaded.left_sort_flags
-            ),
-            (SortBy::Write, true, (false, true, true))
-        );
-        assert_eq!(
-            (
-                loaded.right_sort,
-                loaded.right_reverse,
-                loaded.right_sort_flags
-            ),
-            (SortBy::NameOnly, false, (true, false, false))
-        );
+        assert_eq!((loaded.left_sort, loaded.left_reverse, loaded.left_sort_flags), (SortBy::Write, true, (false, true, true)));
+        assert_eq!((loaded.right_sort, loaded.right_reverse, loaded.right_sort_flags), (SortBy::NameOnly, false, (true, false, false)));
     }
 
     #[test]
     fn sort_file_list_reverses_primary_twice_but_keeps_tie_layer_and_case() {
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "sort".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
-        list.entries = vec![
-            dummy("a", false, 2),
-            dummy("Z", false, 2),
-            dummy("b", false, 1),
-        ];
-        for (position, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = position;
-        }
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a", false, 2), dummy("Z", false, 2), dummy("b", false, 1)];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
         list.set_sort_mode(SortBy::Size, false);
-        assert_eq!(
-            list.view
-                .iter()
-                .map(|&i| list.entries[i].info.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Z", "a", "b"]
-        );
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["Z", "a", "b"]);
         list.set_sort_mode(SortBy::Size, false);
-        assert_eq!(
-            list.view
-                .iter()
-                .map(|&i| list.entries[i].info.name.as_str())
-                .collect::<Vec<_>>(),
-            ["b", "Z", "a"]
-        );
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["b", "Z", "a"]);
         list.set_sort_mode(SortBy::Size, false);
-        assert_eq!(
-            list.view
-                .iter()
-                .map(|&i| list.entries[i].info.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Z", "a", "b"]
-        );
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["Z", "a", "b"]);
     }
 
     #[test]
@@ -2179,85 +1927,27 @@ mod tests {
             let early = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1));
             let late = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2));
             match mode {
-                SortBy::Name | SortBy::NameOnly => {
-                    z.info.name = "a!x.a".into();
-                }
-                SortBy::Write => {
-                    a.info.written = early;
-                    z.info.written = late;
-                }
-                SortBy::Create => {
-                    a.info.created = early;
-                    z.info.created = late;
-                }
-                SortBy::Access => {
-                    a.info.accessed = early;
-                    z.info.accessed = late;
-                }
-                SortBy::Change => {
-                    a.info.changed = early;
-                    z.info.changed = late;
-                }
-                SortBy::Size => {
-                    a.info.size = 1;
-                    z.info.size = 2;
-                }
-                SortBy::Allocation => {
-                    a.info.allocation_size = 1;
-                    z.info.allocation_size = 2;
-                }
-                SortBy::Links => {
-                    a.info.attributes.nlink = 1;
-                    z.info.attributes.nlink = 2;
-                }
-                SortBy::Streams => {
-                    a.info.stream_count = 1;
-                    z.info.stream_count = 2;
-                }
-                SortBy::StreamsSize => {
-                    a.info.streams_size = 1;
-                    z.info.streams_size = 2;
-                }
-                SortBy::Description => {
-                    a.description = "zeta".into();
-                    z.description = "alpha".into();
-                }
-                SortBy::Owner => {
-                    a.info.attributes.owner = "zoe".into();
-                    z.info.attributes.owner = "alice".into();
-                }
+                SortBy::Name | SortBy::NameOnly => { z.info.name = "a!x.a".into(); }
+                SortBy::Write => { a.info.written = early; z.info.written = late; }
+                SortBy::Create => { a.info.created = early; z.info.created = late; }
+                SortBy::Access => { a.info.accessed = early; z.info.accessed = late; }
+                SortBy::Change => { a.info.changed = early; z.info.changed = late; }
+                SortBy::Size => { a.info.size = 1; z.info.size = 2; }
+                SortBy::Allocation => { a.info.allocation_size = 1; z.info.allocation_size = 2; }
+                SortBy::Links => { a.info.attributes.nlink = 1; z.info.attributes.nlink = 2; }
+                SortBy::Streams => { a.info.stream_count = 1; z.info.stream_count = 2; }
+                SortBy::StreamsSize => { a.info.streams_size = 1; z.info.streams_size = 2; }
+                SortBy::Description => { a.description = "zeta".into(); z.description = "alpha".into(); }
+                SortBy::Owner => { a.info.attributes.owner = "zoe".into(); z.info.attributes.owner = "alice".into(); }
                 _ => {}
             }
-            let mut list = FileList::open(
-                Place::Temp {
-                    title: "modes".into(),
-                    items: vec![],
-                },
-                ListOpt::default(),
-                3,
-            );
+            let mut list = FileList::open(Place::Temp { title: "modes".into(), items: vec![] }, ListOpt::default(), 3);
             list.entries = vec![a, z];
-            list.opt.sort = if mode == SortBy::Name {
-                SortBy::Unsorted
-            } else {
-                SortBy::Name
-            };
+            list.opt.sort = if mode == SortBy::Name { SortBy::Unsorted } else { SortBy::Name };
             list.set_sort_mode(mode, false);
             let first = list.entries[list.view[0]].info.name.as_str();
-            let z_name = if matches!(mode, SortBy::Name | SortBy::NameOnly) {
-                "a!x.a"
-            } else {
-                "z.a"
-            };
-            let expected = if matches!(
-                mode,
-                SortBy::Name | SortBy::Ext | SortBy::Description | SortBy::Owner
-            ) || mode.default_descending()
-            {
-                z_name
-            } else {
-                "a.z"
-            };
+            let z_name = if matches!(mode, SortBy::Name | SortBy::NameOnly) { "a!x.a" } else { "z.a" };
+            let expected = if matches!(mode, SortBy::Name | SortBy::Ext | SortBy::Description | SortBy::Owner) || mode.default_descending() { z_name } else { "a.z" };
             assert_eq!(first, expected, "{mode:?}");
         }
     }
@@ -2279,54 +1969,25 @@ mod tests {
     fn unsorted_reloads_temporary_items_in_provider_order() {
         let scratch = Scratch::new("reload-sort");
         let paths = ["z", "a", "m"].map(|name| scratch.0.join(name));
-        for path in &paths {
-            fs::write_bytes(path, b"body").unwrap();
-        }
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "result".into(),
-                items: paths.to_vec(),
-            },
-            ListOpt::default(),
-            3,
-        );
+        for path in &paths { fs::write_bytes(path, b"body").unwrap(); }
+        let mut list = FileList::open(Place::Temp { title: "result".into(), items: paths.to_vec() }, ListOpt::default(), 3);
         list.set_sort_mode(SortBy::Size, false);
         list.set_sort_mode(SortBy::Name, false);
         list.position_on("a");
         list.reload(None);
         list.set_sort_mode(SortBy::Unsorted, false);
-        assert_eq!(
-            list.view
-                .iter()
-                .map(|&i| list.entries[i].info.name.as_str())
-                .collect::<Vec<_>>(),
-            ["..", "z", "a", "m"]
-        );
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["..", "z", "a", "m"]);
         assert_eq!(list.current().unwrap().info.name, "a");
     }
 
     #[test]
     fn reload_after_shrink_does_not_follow_old_view_indexes() {
         let scratch = Scratch::new("shrink");
-        for name in ["a", "b", "c"] {
-            fs::write_bytes(&scratch.0.join(name), b"x").unwrap();
-        }
+        for name in ["a", "b", "c"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
         let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
-        let name = list
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.is_up)
-            .max_by_key(|(i, _)| *i)
-            .unwrap()
-            .1
-            .info
-            .name
-            .clone();
+        let name = list.entries.iter().enumerate().filter(|(_, e)| !e.is_up).max_by_key(|(i, _)| *i).unwrap().1.info.name.clone();
         list.position_on(&name);
-        for name in ["a", "b", "c"] {
-            fs::remove_file(&scratch.0.join(name)).unwrap();
-        }
+        for name in ["a", "b", "c"] { fs::remove_file(&scratch.0.join(name)).unwrap(); }
         list.reload(None);
         assert_eq!(list.current().unwrap().info.name, "..");
         assert_eq!(list.len_view(), 1);
@@ -2335,9 +1996,7 @@ mod tests {
     #[test]
     fn reload_removed_current_keeps_neighbour_at_previous_position() {
         let scratch = Scratch::new("removed-current");
-        for name in ["a", "b", "c"] {
-            fs::write_bytes(&scratch.0.join(name), b"x").unwrap();
-        }
+        for name in ["a", "b", "c"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
         let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
         list.position_on("b");
         assert_eq!(list.cursor, 2);
@@ -2352,21 +2011,9 @@ mod tests {
         let scratch = Scratch::new("read-error-sort");
         let folder = scratch.0.join("folder");
         fs::create_dir(&folder).unwrap();
-        for name in ["a", "b", "c"] {
-            fs::write_bytes(&folder.join(name), b"x").unwrap();
-        }
+        for name in ["a", "b", "c"] { fs::write_bytes(&folder.join(name), b"x").unwrap(); }
         let mut list = FileList::open(Place::Dir(folder.clone()), ListOpt::default(), 3);
-        let name = list
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.is_up)
-            .max_by_key(|(i, _)| *i)
-            .unwrap()
-            .1
-            .info
-            .name
-            .clone();
+        let name = list.entries.iter().enumerate().filter(|(_, e)| !e.is_up).max_by_key(|(i, _)| *i).unwrap().1.info.name.clone();
         list.position_on(&name);
         fs::remove_tree(&folder).unwrap();
         list.reload(None);
@@ -2376,11 +2023,7 @@ mod tests {
 
     #[test]
     fn extension_sort_honors_folder_flag_and_dotfile_boundary() {
-        let mut opt = ListOpt {
-            sort: SortBy::Ext,
-            dirs_first: false,
-            ..ListOpt::default()
-        };
+        let mut opt = ListOpt { sort: SortBy::Ext, dirs_first: false, ..ListOpt::default() };
         let dir_a = dummy("z.a", true, 0);
         let dir_z = dummy("a.z", true, 0);
         assert_eq!(compare_entries(&dir_a, &dir_z, &opt), Ordering::Greater);
@@ -2411,26 +2054,15 @@ mod tests {
         let db = ConfigDb::open_at(&scratch.0.join("group.db")).unwrap();
         let root = db.child_key(0, "SortGroups", true).unwrap().unwrap();
         let upper = db.child_key(root, "UpperGroup0", true).unwrap().unwrap();
-        db.set_value(upper, "Mask", &StoredValue::Text("*".into()))
-            .unwrap();
-        db.set_value(upper, "UseDate", &StoredValue::Integer(1))
-            .unwrap();
+        db.set_value(upper, "Mask", &StoredValue::Text("*".into())).unwrap();
+        db.set_value(upper, "UseDate", &StoredValue::Integer(1)).unwrap();
         let ticks = (11_644_473_600i64 + 10) * 10_000_000 + 9_000_000;
-        db.set_value(upper, "DateTimeAfter", &StoredValue::Integer(ticks))
-            .unwrap();
+        db.set_value(upper, "DateTimeAfter", &StoredValue::Integer(ticks)).unwrap();
         let mut early = dummy("a", false, 0);
-        early.info.written =
-            Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(10_100));
+        early.info.written = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(10_100));
         let mut late = dummy("z", false, 0);
         late.info.written = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(10_950));
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "dates".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
+        let mut list = FileList::open(Place::Temp { title: "dates".into(), items: vec![] }, ListOpt::default(), 3);
         list.entries = vec![early, late];
         list.opt.group_sort = true;
         list.read_sort_groups(&db);
@@ -2447,49 +2079,24 @@ mod tests {
         let normal = dummy("b-normal", false, 0);
         let directory = dummy("z-dir", true, 0);
         let mut entries = vec![normal, upper, selected_lower, directory, up_entry()];
-        let opt = ListOpt {
-            selected_first: true,
-            group_sort: true,
-            ..ListOpt::default()
-        };
+        let opt = ListOpt { selected_first: true, group_sort: true, ..ListOpt::default() };
         entries.sort_by(|a, b| compare_entries(a, b, &opt));
-        assert_eq!(
-            entries
-                .iter()
-                .map(|e| e.info.name.as_str())
-                .collect::<Vec<_>>(),
-            ["..", "z-dir", "z-lower", "a-upper", "b-normal"]
-        );
+        assert_eq!(entries.iter().map(|e| e.info.name.as_str()).collect::<Vec<_>>(), ["..", "z-dir", "z-lower", "a-upper", "b-normal"]);
     }
 
     #[test]
     fn repeated_mode_respects_allow_reverse_and_keep_tie_layer() {
         use crate::config::{SortLayer, SortOrder};
-        let mut list = FileList::open(
-            Place::Temp {
-                title: "layers".into(),
-                items: vec![],
-            },
-            ListOpt::default(),
-            3,
-        );
+        let mut list = FileList::open(Place::Temp { title: "layers".into(), items: vec![] }, ListOpt::default(), 3);
         list.entries = vec![dummy("a", false, 1), dummy("z", false, 1)];
-        for (i, entry) in list.entries.iter_mut().enumerate() {
-            entry.original_position = i;
-        }
+        for (i, entry) in list.entries.iter_mut().enumerate() { entry.original_position = i; }
         list.opt.allow_reverse_sort = false;
         list.set_sort_mode(SortBy::Size, false);
         list.set_sort_mode(SortBy::Size, false);
         assert!(list.opt.reverse);
         list.opt.sort_layers[SortBy::Size as usize] = vec![
-            SortLayer {
-                by: SortBy::Size,
-                order: SortOrder::Descend,
-            },
-            SortLayer {
-                by: SortBy::Name,
-                order: SortOrder::Keep,
-            },
+            SortLayer { by: SortBy::Size, order: SortOrder::Descend },
+            SortLayer { by: SortBy::Name, order: SortOrder::Keep },
         ];
         list.change_sort_order(false);
         assert_eq!(list.entries[list.view[0]].info.name, "a");
