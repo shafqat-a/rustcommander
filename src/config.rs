@@ -182,6 +182,8 @@ fn default_panel_sort_flags() -> (bool, bool, bool) { (true, false, false) }
 /// Mark and continue-processing are not part of the JSON document.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HighlightRule {
+    #[serde(skip)]
+    pub title: String,
     pub mask: String,
     pub fg: u8,
     #[serde(skip)]
@@ -222,7 +224,7 @@ fn highlight_mask_enabled() -> bool { true }
 
 impl Default for HighlightRule {
     fn default() -> Self {
-        Self { mask: String::new(), fg: 0, mark: String::new(), continue_processing: false,
+        Self { title: String::new(), mask: String::new(), fg: 0, mark: String::new(), continue_processing: false,
             colors: Default::default(), mask_used: true, attr_used: false, attr_set: 0,
             attr_clear: 0, size_used: false, size_above: String::new(), size_below: String::new(),
             date_used: false, date_type: crate::filefilterparams::DateType::Modified,
@@ -234,6 +236,7 @@ impl Default for HighlightRule {
 impl HighlightRule {
     pub fn filter_params(&self) -> crate::filefilterparams::FileFilterParams {
         let mut params = crate::filefilterparams::FileFilterParams::default();
+        params.title = self.title.clone();
         params.set_mask(self.mask_used, &self.mask);
         params.set_size(self.size_used, &self.size_above, &self.size_below);
         params.set_date(self.date_used, self.date_type, self.dates);
@@ -244,7 +247,7 @@ impl HighlightRule {
     }
 
     fn from_filter(params: crate::filefilterparams::FileFilterParams) -> Self {
-        Self { mask: params.mask, mask_used: params.mask_used, date_used: params.date_used,
+        Self { title: params.title, mask: params.mask, mask_used: params.mask_used, date_used: params.date_used,
             date_type: params.date_type, dates: params.dates, size_used: params.size_used,
             size_above: params.size_above, size_below: params.size_below,
             hard_links_used: params.hard_links_used, hard_links_above: params.hard_links_above,
@@ -9244,6 +9247,7 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
         let mut rule = super::HighlightRule { mask: "*.log|secret*".into(),
             mark: "!".into(), continue_processing: true, ..super::HighlightRule::default() };
+        rule.title = "Important logs".into();
         rule.attr_used = true;
         rule.attr_set = attribute::HIDDEN;
         rule.attr_clear = attribute::DIRECTORY;
@@ -9266,6 +9270,7 @@ mod tests {
         let db = ConfigDb::open_at(&path).unwrap();
         let loaded = super::load_highlights(&db).unwrap().unwrap();
         let kept = &loaded[0];
+        assert_eq!(kept.title, "Important logs");
         assert_eq!(kept.mark, "!");
         assert!(kept.continue_processing);
         assert_eq!(kept.colors.states[0].file.foreground, Some(0xff00_000a));
