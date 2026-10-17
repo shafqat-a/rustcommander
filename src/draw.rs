@@ -5,15 +5,15 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
-use crate::filelist::{view_mode, Col, FileList};
+use crate::filelist::{Col, FileList};
 use crate::filemasks::Mask;
 use crate::helptext::Topic;
 use crate::interf::{self, pad_fit, truncate};
-use crate::keys::{group_labels, KeyArea};
+use crate::keys::{KeyArea, group_labels};
 use crate::palette::Palette;
 use crate::platform::chrono;
 use crate::state::{App, PanelView, Screen, Side, SideId};
-use crate::widgets::{field_focusable, Field, Form, HMenu, Message, Modal, VMenu};
+use crate::widgets::{Field, Form, HMenu, Message, Modal, VMenu, field_focusable};
 
 pub struct Regions {
     pub left: Option<Rect>,
@@ -44,26 +44,39 @@ pub fn layout(app: &App, area: Rect) -> Regions {
     } else {
         left_w
     };
-    let left = if app.left.visible && panel_h > 0 && left_w > 0 {
+    let left_wants_full = app.left.visible
+        && app.left.view == PanelView::Files
+        && app.left.files.panel_mode().full_screen;
+    let right_wants_full = app.right.visible
+        && app.right.view == PanelView::Files
+        && app.right.files.panel_mode().full_screen;
+    let left_full = left_wants_full && (!right_wants_full || app.active == SideId::Left);
+    let right_full = right_wants_full && !left_full;
+    let left = if app.left.visible && !right_full && panel_h > 0 && left_w > 0 {
         Some(Rect {
             x: area.x,
             y: area.y,
-            width: left_w,
+            width: if left_full { area.width } else { left_w },
             height: panel_h,
         })
     } else {
         None
     };
-    let right = if app.right.visible && panel_h > 0 && left_w < area.width {
-        Some(Rect {
-            x: area.x + left_w,
-            y: area.y,
-            width: area.width - left_w,
-            height: panel_h,
-        })
-    } else {
-        None
-    };
+    let right =
+        if app.right.visible && !left_full && panel_h > 0 && (right_full || left_w < area.width) {
+            Some(Rect {
+                x: if right_full { area.x } else { area.x + left_w },
+                y: area.y,
+                width: if right_full {
+                    area.width
+                } else {
+                    area.width - left_w
+                },
+                height: panel_h,
+            })
+        } else {
+            None
+        };
     Regions {
         left,
         right,
@@ -186,7 +199,15 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
         title_style,
     );
     match side.view {
-        PanelView::Files => draw_files(&side.files, rect, active, &app.config.highlights, buf, pal),
+        PanelView::Files => draw_files(
+            &side.files,
+            rect,
+            active,
+            &app.config.panel,
+            &app.config.highlights,
+            buf,
+            pal,
+        ),
         PanelView::Info => draw_info(app, id, rect, buf, pal),
         PanelView::Tree => draw_tree(side, rect, buf, pal),
         PanelView::Quick => draw_quick(app, id, rect, buf, pal),
@@ -198,6 +219,7 @@ fn draw_files(
     list: &FileList,
     rect: Rect,
     active: bool,
+    panel: &crate::config::PanelSettings,
     rules: &[crate::config::HighlightRule],
     buf: &mut Buffer,
     pal: &Palette,
@@ -205,65 +227,102 @@ fn draw_files(
     if rect.height < 5 || rect.width < 6 {
         return;
     }
-    let mode = view_mode(list.mode);
+    let mode = list.panel_mode();
     let inner_w = rect.width.saturating_sub(2) as usize;
-    let rows = rect.height.saturating_sub(4) as usize;
+    let rows = file_rows(rect, panel);
     let header_y = rect.y + 1;
-    if mode.name_columns <= 1 {
-        draw_headers(list, mode.columns, rect.x + 1, header_y, inner_w, buf, pal);
-    } else {
-        let col_w = inner_w / mode.name_columns as usize;
-        for i in 0..mode.name_columns as usize {
+    let layout = mode.layout(inner_w);
+    if panel.column_titles {
+        for (kind, offset, width) in &layout.columns {
+            let mut title = kind.header().to_string();
+            if sort_col(list) == Some(*kind) {
+                title.push(if list.opt.reverse { '↑' } else { '↓' });
+            }
             interf::put_clip(
                 buf,
-                rect.x + 1 + (i * col_w) as u16,
+                rect.x + 1 + *offset as u16,
                 header_y,
-                col_w as u16,
-                "Name",
+                *width as u16,
+                &pad_fit(&title, *width, false),
                 pal.panel_col,
             );
         }
     }
-    let mut list_scroll = list.scroll;
-    let _ = &mut list_scroll;
-    if mode.name_columns <= 1 {
-        for row in 0..rows {
-            let idx = list.scroll + row;
-            if idx >= list.view.len() {
-                break;
-            }
-            let entry = &list.entries[list.view[idx]];
-            let y = rect.y + 2 + row as u16;
+    for row in 0..rows {
+        for (column, (kind, offset, width)) in layout.columns.iter().enumerate() {
+            let stripe = column / layout.columns_per_stripe;
+            let idx = list.scroll + stripe * rows + row;
+            let Some(&entry_index) = list.view.get(idx) else {
+                continue;
+            };
+            let entry = &list.entries[entry_index];
             let current = active && idx == list.cursor;
-            draw_row(
-                list,
-                entry,
-                mode.columns,
-                rect.x + 1,
-                y,
-                inner_w,
-                current,
-                rules,
+            let spec = crate::filelist::PanelColumn {
+                kind: *kind,
+                width: crate::filelist::ColumnWidth::Fixed(*width),
+                flags: layout.flags[column],
+            };
+            let text = list.column_text(entry, &spec, true);
+            let style = if column % layout.columns_per_stripe == 0 {
+                row_style(entry, current, rules, pal)
+            } else if current {
+                if entry.selected {
+                    pal.panel_cursor_sel
+                } else {
+                    pal.panel_cursor
+                }
+            } else if entry.selected {
+                pal.panel_sel
+            } else {
+                pal.panel
+            };
+            let right = layout.flags[column].right_align
+                || !matches!(kind, Col::Name | Col::Desc | Col::Owner | Col::Extension);
+            interf::put_clip(
                 buf,
-                pal,
+                rect.x + 1 + *offset as u16,
+                file_first_row(rect, panel) + row as u16,
+                *width as u16,
+                &pad_fit(&text, *width, right),
+                style,
             );
         }
-    } else {
-        let col_w = inner_w / mode.name_columns as usize;
-        let cols = mode.name_columns as usize;
-        for col in 0..cols {
-            for row in 0..rows {
-                let idx = list.scroll + col * rows + row;
-                if idx >= list.view.len() {
-                    break;
-                }
-                let entry = &list.entries[list.view[idx]];
-                let y = rect.y + 2 + row as u16;
-                let x = rect.x + 1 + (col * col_w) as u16;
-                let current = active && idx == list.cursor;
-                let style = row_style(entry, current, rules, pal);
-                let name = list.cell_text(entry, Col::Name);
-                interf::put_clip(buf, x, y, col_w.saturating_sub(1) as u16, &name, style);
+    }
+    if panel.status_line {
+        if let Some(entry) = list.current() {
+            let status_y = rect.y + rect.height - 3;
+            let mut status_x = rect.x + 1;
+            let status_width = inner_w;
+            let mut status_cols = mode.status.clone();
+            if status_cols.is_empty() {
+                status_cols.push(crate::filelist::PanelColumn {
+                    kind: Col::Name,
+                    width: crate::filelist::ColumnWidth::Auto,
+                    flags: crate::filelist::ColumnFlags::default(),
+                });
+            }
+            let status_layout = crate::filelist::PanelModeSettings {
+                columns: status_cols,
+                status: Vec::new(),
+                full_screen: false,
+            }
+            .layout(status_width);
+            for (index, (kind, _, width)) in status_layout.columns.into_iter().enumerate() {
+                let spec = crate::filelist::PanelColumn {
+                    kind,
+                    width: crate::filelist::ColumnWidth::Fixed(width),
+                    flags: status_layout.flags[index],
+                };
+                let text = list.column_text(entry, &spec, false);
+                interf::put_clip(
+                    buf,
+                    status_x,
+                    status_y,
+                    width as u16,
+                    &pad_fit(&text, width, spec.flags.right_align || kind != Col::Name),
+                    pal.panel_total,
+                );
+                status_x = status_x.saturating_add(width as u16 + 1);
             }
         }
     }
@@ -303,67 +362,14 @@ fn draw_files(
     }
 }
 
-fn draw_headers(
-    list: &FileList,
-    cols: &[Col],
-    x: u16,
-    y: u16,
-    width: usize,
-    buf: &mut Buffer,
-    pal: &Palette,
-) {
-    let widths = col_widths(cols, width);
-    let mut at = x;
-    for (col, w) in cols.iter().zip(widths) {
-        let mut title = col.header().to_string();
-        if sort_col(list) == Some(*col) {
-            title.push(if list.opt.reverse { '↑' } else { '↓' });
-        }
-        interf::put_clip(
-            buf,
-            at,
-            y,
-            w as u16,
-            &pad_fit(&title, w, false),
-            pal.panel_col,
-        );
-        at = at.saturating_add(w as u16);
-    }
+pub(crate) fn file_first_row(rect: Rect, panel: &crate::config::PanelSettings) -> u16 {
+    rect.y + 1 + u16::from(panel.column_titles)
 }
 
-fn draw_row(
-    list: &FileList,
-    entry: &crate::filelist::Entry,
-    cols: &[Col],
-    x: u16,
-    y: u16,
-    width: usize,
-    current: bool,
-    rules: &[crate::config::HighlightRule],
-    buf: &mut Buffer,
-    pal: &Palette,
-) {
-    let widths = col_widths(cols, width);
-    let mut at = x;
-    for (i, (col, w)) in cols.iter().zip(widths).enumerate() {
-        let text = list.cell_text(entry, *col);
-        let style = if i == 0 {
-            row_style(entry, current, rules, pal)
-        } else if current {
-            if entry.selected {
-                pal.panel_cursor_sel
-            } else {
-                pal.panel_cursor
-            }
-        } else if entry.selected {
-            pal.panel_sel
-        } else {
-            pal.panel
-        };
-        let right = !matches!(col, Col::Name | Col::Desc | Col::Owner | Col::Links);
-        interf::put_clip(buf, at, y, w as u16, &pad_fit(&text, w, right), style);
-        at = at.saturating_add(w as u16);
-    }
+pub(crate) fn file_rows(rect: Rect, panel: &crate::config::PanelSettings) -> usize {
+    rect.height
+        .saturating_sub(3 + u16::from(panel.column_titles) + u16::from(panel.status_line))
+        as usize
 }
 
 fn row_style(
@@ -409,44 +415,6 @@ fn sort_col(list: &FileList) -> Option<Col> {
         SortBy::Access => Some(Col::Access),
         SortBy::Owner => Some(Col::Owner),
     }
-}
-
-fn col_widths(cols: &[Col], width: usize) -> Vec<usize> {
-    if cols.is_empty() {
-        return Vec::new();
-    }
-    let mut fixed = 0;
-    for col in cols.iter().skip(1) {
-        fixed += match col {
-            Col::Size | Col::Alloc => 10,
-            Col::Write | Col::Create | Col::Access => 15,
-            Col::Attr => 12,
-            Col::Owner => 12,
-            Col::Links => 16,
-            Col::Desc => 0,
-            Col::Name => 10,
-        };
-    }
-    let name = width.saturating_sub(fixed).max(8);
-    let mut out = vec![name];
-    let mut used = name;
-    for (i, col) in cols.iter().enumerate().skip(1) {
-        let w = if i + 1 == cols.len() {
-            width.saturating_sub(used)
-        } else {
-            match col {
-                Col::Size | Col::Alloc => 10,
-                Col::Write | Col::Create | Col::Access => 15,
-                Col::Attr => 12,
-                Col::Owner => 12,
-                Col::Links => 16,
-                _ => 10,
-            }
-        };
-        out.push(w);
-        used += w;
-    }
-    out
 }
 
 fn draw_info(app: &App, id: SideId, rect: Rect, buf: &mut Buffer, pal: &Palette) {
@@ -1103,11 +1071,7 @@ fn draw_form(form: &Form, area: Rect, buf: &mut Buffer, pal: &Palette) {
 
 fn focus_len(form: &Form) -> usize {
     let n = form.fields.iter().filter(|f| field_focusable(f)).count();
-    if form.buttons.is_empty() {
-        n
-    } else {
-        n + 1
-    }
+    if form.buttons.is_empty() { n } else { n + 1 }
 }
 
 fn draw_message(msg: &Message, area: Rect, buf: &mut Buffer, pal: &Palette) {
@@ -1226,5 +1190,224 @@ mod tests {
         assert!(text.contains("hello.txt"), "{text}");
         assert!(text.contains("Help"), "{text}");
         let _ = fs::remove_tree(&dir);
+    }
+
+    #[test]
+    fn brief_and_medium_address_entries_by_stripe_height() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-stripes-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        for (mode, stripes) in [(1, 3usize), (2, 2)] {
+            app.left.files.mode = mode;
+            let area = Rect::new(0, 0, 90, 15);
+            let panel = layout(&app, area).left.unwrap();
+            let mut buf = Buffer::empty(area);
+            render(&app, area, &mut buf);
+            let rows = panel.height as usize - 5;
+            let at =
+                |x: usize, y: usize| buf.cell((x as u16, y as u16)).unwrap().symbol().to_string();
+            assert_eq!(at(1, 2), ".", "parent at item zero");
+            let columns = app
+                .left
+                .files
+                .panel_mode()
+                .layout(panel.width as usize - 2)
+                .columns;
+            assert_eq!(at(1 + columns[1].1, 2), "i", "item rows at next stripe");
+            assert_eq!(
+                at(1 + columns[stripes - 1].1, 2 + rows - 1),
+                "i",
+                "last visible item"
+            );
+        }
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn owners_mode_shows_size_and_owner_in_far_order() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-head-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("item"), b"x").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        app.left.files.mode = 8;
+        let area = Rect::new(0, 0, 120, 15);
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        let header = text.lines().nth(1).unwrap();
+        assert!(header.find("Name").unwrap() < header.find("Size").unwrap());
+        assert!(
+            header.find("Size").unwrap() < header.find("Owner").unwrap(),
+            "{header}"
+        );
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn hiding_titles_and_status_expands_the_visible_rows() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-visibility-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..20 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        app.config.panel.column_titles = false;
+        app.config.panel.status_line = false;
+        app.left.files.mode = 1;
+        let area = Rect::new(0, 0, 90, 15);
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let panel = layout(&app, area).left.unwrap();
+        let text = buffer_text(&buf);
+        assert!(
+            text.lines()
+                .nth((panel.y + 1) as usize)
+                .unwrap()
+                .contains("..")
+        );
+        assert!(
+            !text
+                .lines()
+                .nth((panel.y + 1) as usize)
+                .unwrap()
+                .contains("Name")
+        );
+        assert!(
+            text.lines()
+                .nth((panel.y + panel.height - 3) as usize)
+                .unwrap()
+                .contains("item")
+        );
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn all_ten_modes_render_far_default_headers() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-all-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("item"), b"x").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        let expected: [&[&str]; 10] = [
+            &["Name", "Size", "Date"],
+            &["Name"],
+            &["Name"],
+            &["Name", "Size", "Date", "Time"],
+            &["Name", "Size"],
+            &[
+                "Name", "Size", "Alloc", "Write", "Created", "Accessed", "Attr",
+            ],
+            &["Name", "Description"],
+            &["Name", "Size", "Description"],
+            &["Name", "Size", "Owner"],
+            &["Name", "Size", "Lin"],
+        ];
+        for (mode, labels) in expected.into_iter().enumerate() {
+            app.left.files.set_view_mode(mode as u8);
+            let area = Rect::new(0, 0, 140, 20);
+            let mut buf = Buffer::empty(area);
+            render(&app, area, &mut buf);
+            let row = buffer_text(&buf).lines().nth(1).unwrap().to_string();
+            for label in labels {
+                assert!(row.contains(label), "mode {mode} missing {label}: {row}");
+            }
+        }
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn narrow_panel_clips_every_mode_inside_its_border() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-narrow-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("very-long-file-name.txt"), b"x").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.split = 25;
+        let area = Rect::new(0, 0, 40, 14);
+        for mode in 0..10 {
+            app.left.files.set_view_mode(mode);
+            let panel = layout(&app, area).left.unwrap();
+            let mut buf = Buffer::empty(area);
+            render(&app, area, &mut buf);
+            for y in 1..panel.height - 1 {
+                assert_eq!(
+                    buf.cell((panel.x + panel.width - 1, y)).unwrap().symbol(),
+                    "║",
+                    "mode {mode}, y {y}"
+                );
+            }
+        }
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn active_fullscreen_panel_owns_the_screen() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-full-{n}"));
+        fs::create_dir(&dir).unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.left.files.set_view_mode(5);
+        app.right.files.set_view_mode(7);
+        let area = Rect::new(0, 0, 90, 20);
+        app.active = SideId::Left;
+        assert_eq!(layout(&app, area).left.unwrap().width, 90);
+        assert!(layout(&app, area).right.is_none());
+        app.active = SideId::Right;
+        assert_eq!(layout(&app, area).right.unwrap().width, 90);
+        assert!(layout(&app, area).left.is_none());
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn alternative_full_marks_selected_name_and_right_aligns_status_name() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-flags-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("item"), b"x").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        app.left.files.set_view_mode(0);
+        app.left.files.position_on("item");
+        app.left.files.current_mut().unwrap().selected = true;
+        let area = Rect::new(0, 0, 80, 15);
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let panel = layout(&app, area).left.unwrap();
+        let text = buffer_text(&buf);
+        assert!(text.lines().nth(3).unwrap().contains("√ item"), "{text}");
+        let status = text.lines().nth((panel.height - 3) as usize).unwrap();
+        assert!(status.ends_with("item║"), "{status}");
+        fs::remove_tree(&dir).unwrap();
     }
 }

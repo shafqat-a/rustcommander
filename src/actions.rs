@@ -143,8 +143,9 @@ fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
         if let Ok(d) = digit.parse::<u8>() {
             let mode = filelist::mode_from_digit(d);
             let panel = app.side_mut(side);
-            panel.files.mode = mode;
+            panel.files.set_view_mode(mode);
             panel.view = PanelView::Files;
+            crate::input::ensure_file_visible(app, side);
         }
         return;
     }
@@ -1091,8 +1092,9 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         "modes" => {
             if let Some(d) = item.strip_prefix("mode.") {
                 if let Ok(n) = d.parse::<u8>() {
-                    app.active_side_mut().files.mode = filelist::mode_from_digit(n);
+                    app.active_side_mut().files.set_view_mode(filelist::mode_from_digit(n));
                     app.active_side_mut().view = PanelView::Files;
+                    crate::input::ensure_active_file_visible(app);
                 }
             }
         }

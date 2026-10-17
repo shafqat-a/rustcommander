@@ -484,8 +484,9 @@ fn panel_key(app: &mut App, key: Key) {
                 c.to_digit(10).unwrap_or(3) as u8,
             ))
             .id;
-            app.active_side_mut().files.mode = mode;
+            app.active_side_mut().files.set_view_mode(mode);
             app.active_side_mut().view = PanelView::Files;
+            ensure_active_file_visible(app);
         }
         (true, false, false, BaseKey::Left) if app.cmdline.is_empty() => {
             app.split = app.split.saturating_sub(5).max(15);
@@ -572,7 +573,7 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Left) => {
             if app.active_side().view == PanelView::Files
-                && view_mode(app.active_side().files.mode).name_columns > 1
+                && panel_stripes(app) > 1
                 && app.cmdline.is_empty()
             {
                 let rows = page.max(1);
@@ -585,7 +586,7 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Right) => {
             if app.active_side().view == PanelView::Files
-                && view_mode(app.active_side().files.mode).name_columns > 1
+                && panel_stripes(app) > 1
                 && app.cmdline.is_empty()
             {
                 let rows = page.max(1);
@@ -638,7 +639,8 @@ fn move_panel(app: &mut App, delta: isize, page: usize) {
     match app.active_side().view {
         PanelView::Files | PanelView::Info | PanelView::Quick => {
             app.active_side_mut().files.move_by(delta);
-            app.active_side_mut().files.ensure_visible(page.max(1));
+            let visible = page.max(1) * panel_stripes(app);
+            app.active_side_mut().files.ensure_visible(visible);
         }
         PanelView::Tree => {
             app.active_side_mut().tree.move_by(delta);
@@ -819,23 +821,25 @@ fn click_panel(app: &mut App, rect: Rect, mouse: Mouse) {
     if app.active_side().view != PanelView::Files {
         return;
     }
-    let header = rect.y + 2;
-    if mouse.y < header || mouse.y + 2 >= rect.y + rect.height {
+    let header = draw::file_first_row(rect, &app.config.panel);
+    if mouse.y < header || mouse.y >= header + draw::file_rows(rect, &app.config.panel) as u16 {
         return;
     }
     let row = (mouse.y - header) as usize;
+    let inner_h = draw::file_rows(rect, &app.config.panel);
     let files = &mut app.active_side_mut().files;
-    let mode = view_mode(files.mode);
-    let inner_h = rect.height.saturating_sub(4) as usize;
-    if mode.name_columns > 1 {
-        let col_w = (rect.width.saturating_sub(2) / mode.name_columns as u16).max(1);
-        let col = ((mouse.x.saturating_sub(rect.x + 1)) / col_w) as usize;
-        let idx = files.scroll + col * inner_h.max(1) + row;
-        if idx < files.len_view() {
-            files.cursor = idx;
-        }
-    } else {
-        let idx = files.scroll + row;
+    let layout = files
+        .panel_mode()
+        .layout(rect.width.saturating_sub(2) as usize);
+    let x = mouse.x.saturating_sub(rect.x + 1) as usize;
+    if let Some((column, _)) = layout
+        .columns
+        .iter()
+        .enumerate()
+        .find(|(_, (_, left, width))| x >= *left && x < *left + *width + 1)
+    {
+        let stripe = column / layout.columns_per_stripe;
+        let idx = files.scroll + stripe * inner_h + row;
         if idx < files.len_view() {
             files.cursor = idx;
         }
@@ -852,7 +856,128 @@ fn in_rect(mouse: Mouse, rect: Rect) -> bool {
 fn panel_page(app: &App) -> usize {
     let key = if app.config.show_keybar { 1 } else { 0 };
     let height = app.rows.saturating_sub(key + 1 + app.gap);
-    height.saturating_sub(4) as usize
+    if app.active_side().view == PanelView::Files {
+        draw::file_rows(Rect::new(0, 0, app.cols, height), &app.config.panel)
+    } else {
+        height.saturating_sub(4) as usize
+    }
+}
+
+fn panel_stripes(app: &App) -> usize {
+    let area = Rect::new(0, 0, app.cols, app.rows);
+    let regions = draw::layout(app, area);
+    let rect = match app.active {
+        SideId::Left => regions.left,
+        SideId::Right => regions.right,
+    };
+    rect.map(|r| {
+        app.active_side()
+            .files
+            .columns_count(r.width.saturating_sub(2) as usize)
+    })
+    .unwrap_or(1)
+}
+
+pub(crate) fn ensure_active_file_visible(app: &mut App) {
+    ensure_file_visible(app, app.active);
+}
+
+pub(crate) fn ensure_file_visible(app: &mut App, side: SideId) {
+    let area = Rect::new(0, 0, app.cols, app.rows);
+    let regions = draw::layout(app, area);
+    let rect = match side {
+        SideId::Left => regions.left,
+        SideId::Right => regions.right,
+    };
+    if let Some(rect) = rect {
+        let rows = draw::file_rows(rect, &app.config.panel).max(1);
+        let stripes = app
+            .side(side)
+            .files
+            .columns_count(rect.width.saturating_sub(2) as usize);
+        app.side_mut(side).files.ensure_visible(rows * stripes);
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    use crate::platform::{env, fs};
+
+    #[test]
+    fn mouse_and_navigation_use_the_rendered_stripe_address() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-input-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        for mode in [1, 2] {
+            app.left.files.set_view_mode(mode);
+            app.left.files.scroll = 0;
+            let rect = draw::layout(&app, Rect::new(0, 0, app.cols, app.rows))
+                .left
+                .unwrap();
+            let rows = rect.height as usize - 5;
+            let layout = app.left.files.panel_mode().layout(rect.width as usize - 2);
+            let second_x = rect.x + 1 + layout.columns[layout.columns_per_stripe].1 as u16;
+            click_panel(
+                &mut app,
+                rect,
+                Mouse {
+                    x: second_x,
+                    y: rect.y + 2,
+                    kind: MouseKind::Down(MouseButton::Left),
+                },
+            );
+            assert_eq!(app.left.files.cursor, rows, "mode {mode}");
+            move_panel(&mut app, (rows * layout.stripes) as isize, rows);
+            assert!(app.left.files.cursor >= app.left.files.scroll);
+            assert!(app.left.files.cursor < app.left.files.scroll + rows * layout.stripes);
+        }
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn switching_from_brief_to_full_keeps_current_item_visible() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-switch-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(1);
+        app.left.files.position_on("item20");
+        let selected = app.left.files.current().unwrap().info.name.clone();
+        on_input(
+            &mut app,
+            crate::keys::Input::Key(Key {
+                base: BaseKey::Char('3'),
+                ctrl: true,
+                alt: false,
+                shift: false,
+            }),
+        );
+        assert_eq!(app.left.files.current().unwrap().info.name, selected);
+        let rows = panel_page(&app);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + rows * panel_stripes(&app));
+        fs::remove_tree(&dir).unwrap();
+    }
 }
 
 fn message(title: &str, text: String) -> Modal {
