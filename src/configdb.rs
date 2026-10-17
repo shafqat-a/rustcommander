@@ -186,6 +186,49 @@ impl ConfigDb {
         Ok(())
     }
 
+    /// One `table_values` blob. Text and integers stay on `get_value`.
+    pub fn get_blob(&self, key_id: i64, name: &str) -> Option<Vec<u8>> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM table_values WHERE key_id=?1 AND name=?2",
+                rusqlite::params![key_id, name],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        match value {
+            rusqlite::types::Value::Blob(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub fn set_blob(&self, key_id: i64, name: &str, value: &[u8]) -> io::Result<()> {
+        self.conn
+            .execute(
+                "REPLACE INTO table_values (key_id, name, value) VALUES (?1, ?2, ?3)",
+                rusqlite::params![key_id, name, value],
+            )
+            .map_err(io_err)?;
+        Ok(())
+    }
+
+    /// Children of `parent`, excluding the root row. Order is not by name.
+    pub fn list_children(&self, parent: i64) -> io::Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name FROM table_keys WHERE parent_id=?1 AND id<>0")
+            .map_err(io_err)?;
+        let mut rows = stmt.query(rusqlite::params![parent]).map_err(io_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(io_err)? {
+            let id: i64 = row.get(0).map_err(io_err)?;
+            let name: String = row.get(1).map_err(io_err)?;
+            out.push((id, name));
+        }
+        Ok(out)
+    }
+
     /// Delete one key. The root row is refused. Children and values cascade.
     pub fn delete_key(&self, id: i64) -> io::Result<()> {
         if id == 0 {

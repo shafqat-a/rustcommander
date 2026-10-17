@@ -184,7 +184,7 @@ fn options_tab() -> HTab {
             HItem::item("opt.codepage", "Code &pages", ""),
             HItem::sep(),
             HItem::item("opt.colors", "&Colors", ""),
-            HItem::item("opt.hilight", "Files &highlighting", ""),
+            HItem::item("opt.highlight", "Files &highlighting", ""),
             HItem::sep(),
             HItem::item("save", "&Save setup", "Shift+F9"),
         ],

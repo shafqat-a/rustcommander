@@ -3867,7 +3867,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `HighlightDlgUpdateUserControl`
 - [ ] `front`
 - [ ] `back`
-- [ ] `highlight::configuration::HiEdit`
+- [x] `highlight::configuration::HiEdit`
 - [ ] `msg`
 - [ ] `SetPosition`
 - [ ] `Run`

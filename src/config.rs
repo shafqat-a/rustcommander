@@ -126,10 +126,31 @@ impl SortBy {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// One file-highlight rule. `fg` is the normal-color foreground.
+/// Mark and continue-processing are not part of the JSON document.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HighlightRule {
     pub mask: String,
     pub fg: u8,
+    #[serde(skip)]
+    pub mark: String,
+    #[serde(skip)]
+    pub continue_processing: bool,
+}
+
+impl HighlightRule {
+    /// Edits are mask, mark, and a decimal foreground. The check is `ContinueProcessing`.
+    /// A foreground outside 0..=15 clamps. A short slice leaves the rest empty.
+    pub(crate) fn from_form(texts: &[String], checks: &[bool]) -> Self {
+        let text = |index: usize| texts.get(index).cloned().unwrap_or_default();
+        let fg = text(2).trim().parse::<i64>().unwrap_or(0);
+        Self {
+            mask: text(0),
+            mark: text(1),
+            fg: clamp_color_index(fg),
+            continue_processing: checks.first().copied().unwrap_or(false),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1735,14 +1756,17 @@ fn default_highlights() -> Vec<HighlightRule> {
         HighlightRule {
             mask: "<exec>".into(),
             fg: 10,
+            ..HighlightRule::default()
         },
         HighlightRule {
             mask: "<arc>".into(),
             fg: 13,
+            ..HighlightRule::default()
         },
         HighlightRule {
             mask: "*.bak,*.tmp,~*".into(),
             fg: 8,
+            ..HighlightRule::default()
         },
     ]
 }
@@ -1787,6 +1811,9 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_editor(db);
         cfg.read_color_scheme(db);
         cfg.read_panel_color(db);
+        if let Ok(Some(rules)) = load_highlights(db) {
+            cfg.highlights = rules;
+        }
         ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
@@ -2422,6 +2449,156 @@ fn write_mode(db: &crate::configdb::ConfigDb, key: i64, mode: &PanelMode) -> std
         "Flags",
         &crate::configdb::StoredValue::Integer(mode.flags),
     )
+}
+
+const HIGHLIGHT_KEY: &str = "Highlight";
+const HIGHLIGHT_ZERO_INTS: [&str; 12] = [
+    "UseDate",
+    "DateType",
+    "DateTimeAfter",
+    "DateTimeBefore",
+    "DateRelative",
+    "UseSize",
+    "UseHardLinks",
+    "HardLinksAbove",
+    "HardLinksBelow",
+    "UseAttr",
+    "AttrSet",
+    "AttrClear",
+];
+const HIGHLIGHT_COLOR_NAMES: [&str; 8] = [
+    "NormalColor",
+    "SelectedColor",
+    "CursorColor",
+    "SelectedCursorColor",
+    "MarkCharNormalColor",
+    "MarkCharSelectedColor",
+    "MarkCharCursorColor",
+    "MarkCharSelectedCursorColor",
+];
+
+/// `None` when the `Highlight` key is absent, so boot keeps the current rules.
+/// Children named `GroupN` replace those rules, ordered by `N`, holes included.
+pub(crate) fn load_highlights(
+    db: &crate::configdb::ConfigDb,
+) -> std::io::Result<Option<Vec<HighlightRule>>> {
+    let Some(root) = db.child_key(0, HIGHLIGHT_KEY, false)? else {
+        return Ok(None);
+    };
+    let mut indexed = Vec::new();
+    for (id, name) in db.list_children(root)? {
+        if let Some(index) = group_index(&name) {
+            indexed.push((index, id));
+        }
+    }
+    indexed.sort_by_key(|(index, _)| *index);
+    let mut rules = Vec::with_capacity(indexed.len());
+    for (_, id) in indexed {
+        rules.push(read_highlight(db, id));
+    }
+    Ok(Some(rules))
+}
+
+/// Rewrite `Highlight` / `Group0..` with no holes. Does not create sort groups.
+pub(crate) fn save_highlights(
+    db: &crate::configdb::ConfigDb,
+    rules: &[HighlightRule],
+) -> std::io::Result<()> {
+    let Some(root) = db.child_key(0, HIGHLIGHT_KEY, true)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "highlight key was not created",
+        ));
+    };
+    let previous = db.list_children(root)?;
+    for (index, rule) in rules.iter().enumerate() {
+        let Some(key) = db.child_key(root, &format!("Group{index}"), true)? else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "highlight group was not created",
+            ));
+        };
+        write_highlight(db, key, rule)?;
+    }
+    for (id, name) in previous {
+        if group_index(&name).is_some_and(|index| index >= rules.len()) {
+            db.delete_key(id)?;
+        }
+    }
+    Ok(())
+}
+
+fn group_index(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix("Group")?;
+    if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+fn read_highlight(db: &crate::configdb::ConfigDb, key: i64) -> HighlightRule {
+    let text = |name: &str| match db.get_value(key, name) {
+        Some(crate::configdb::StoredValue::Text(text)) => text,
+        _ => String::new(),
+    };
+    let fg = db
+        .get_blob(key, "NormalColor")
+        .as_deref()
+        .and_then(palette::color_indexes)
+        .map(|(fg, _)| fg)
+        .unwrap_or(0);
+    let continue_processing = matches!(
+        db.get_value(key, "ContinueProcessing"),
+        Some(crate::configdb::StoredValue::Integer(value)) if value != 0
+    );
+    HighlightRule {
+        mask: text("Mask"),
+        fg,
+        mark: text("Mark"),
+        continue_processing,
+    }
+}
+
+fn write_highlight(
+    db: &crate::configdb::ConfigDb,
+    key: i64,
+    rule: &HighlightRule,
+) -> std::io::Result<()> {
+    let text = |name: &str, value: &str| {
+        db.set_value(
+            key,
+            name,
+            &crate::configdb::StoredValue::Text(value.to_string()),
+        )
+    };
+    let int = |name: &str, value: i64| {
+        db.set_value(key, name, &crate::configdb::StoredValue::Integer(value))
+    };
+    text("Title", "")?;
+    int("UseMask", 1)?;
+    text("Mask", &rule.mask)?;
+    for name in HIGHLIGHT_ZERO_INTS {
+        int(name, 0)?;
+    }
+    text("SizeAboveS", "")?;
+    text("SizeBelowS", "")?;
+    text("Mark", &rule.mark)?;
+    let mark_char = rule.mark.chars().next().map(|ch| ch as u32 as i64).unwrap_or(0);
+    int("MarkChar", mark_char)?;
+    int(
+        "ContinueProcessing",
+        if rule.continue_processing { 1 } else { 0 },
+    )?;
+    let fg = rule.fg.min(15);
+    for (index, name) in HIGHLIGHT_COLOR_NAMES.iter().copied().enumerate() {
+        let blob = if index == 0 {
+            palette::index_color(fg, 1)
+        } else {
+            palette::index_color(0, 0)
+        };
+        db.set_blob(key, name, &blob)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -8676,6 +8853,331 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing check {label}"))
+    }
+
+    #[test]
+    fn highlight() {
+        let scratch = Scratch::new("highlight");
+        let path = scratch.0.join("far.db");
+        let json = scratch.0.join("missing-config.json");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(
+                db.child_key(0, "Highlight", false).unwrap().is_none(),
+                "a missing Highlight key is not seeded"
+            );
+            let kept = load_with(Some(&db), &json);
+            assert_eq!(
+                kept.highlights
+                    .iter()
+                    .map(|rule| rule.mask.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["<exec>", "<arc>", "*.bak,*.tmp,~*"],
+                "no Highlight key keeps the default rules"
+            );
+            assert_eq!(kept.highlights[0].fg, 10);
+            assert!(db.child_key(0, "Highlight", false).unwrap().is_none());
+            super::save_highlights(
+                &db,
+                &[super::HighlightRule {
+                    mask: "*.log".into(),
+                    fg: 10,
+                    ..super::HighlightRule::default()
+                }],
+            )
+            .unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        let root = db
+            .child_key(0, "Highlight", false)
+            .unwrap()
+            .expect("Highlight");
+        let group = db
+            .child_key(root, "Group0", false)
+            .unwrap()
+            .expect("Group0");
+        assert!(db.child_key(root, "Group1", false).unwrap().is_none());
+        assert!(db.child_key(root, "LastGroup0", false).unwrap().is_none());
+        assert!(
+            db.child_key(0, "SortGroups", false).unwrap().is_none(),
+            "this task does not create SortGroups"
+        );
+        assert!(db.child_key(0, "UpperGroup", false).unwrap().is_none());
+        assert!(db.child_key(0, "LowerGroup", false).unwrap().is_none());
+        assert!(db.child_key(0, "LastGroup", false).unwrap().is_none());
+        assert_eq!(
+            db.get_value(group, "Mask"),
+            Some(StoredValue::Text("*.log".into()))
+        );
+        assert_eq!(db.get_value(group, "NormalColor"), None);
+        let normal = db.get_blob(group, "NormalColor").expect("NormalColor");
+        assert_eq!(normal[8], 10);
+        assert_eq!(normal, crate::palette::index_color(10, 1));
+        assert_eq!(
+            db.get_blob(group, "SelectedColor").as_deref(),
+            Some(crate::palette::index_color(0, 0).as_slice())
+        );
+        assert_eq!(
+            db.get_color("NormalColor"),
+            None,
+            "highlight colors are not palette rows"
+        );
+        assert_eq!(
+            db.get_value(group, "UseMask"),
+            Some(StoredValue::Integer(1))
+        );
+        assert_eq!(
+            db.get_value(group, "ContinueProcessing"),
+            Some(StoredValue::Integer(0))
+        );
+        assert_eq!(
+            db.get_value(group, "Mark"),
+            Some(StoredValue::Text(String::new()))
+        );
+        assert_eq!(
+            db.get_value(group, "MarkChar"),
+            Some(StoredValue::Integer(0))
+        );
+        assert_eq!(
+            db.get_value(group, "Title"),
+            Some(StoredValue::Text(String::new()))
+        );
+        for name in [
+            "UseDate",
+            "DateType",
+            "DateTimeAfter",
+            "DateTimeBefore",
+            "DateRelative",
+            "UseSize",
+            "UseHardLinks",
+            "HardLinksAbove",
+            "HardLinksBelow",
+            "UseAttr",
+            "AttrSet",
+            "AttrClear",
+        ] {
+            assert_eq!(
+                db.get_value(group, name),
+                Some(StoredValue::Integer(0)),
+                "{name}"
+            );
+        }
+        for name in ["SizeAboveS", "SizeBelowS"] {
+            assert_eq!(
+                db.get_value(group, name),
+                Some(StoredValue::Text(String::new())),
+                "{name}"
+            );
+        }
+        for name in [
+            "CursorColor",
+            "SelectedCursorColor",
+            "MarkCharNormalColor",
+            "MarkCharSelectedColor",
+            "MarkCharCursorColor",
+            "MarkCharSelectedCursorColor",
+        ] {
+            assert_eq!(
+                db.get_blob(group, name).as_deref(),
+                Some(crate::palette::index_color(0, 0).as_slice()),
+                "{name}"
+            );
+        }
+        let loaded = load_with(Some(&db), &json);
+        assert_eq!(loaded.highlights.len(), 1);
+        assert_eq!(loaded.highlights[0].mask, "*.log");
+        assert_eq!(loaded.highlights[0].fg, 10);
+        let mask = crate::filemasks::Mask::new(&loaded.highlights[0].mask);
+        assert!(mask.matches("a.log", false));
+        assert!(!mask.matches("a.txt", false));
+
+        let ten = db.child_key(root, "Group10", true).unwrap().unwrap();
+        let two = db.child_key(root, "Group2", true).unwrap().unwrap();
+        db.set_value(ten, "Mask", &StoredValue::Text("ten".into()))
+            .unwrap();
+        db.set_value(two, "Mask", &StoredValue::Text("two".into()))
+            .unwrap();
+        let ordered = load_with(Some(&db), &json);
+        assert_eq!(
+            ordered
+                .highlights
+                .iter()
+                .map(|rule| rule.mask.as_str())
+                .collect::<Vec<_>>(),
+            vec!["*.log", "two", "ten"],
+            "Group10 sorts by its integer, not by text or insert order"
+        );
+
+        let shown = super::HighlightRule {
+            mask: "*.log".into(),
+            fg: 10,
+            mark: "L".into(),
+            continue_processing: true,
+        };
+        let mut menu = crate::actions::highlight_rules_menu(&[
+            shown.clone(),
+            super::HighlightRule {
+                mask: "<dir>".into(),
+                fg: 14,
+                ..super::HighlightRule::default()
+            },
+        ]);
+        assert_eq!(menu.id, "opt.highlight");
+        assert_eq!(menu.title, crate::lang::msg("MHighlightTitle"));
+        assert_eq!(menu.title, "Files highlighting");
+        assert_eq!(menu.items.len(), 2);
+        assert_eq!(menu.items[0].id, "0");
+        assert_eq!(menu.items[0].label, "*.log");
+        assert_eq!(menu.items[1].label, "<dir>");
+        assert!(crate::filemasks::Mask::new("<dir>").matches("folder", true));
+        assert!(!crate::filemasks::Mask::new("<dir>").matches("folder", false));
+        assert!(crate::filemasks::Mask::new("<exec>").matches("run.sh", false));
+        assert!(crate::filemasks::Mask::new("<arc>").matches("a.zip", false));
+        let key = |base| crate::keys::Key::plain(base);
+        let ctrl = |base| crate::keys::Key {
+            base,
+            ctrl: true,
+            alt: false,
+            shift: false,
+        };
+        assert!(matches!(
+            menu.on_key(key(crate::keys::BaseKey::Enter)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Edit
+            })
+        ));
+        assert!(matches!(
+            menu.on_key(key(crate::keys::BaseKey::F(4))),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Edit
+            })
+        ));
+        assert!(matches!(
+            menu.on_key(key(crate::keys::BaseKey::Insert)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Insert
+            })
+        ));
+        assert!(matches!(
+            menu.on_key(key(crate::keys::BaseKey::Delete)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Delete
+            })
+        ));
+        assert!(matches!(
+            menu.on_key(ctrl(crate::keys::BaseKey::Up)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Up
+            })
+        ));
+        assert!(matches!(
+            menu.on_key(ctrl(crate::keys::BaseKey::Down)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Down
+            })
+        ));
+        assert!(matches!(
+            menu.on_key(key(crate::keys::BaseKey::Esc)),
+            crate::widgets::WidgetOut::Cancel
+        ));
+        let mut empty = crate::actions::highlight_rules_menu(&[]);
+        assert!(matches!(
+            empty.on_key(key(crate::keys::BaseKey::Enter)),
+            crate::widgets::WidgetOut::Stay
+        ));
+        assert!(matches!(
+            empty.on_key(key(crate::keys::BaseKey::Delete)),
+            crate::widgets::WidgetOut::Stay
+        ));
+        assert!(matches!(
+            empty.on_key(key(crate::keys::BaseKey::Insert)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Highlight {
+                cmd: crate::widgets::HighlightCmd::Insert
+            })
+        ));
+        let mut modes = crate::actions::panel_modes_menu(None);
+        assert!(matches!(
+            modes.on_key(key(crate::keys::BaseKey::Enter)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Mode {
+                cmd: crate::widgets::ModeCmd::Edit
+            })
+        ));
+        assert!(matches!(
+            modes.on_key(ctrl(crate::keys::BaseKey::Up)),
+            crate::widgets::WidgetOut::Stay
+        ));
+        let mut sort = crate::widgets::VMenu::new(
+            "sort",
+            "Sort",
+            vec![crate::widgets::VItem::item("name", "&Name", "")],
+        );
+        assert!(matches!(
+            sort.on_key(key(crate::keys::BaseKey::Enter)),
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Pick { .. })
+        ));
+        assert!(matches!(
+            sort.on_key(key(crate::keys::BaseKey::Insert)),
+            crate::widgets::WidgetOut::Stay
+        ));
+
+        let mut form = crate::actions::highlight_form(&shown);
+        assert_eq!(form.id, "opt.highlight.edit");
+        assert_eq!(form.edits(), vec!["*.log".to_string(), "L".into(), "10".into()]);
+        assert_eq!(form.checks(), vec![true]);
+        let round = super::HighlightRule::from_form(&form.edits(), &form.checks());
+        assert_eq!(round.mask, "*.log");
+        assert_eq!(round.mark, "L");
+        assert_eq!(round.fg, 10);
+        assert!(round.continue_processing);
+        assert_eq!(
+            super::HighlightRule::from_form(
+                &["a".into(), String::new(), "99".into()],
+                &[false]
+            )
+            .fg,
+            15
+        );
+        assert_eq!(
+            super::HighlightRule::from_form(
+                &["a".into(), String::new(), "-3".into()],
+                &[false]
+            )
+            .fg,
+            0
+        );
+        assert!(matches!(
+            form.on_key(key(crate::keys::BaseKey::Esc)),
+            crate::widgets::WidgetOut::Cancel
+        ));
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.modal.push(crate::widgets::Modal::List(
+            crate::actions::highlight_rules_menu(&[shown]),
+        ));
+        if let Some(crate::widgets::Modal::List(menu)) = app.modal.last_mut() {
+            menu.highlight_insert = true;
+        }
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.highlight.edit".into(),
+                texts: vec!["nope".into(), "Z".into(), "4".into()],
+                checks: vec![true],
+                combos: Vec::new(),
+                button: 1,
+            },
+        );
+        assert_eq!(
+            db.get_value(group, "Mask"),
+            Some(StoredValue::Text("*.log".into())),
+            "Cancel writes nothing"
+        );
+        let menu = match app.modal.last() {
+            Some(crate::widgets::Modal::List(menu)) => menu,
+            other => panic!("Cancel keeps the highlight menu, got {other:?}"),
+        };
+        assert!(!menu.highlight_insert);
+        assert_eq!(menu.items[0].label, "*.log");
     }
 
     fn label_style(buf: &ratatui::buffer::Buffer, label: &str) -> ratatui::style::Style {

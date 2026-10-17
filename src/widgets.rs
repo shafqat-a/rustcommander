@@ -59,6 +59,8 @@ pub struct VMenu {
     pub filtered: bool,
     /// `opt.modes` Ins. The edit form id stays `opt.modes.edit` either way.
     pub modes_insert: bool,
+    /// `opt.highlight` Ins. The edit form id stays `opt.highlight.edit` either way.
+    pub highlight_insert: bool,
 }
 
 impl VMenu {
@@ -71,6 +73,7 @@ impl VMenu {
             scroll: 0,
             filtered: false,
             modes_insert: false,
+            highlight_insert: false,
         };
         menu.skip_to_enabled(1);
         menu
@@ -84,6 +87,11 @@ impl VMenu {
         }
         if self.id == "opt.modes" {
             if let Some(out) = self.panel_modes_key(key) {
+                return out;
+            }
+        }
+        if self.id == "opt.highlight" {
+            if let Some(out) = self.highlight_key(key) {
                 return out;
             }
         }
@@ -277,6 +285,54 @@ impl VMenu {
                 } else {
                     Some(WidgetOut::Stay)
                 }
+            }
+            BaseKey::Char(c) => {
+                let want = c.to_ascii_lowercase();
+                if let Some(i) = self.items.iter().position(|it| {
+                    hotkey_char(&it.label) == Some(want)
+                        && !it.disabled
+                        && !it.separator
+                        && !it.hidden
+                }) {
+                    self.cursor = i;
+                }
+                Some(WidgetOut::Stay)
+            }
+            _ => None,
+        }
+    }
+
+    fn highlight_key(&mut self, key: Key) -> Option<WidgetOut> {
+        if key.ctrl && !key.alt && !key.shift {
+            let cmd = match key.base {
+                BaseKey::Up => HighlightCmd::Up,
+                BaseKey::Down => HighlightCmd::Down,
+                _ => return None,
+            };
+            return Some(WidgetOut::Done(Done::Highlight { cmd }));
+        }
+        if key.ctrl || key.alt || key.shift {
+            return None;
+        }
+        match key.base {
+            BaseKey::Enter | BaseKey::F(4) => {
+                if self.current_id().is_none() {
+                    return Some(WidgetOut::Stay);
+                }
+                Some(WidgetOut::Done(Done::Highlight {
+                    cmd: HighlightCmd::Edit,
+                }))
+            }
+            BaseKey::Insert => Some(WidgetOut::Done(Done::Highlight {
+                cmd: HighlightCmd::Insert,
+            })),
+            BaseKey::Delete => {
+                if self.current_id().is_none() {
+                    return Some(WidgetOut::Stay);
+                }
+                Some(WidgetOut::Done(Done::Highlight {
+                    cmd: HighlightCmd::Delete,
+                }))
             }
             BaseKey::Char(c) => {
                 let want = c.to_ascii_lowercase();
@@ -909,6 +965,16 @@ pub enum ModeCmd {
     Delete,
 }
 
+/// `opt.highlight` key. The menu stays open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HighlightCmd {
+    Edit,
+    Insert,
+    Delete,
+    Up,
+    Down,
+}
+
 #[derive(Clone, Debug)]
 pub enum Done {
     Pick {
@@ -936,6 +1002,10 @@ pub enum Done {
     /// `opt.modes` key. The menu stays open; the command edits, inserts, or deletes.
     Mode {
         cmd: ModeCmd,
+    },
+    /// `opt.highlight` key. The menu stays open.
+    Highlight {
+        cmd: HighlightCmd,
     },
 }
 

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::archive;
-use crate::config::{self, Config, HighlightRule, SortBy, UserItem};
+use crate::config::{self, Config, SortBy, UserItem};
 use crate::editor::Editor;
 use crate::filelist::{self, Entry, FileList, Place};
 use crate::findfile::FindQuery;
@@ -15,7 +15,7 @@ use crate::state::{fs_dir, App, PanelView, Screen, ShellCmd, SideId};
 use crate::tree::TreePanel;
 use crate::viewer::Viewer;
 use crate::widgets::{
-    edit_field, Button, Done, Field, Form, Message, Modal, ModeCmd, VItem, VMenu,
+    edit_field, Button, Done, Field, Form, HighlightCmd, Message, Modal, ModeCmd, VItem, VMenu,
 };
 
 pub fn menu_bar(app: &mut App) {
@@ -133,7 +133,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.editor" => editor_settings(app),
         "opt.codepage" => code_page_menu(app),
         "opt.colors" => color_menu(app),
-        "opt.hilight" => hilight_menu(app),
+        "opt.highlight" => open_highlight(app),
         other => info(app, "Command", &format!("{other} is not available.")),
     }
 }
@@ -727,25 +727,196 @@ fn color_group_pick(app: &mut App, item: &str) {
     }
 }
 
-fn hilight_menu(app: &mut App) {
-    let mut items: Vec<VItem> = app
-        .config
-        .highlights
+fn open_highlight(app: &mut App) {
+    app.modal
+        .push(Modal::List(highlight_rules_menu(&app.config.highlights)));
+}
+
+pub(crate) fn highlight_rules_menu(rules: &[config::HighlightRule]) -> VMenu {
+    VMenu::new(
+        "opt.highlight",
+        &crate::lang::msg("MHighlightTitle"),
+        highlight_items(rules),
+    )
+}
+
+pub(crate) fn highlight_form(rule: &config::HighlightRule) -> Form {
+    Form {
+        id: "opt.highlight.edit".into(),
+        title: crate::lang::msg("MFileHilightTitle"),
+        warn: false,
+        width: 76,
+        fields: vec![
+            Field::Label(crate::lang::msg("MFileFilterMatchMask")),
+            edit_field(&rule.mask),
+            Field::Label(crate::lang::msg("MHighlightMark")),
+            edit_field(&rule.mark),
+            Field::Label(crate::lang::msg("MSetColorForeground")),
+            edit_field(rule.fg.to_string()),
+            Field::Check {
+                label: crate::lang::msg("MHighlightContinueProcessing"),
+                value: rule.continue_processing,
+                disabled: false,
+            },
+        ],
+        buttons: vec![
+            Button {
+                label: crate::lang::msg("MOk"),
+            },
+            Button {
+                label: crate::lang::msg("MCancel"),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }
+}
+
+fn highlight_items(rules: &[config::HighlightRule]) -> Vec<VItem> {
+    rules
         .iter()
         .enumerate()
-        .map(|(i, rule)| {
-            VItem::item(
-                &format!("keep.{i}"),
-                &format!("{}  fg{}", rule.mask, rule.fg),
-                "",
-            )
-        })
-        .collect();
-    items.push(VItem::sep());
-    items.push(VItem::item("add", "&Add rule", ""));
-    items.push(VItem::item("clear", "&Clear rules", ""));
-    app.modal
-        .push(Modal::List(VMenu::new("hilight", "Highlighting", items)));
+        .map(|(index, rule)| VItem::item(&index.to_string(), &rule.mask.replace('&', "&&"), ""))
+        .collect()
+}
+
+fn highlight_command(app: &mut App, cmd: HighlightCmd) {
+    match cmd {
+        HighlightCmd::Insert => {
+            if let Some(menu) = highlight_menu_mut(app) {
+                menu.highlight_insert = true;
+            }
+            app.modal
+                .push(Modal::Form(highlight_form(&config::HighlightRule::default())));
+        }
+        HighlightCmd::Edit => {
+            if let Some(menu) = highlight_menu_mut(app) {
+                menu.highlight_insert = false;
+            }
+            let Some(index) = selected_highlight(app) else {
+                return;
+            };
+            let rule = app
+                .config
+                .highlights
+                .get(index)
+                .cloned()
+                .unwrap_or_default();
+            app.modal.push(Modal::Form(highlight_form(&rule)));
+        }
+        HighlightCmd::Delete => {
+            let Some(index) = selected_highlight(app) else {
+                return;
+            };
+            let mut rules = app.config.highlights.clone();
+            if index >= rules.len() {
+                return;
+            }
+            rules.remove(index);
+            let cursor = if rules.is_empty() {
+                0
+            } else {
+                index.min(rules.len() - 1)
+            };
+            store_highlights(app, rules, cursor);
+        }
+        HighlightCmd::Up => move_highlight(app, -1),
+        HighlightCmd::Down => move_highlight(app, 1),
+    }
+}
+
+fn apply_highlight_edit(app: &mut App, texts: &[String], checks: &[bool]) {
+    let insert = highlight_menu(app).is_some_and(|menu| menu.highlight_insert);
+    let rule = config::HighlightRule::from_form(texts, checks);
+    let mut rules = app.config.highlights.clone();
+    let cursor = if insert {
+        let at = highlight_menu(app)
+            .map(|menu| menu.cursor)
+            .unwrap_or(rules.len())
+            .min(rules.len());
+        rules.insert(at, rule);
+        at
+    } else if let Some(index) = selected_highlight(app) {
+        if index >= rules.len() {
+            if let Some(menu) = highlight_menu_mut(app) {
+                menu.highlight_insert = false;
+            }
+            return;
+        }
+        rules[index] = rule;
+        index
+    } else {
+        if let Some(menu) = highlight_menu_mut(app) {
+            menu.highlight_insert = false;
+        }
+        return;
+    };
+    store_highlights(app, rules, cursor);
+}
+
+fn move_highlight(app: &mut App, dir: isize) {
+    let Some(index) = selected_highlight(app) else {
+        return;
+    };
+    let mut rules = app.config.highlights.clone();
+    if index >= rules.len() {
+        return;
+    }
+    let other = if dir < 0 {
+        if index == 0 {
+            return;
+        }
+        index - 1
+    } else if index + 1 >= rules.len() {
+        return;
+    } else {
+        index + 1
+    };
+    rules.swap(index, other);
+    store_highlights(app, rules, other);
+}
+
+fn store_highlights(app: &mut App, rules: Vec<config::HighlightRule>, cursor: usize) {
+    let saved =
+        crate::configdb::ConfigDb::open().and_then(|db| config::save_highlights(&db, &rules));
+    if saved.is_ok() {
+        app.config.highlights = rules;
+        let items = highlight_items(&app.config.highlights);
+        if let Some(menu) = highlight_menu_mut(app) {
+            menu.replace_items(items);
+            if menu.items.is_empty() {
+                menu.cursor = 0;
+            } else if cursor < menu.items.len() {
+                menu.cursor = cursor;
+            }
+        }
+    }
+    if let Some(menu) = highlight_menu_mut(app) {
+        menu.highlight_insert = false;
+    }
+}
+
+fn highlight_menu(app: &App) -> Option<&VMenu> {
+    app.modal.iter().find_map(|modal| match modal {
+        Modal::List(menu) if menu.id == "opt.highlight" => Some(menu),
+        _ => None,
+    })
+}
+
+fn highlight_menu_mut(app: &mut App) -> Option<&mut VMenu> {
+    app.modal.iter_mut().find_map(|modal| match modal {
+        Modal::List(menu) if menu.id == "opt.highlight" => Some(menu),
+        _ => None,
+    })
+}
+
+fn selected_highlight(app: &App) -> Option<usize> {
+    let menu = highlight_menu(app)?;
+    let item = menu.items.get(menu.cursor)?;
+    if item.separator || item.disabled || item.hidden || item.id.is_empty() {
+        return None;
+    }
+    item.id.parse().ok()
 }
 
 fn assoc_menu(app: &mut App) {
@@ -845,6 +1016,7 @@ pub fn on_done(app: &mut App, done: Done) {
         Done::Ask { id, button } => on_ask(app, &id, button),
         Done::Mask { cmd } => mask_group_command(app, cmd),
         Done::Mode { cmd } => panel_mode_command(app, cmd),
+        Done::Highlight { cmd } => highlight_command(app, cmd),
         Done::Form {
             id,
             texts,
@@ -856,6 +1028,11 @@ pub fn on_done(app: &mut App, done: Done) {
                 if id == "opt.modes.edit" {
                     if let Some(menu) = modes_menu_mut(app) {
                         menu.modes_insert = false;
+                    }
+                }
+                if id == "opt.highlight.edit" {
+                    if let Some(menu) = highlight_menu_mut(app) {
+                        menu.highlight_insert = false;
                     }
                 }
                 return;
@@ -935,18 +1112,6 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
                 }
             }
         }
-        "hilight" => match item {
-            "add" => app.modal.push(Modal::Form(text_form(
-                "hilight.add",
-                "Highlight",
-                "mask fg   example *.log 8",
-                "*.log 8",
-                "&Add",
-                "&Cancel",
-            ))),
-            "clear" => app.config.highlights.clear(),
-            _ => {}
-        },
         "assoc" => match item {
             "add" => app.modal.push(Modal::Form(Form {
                 id: "assoc.add".into(),
@@ -1472,16 +1637,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_editor(&db);
             }
         }
-        "hilight.add" => {
-            if let Some((mask, fg)) = texts.first().and_then(|s| s.rsplit_once(' ')) {
-                if let Ok(fg) = fg.trim().parse::<u8>() {
-                    app.config.highlights.push(HighlightRule {
-                        mask: mask.trim().to_string(),
-                        fg,
-                    });
-                }
-            }
-        }
+        "opt.highlight.edit" => apply_highlight_edit(app, texts, checks),
         "assoc.add" => {
             let mask = texts.first().cloned().unwrap_or_default();
             let command = texts.get(1).cloned().unwrap_or_default();
