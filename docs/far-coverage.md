@@ -1142,7 +1142,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Options::ReadSortLayers`
 - [ ] `Options::SaveSortLayers`
 - [ ] `Options::Load`
-- [ ] `Options::Save`
+- [x] `Options::Save`
 - [ ] `Options::AdvancedConfigDlgProc`
 - [ ] `concat`
 - [ ] `Options::AdvancedConfig`

@@ -1888,6 +1888,8 @@ fn save_with(
         cfg.write_diz(db).map_err(|err| err.to_string())?;
         cfg.write_viewer(db).map_err(|err| err.to_string())?;
         cfg.write_editor(db).map_err(|err| err.to_string())?;
+        save_highlights(db, &cfg.highlights).map_err(|err| err.to_string())?;
+        cfg.write_colors(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1921,6 +1923,18 @@ impl Config {
             pal.panel = palette::s(fg, bg);
         }
         pal
+    }
+
+    /// A known scheme is `Colors` / `Scheme`. A set panel color is the `Panel.Text` blob.
+    /// This does not write `Scaffold` / `color_scheme`.
+    pub(crate) fn write_colors(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        if crate::colors::is_scheme(&self.color_scheme) {
+            db.set_string(COLOR_SCHEME_KEY, COLOR_SCHEME_NAME, &self.color_scheme)?;
+        }
+        if let Some((fg, bg)) = self.panel_text {
+            db.set_color("Panel.Text", &palette::index_color(fg, bg))?;
+        }
+        Ok(())
     }
 
     /// A stored scheme replaces the document. A missing row keeps the document value.
@@ -2757,6 +2771,64 @@ mod tests {
         assert!(stored.contains("both"));
         let file = String::from_utf8(crate::platform::fs::read_bytes(&path).unwrap()).unwrap();
         assert_eq!(file, stored);
+    }
+
+    #[test]
+    fn save_setup() {
+        let scratch = Scratch::new("setup");
+        let path = scratch.0.join("far.db");
+        let json = scratch.0.join("config.json");
+        let mut cfg = Config::default();
+        cfg.use_trash = false;
+        cfg.color_scheme = "black".into();
+        cfg.panel_text = Some((11, 4));
+        cfg.highlights = vec![super::HighlightRule {
+            mask: "*.log".into(),
+            fg: 10,
+            ..super::HighlightRule::default()
+        }];
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            save_with(Some(&db), &json, &cfg).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        assert!(
+            !db.get_bool("System", "DeleteToRecycleBin", true),
+            "DeleteToRecycleBin follows use_trash"
+        );
+        assert_eq!(
+            db.get_string(COLOR_SCHEME_KEY, COLOR_SCHEME_NAME).as_deref(),
+            Some("black")
+        );
+        assert_eq!(
+            db.get_string(SCAFFOLD_KEY, "color_scheme"),
+            None,
+            "the live scheme is Colors/Scheme, not the import snapshot"
+        );
+        assert_eq!(
+            db.get_color("Panel.Text").as_deref(),
+            Some(crate::palette::index_color(11, 4).as_slice())
+        );
+        let root = db
+            .child_key(0, "Highlight", false)
+            .unwrap()
+            .expect("Highlight");
+        let group = db
+            .child_key(root, "Group0", false)
+            .unwrap()
+            .expect("Group0");
+        assert_eq!(
+            db.get_value(group, "Mask"),
+            Some(StoredValue::Text("*.log".into()))
+        );
+        db.set_string(IMPORT_KEY, IMPORT_NAME, IMPORT_MARKER)
+            .unwrap();
+        let missing = scratch.0.join("not-yet.json");
+        save_with(Some(&db), &missing, &cfg).unwrap();
+        assert!(
+            !crate::platform::fs::exists(&missing),
+            "an imported database must not create config.json"
+        );
     }
 
     #[test]
