@@ -498,7 +498,11 @@ fn change_time(meta: &std::fs::Metadata) -> Option<SystemTime> {
         if secs < 0 {
             return None;
         }
-        return Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64));
+        let nanos = meta.ctime_nsec();
+        if !(0..1_000_000_000).contains(&nanos) {
+            return None;
+        }
+        return Some(SystemTime::UNIX_EPOCH + std::time::Duration::new(secs as u64, nanos as u32));
     }
     #[cfg(not(unix))]
     {
@@ -1122,6 +1126,19 @@ pub fn short_dos_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_change_time_preserves_native_nanoseconds() {
+        use std::os::unix::fs::MetadataExt;
+        let scratch = Scratch::new("ctime-precision");
+        let path = scratch.0.join("item");
+        std::fs::write(&path, b"a").unwrap();
+        let native = std::fs::metadata(&path).unwrap();
+        let expected = SystemTime::UNIX_EPOCH
+            + std::time::Duration::new(native.ctime() as u64, native.ctime_nsec() as u32);
+        assert_eq!(metadata(&path).unwrap().changed, Some(expected));
+    }
 
     #[test]
     fn short_name_fits_8_3() {
