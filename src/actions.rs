@@ -2255,7 +2255,7 @@ fn mask_menu_mut(app: &mut App) -> Option<&mut VMenu> {
 fn selected_mask_name(app: &App) -> Option<String> {
     let menu = mask_menu(app)?;
     let item = menu.items.get(menu.cursor)?;
-    if item.separator || item.disabled {
+    if item.separator || item.disabled || item.hidden {
         None
     } else {
         Some(item.id.clone())

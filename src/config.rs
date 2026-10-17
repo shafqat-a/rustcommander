@@ -4281,8 +4281,21 @@ mod tests {
         assert_eq!(only_mine.get_string("Masks", "temp"), None);
         assert_eq!(only_mine.get_string("Masks", "arc"), None);
 
+        // Do not call run_menu: that reads config_dir()/far.db through ConfigDb::open().
+        let listed = ConfigDb::open_at(&path).unwrap();
+        let rows = listed.list_strings("Masks").unwrap();
+        assert!(rows.iter().any(|(name, _)| name == "mine"));
+        let items = rows
+            .iter()
+            .map(|(name, value)| crate::widgets::VItem::item(name, value, ""))
+            .collect();
         let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
-        crate::actions::run_menu(&mut app, "opt.masks");
+        app.modal
+            .push(crate::widgets::Modal::List(crate::widgets::VMenu::new(
+                "opt.masks",
+                &crate::lang::msg("MMaskGroupTitle"),
+                items,
+            )));
         assert!(
             app.modal.iter().all(|modal| match modal {
                 crate::widgets::Modal::Ask(ask) => {
@@ -4450,6 +4463,49 @@ mod tests {
             sort.on_key(key(crate::keys::BaseKey::Insert)),
             crate::widgets::WidgetOut::Stay
         ));
+
+        let mut hidden = crate::widgets::VMenu::new(
+            "opt.masks",
+            &crate::lang::msg("MMaskGroupTitle"),
+            vec![
+                crate::widgets::VItem::item("mine", "mine", ""),
+                crate::widgets::VItem::item("arc", "arc", ""),
+            ],
+        );
+        hidden.apply_filter(&[true, true]);
+        assert!(hidden.items.iter().all(|item| item.hidden));
+        assert!(
+            matches!(
+                hidden.on_key(key(crate::keys::BaseKey::Delete)),
+                crate::widgets::WidgetOut::Stay
+            ),
+            "a filter that hides every row must not delete"
+        );
+        assert!(
+            matches!(
+                hidden.on_key(key(crate::keys::BaseKey::F(4))),
+                crate::widgets::WidgetOut::Stay
+            ),
+            "a filter that hides every row must not edit"
+        );
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.modal.push(crate::widgets::Modal::List(hidden));
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Mask {
+                cmd: crate::widgets::MaskCmd::Delete,
+            },
+        );
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Mask {
+                cmd: crate::widgets::MaskCmd::Edit,
+            },
+        );
+        assert!(
+            matches!(app.modal.last(), Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.masks"),
+            "hidden rows are not a selection"
+        );
 
         let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
         app.modal.push(crate::widgets::Modal::List(groups));

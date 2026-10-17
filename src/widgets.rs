@@ -246,7 +246,7 @@ impl VMenu {
 
     fn current_id(&self) -> Option<String> {
         let item = self.items.get(self.cursor)?;
-        if item.separator || item.disabled {
+        if item.separator || item.disabled || item.hidden {
             return None;
         }
         Some(item.id.clone())
