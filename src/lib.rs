@@ -7,6 +7,7 @@ pub mod colors;
 pub mod config;
 pub mod configdb;
 pub mod draw;
+pub mod dizlist;
 pub mod editor;
 pub mod filelist;
 pub mod filefilterparams;

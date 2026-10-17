@@ -317,6 +317,57 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// Replace a description file only after its complete byte stream has been prepared.
+/// The sibling temporary file keeps the rename on the same volume.
+pub fn replace_bytes(path: &Path, bytes: &[u8], set_hidden: bool) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("descript.ion");
+    let temp = parent.join(format!(".{name}.rustcommander-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let original = if exists(path) { Some(std::fs::metadata(path)?) } else { None };
+    let result = (|| {
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        output.write_all(bytes)?;
+        output.sync_all()?;
+        drop(output);
+        if let Some(meta) = &original { std::fs::set_permissions(&temp, meta.permissions())?; }
+        replace_file(&temp, path)?;
+        if set_hidden && super::security::hidden_is_attribute() {
+            let mut attrs = get_file_attributes(path)?;
+            attrs.hidden = true;
+            set_file_attributes(path, &attrs)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temp); }
+    result
+}
+
+#[cfg(not(windows))]
+fn replace_file(temp: &Path, path: &Path) -> io::Result<()> { std::fs::rename(temp, path) }
+
+#[cfg(windows)]
+fn replace_file(temp: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    if !exists(path) { return std::fs::rename(temp, path); }
+    let permissions = std::fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        let mut writable = permissions.clone();
+        writable.set_readonly(false);
+        std::fs::set_permissions(path, writable)?;
+    }
+    let old = wide(path); let new = wide(temp);
+    let ok = unsafe { ReplaceFileW(old.as_ptr(), new.as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null()) };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        let _ = std::fs::set_permissions(path, permissions);
+        Err(error)
+    } else { Ok(()) }
+}
+
 pub fn file_len(path: &Path) -> io::Result<u64> {
     Ok(std::fs::metadata(path)?.len())
 }
