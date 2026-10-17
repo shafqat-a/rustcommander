@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use unicode_width::UnicodeWidthStr;
 
 use crate::archive;
 use crate::config::{SortBy, SortLayer, SortOrder, default_sort_layers};
@@ -194,6 +195,11 @@ pub struct PanelModeSettings {
     pub columns: Vec<PanelColumn>,
     pub status: Vec<PanelColumn>,
     pub full_screen: bool,
+    pub(crate) align_extensions: bool,
+    pub(crate) align_folder_extensions: bool,
+    pub(crate) folders_upper_case: bool,
+    pub(crate) files_lower_case: bool,
+    pub(crate) upper_to_lower_case: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -268,6 +274,11 @@ impl PanelModeSettings {
             columns,
             status,
             full_screen,
+            align_extensions: id != 2 && id != 4,
+            align_folder_extensions: false,
+            folders_upper_case: false,
+            files_lower_case: false,
+            upper_to_lower_case: false,
         }
     }
 
@@ -562,6 +573,11 @@ impl FileList {
                 || !saved.status_column_titles.is_empty()
             {
                 settings.full_screen = saved.flags & 1 != 0;
+                settings.align_extensions = saved.flags & 2 != 0;
+                settings.align_folder_extensions = saved.flags & 4 != 0;
+                settings.folders_upper_case = saved.flags & 8 != 0;
+                settings.files_lower_case = saved.flags & 32 != 0;
+                settings.upper_to_lower_case = saved.flags & 64 != 0;
             }
         }
         settings
@@ -1007,6 +1023,64 @@ impl FileList {
         }
         text
     }
+
+    pub(crate) fn formatted_column_text(
+        &self,
+        entry: &Entry,
+        col: &PanelColumn,
+        width: usize,
+        status: bool,
+        settings: &PanelModeSettings,
+    ) -> String {
+        if col.kind != Col::Name {
+            return self.column_text(entry, col, !status);
+        }
+        let mut text = self.column_text(entry, col, false);
+        if !status {
+            if entry.info.is_dir {
+                if settings.folders_upper_case {
+                    text = text.to_uppercase();
+                }
+            } else if settings.files_lower_case
+                || (settings.upper_to_lower_case && !case_is_mixed(&text))
+            {
+                text = text.to_lowercase();
+            }
+        }
+        let mark_width = if !status && col.flags.mark { 2 } else { 0 };
+        let name_width = width.saturating_sub(mark_width);
+        let align = if entry.info.is_dir {
+            settings.align_folder_extensions
+        } else {
+            settings.align_extensions
+        };
+        if !status
+            && align
+            && !col.flags.right_align
+            && UnicodeWidthStr::width(text.as_str()) <= name_width
+        {
+            if let Some((stem, ext)) = text.rsplit_once('.') {
+                let extension = format!(".{ext}");
+                if !stem.is_empty() && extension.len() > 1 && !extension.contains(' ') {
+                    let stem_width = UnicodeWidthStr::width(stem);
+                    let ext_width = UnicodeWidthStr::width(ext);
+                    if stem_width + ext_width <= name_width {
+                        let gap = name_width.saturating_sub(stem_width + ext_width.max(3));
+                        let after = name_width.saturating_sub(stem_width + gap + ext_width);
+                        text = format!("{stem}{}{ext}{}", " ".repeat(gap), " ".repeat(after));
+                    }
+                }
+            }
+        }
+        if mark_width != 0 {
+            text = format!("{} {text}", if entry.selected { '√' } else { ' ' });
+        }
+        text
+    }
+}
+
+fn case_is_mixed(name: &str) -> bool {
+    name.chars().any(char::is_uppercase) && name.chars().any(char::is_lowercase)
 }
 
 fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
@@ -1443,6 +1517,11 @@ mod tests {
             ],
             status: Vec::new(),
             full_screen: false,
+            align_extensions: false,
+            align_folder_extensions: false,
+            folders_upper_case: false,
+            files_lower_case: false,
+            upper_to_lower_case: false,
         };
         assert_eq!(pair.layout(88).stripes, 2);
         assert_eq!(pair.layout(88).columns_per_stripe, 2);
@@ -1526,6 +1605,76 @@ mod tests {
         list.position_on("example.txt");
         let text = list.plain_string(list.cursor).unwrap();
         assert_eq!(text, "example12 345");
+    }
+
+    #[test]
+    fn builtin_and_saved_name_flags_follow_far_modes() {
+        for id in [0, 1, 3, 5, 6, 7, 8, 9] {
+            assert!(PanelModeSettings::builtin(id).align_extensions, "mode {id}");
+        }
+        for id in [2, 4] {
+            assert!(
+                !PanelModeSettings::builtin(id).align_extensions,
+                "mode {id}"
+            );
+        }
+        let scratch = Scratch::new("mode-flags");
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        let file = synthetic("Mixed.TXT", 1, false, None, &scratch.0);
+        let folder = synthetic("Folder.Test", 0, true, None, &scratch.0);
+        list.mode = 3;
+        let name = PanelColumn {
+            kind: Col::Name,
+            width: ColumnWidth::Fixed(16),
+            flags: ColumnFlags::default(),
+        };
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed        TXT"
+        );
+        list.mode = 1;
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed        TXT"
+        );
+        list.mode = 2;
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+        list.mode = 4;
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+        list.opt.panel_modes = vec![crate::config::PanelMode::default(); 10];
+        list.opt.panel_modes[4] =
+            crate::config::PanelMode::from_form(&[], &[false, true, true, true, true, true]);
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "mixed        txt"
+        );
+        assert_eq!(
+            list.formatted_column_text(&folder, &name, 16, false, &list.panel_mode()),
+            "FOLDER      TEST"
+        );
+        list.opt.panel_modes[4] =
+            crate::config::PanelMode::from_form(&[], &[false, false, false, false, false, true]);
+        let upper = synthetic("UPPER.TXT", 1, false, None, &scratch.0);
+        assert_eq!(
+            list.formatted_column_text(&upper, &name, 16, false, &list.panel_mode()),
+            "upper.txt"
+        );
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+        list.mode = 3;
+        list.opt.panel_modes[3] = crate::config::PanelMode::from_form(&[], &[]);
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
     }
 
     struct Scratch(PathBuf);

@@ -19,6 +19,8 @@ pub fn on_input(app: &mut App, input: Input) {
         Input::Resize(w, h) => {
             app.cols = w;
             app.rows = h;
+            ensure_file_visible(app, SideId::Left);
+            ensure_file_visible(app, SideId::Right);
         }
         Input::Paste(text) => paste(app, &text),
         Input::Mouse(mouse) => {
@@ -503,6 +505,7 @@ fn panel_key(app: &mut App, key: Key) {
             app.fast.push(c.to_ascii_lowercase());
             let prefix = app.fast.clone();
             app.active_side_mut().files.jump_prefix(&prefix);
+            ensure_active_file_visible(app);
         }
         (false, false, false, BaseKey::Tab) => {
             if app.config.tab_complete && !app.cmdline.is_empty() {
@@ -579,6 +582,7 @@ fn panel_key(app: &mut App, key: Key) {
             {
                 let rows = page.max(1);
                 app.active_side_mut().files.move_by(-(rows as isize));
+                ensure_active_file_visible(app);
             } else if app.active_side().view == PanelView::Tree {
                 app.active_side_mut().tree.toggle();
             } else {
@@ -592,6 +596,7 @@ fn panel_key(app: &mut App, key: Key) {
             {
                 let rows = page.max(1);
                 app.active_side_mut().files.move_by(rows as isize);
+                ensure_active_file_visible(app);
             } else if app.active_side().view == PanelView::Tree {
                 app.active_side_mut().tree.toggle();
             } else {
@@ -603,6 +608,7 @@ fn panel_key(app: &mut App, key: Key) {
             let files = &mut app.active_side_mut().files;
             if files.toggle_select(folders) {
                 files.move_by(1);
+                ensure_active_file_visible(app);
             }
         }
         (false, false, false, BaseKey::Delete) if app.cmdline.is_empty() => {
@@ -671,6 +677,7 @@ fn jump_ends(app: &mut App, home: bool) {
             let n = app.active_side().files.len_view();
             if n > 0 {
                 app.active_side_mut().files.cursor = if home { 0 } else { n - 1 };
+                ensure_active_file_visible(app);
             }
         }
     }
@@ -977,6 +984,53 @@ mod mode_tests {
         let rows = panel_page(&app);
         assert!(app.left.files.cursor >= app.left.files.scroll);
         assert!(app.left.files.cursor < app.left.files.scroll + rows * panel_stripes(&app));
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn horizontal_keys_end_and_resize_keep_cursor_in_painted_stripes() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-viewport-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(2);
+        let visible = |app: &App| {
+            let rect = draw::layout(app, Rect::new(0, 0, app.cols, app.rows))
+                .left
+                .unwrap();
+            let rows = draw::file_rows(rect, &app.config.panel);
+            let stripes = app
+                .left
+                .files
+                .columns_count(rect.width.saturating_sub(2) as usize);
+            app.left.files.cursor >= app.left.files.scroll
+                && app.left.files.cursor < app.left.files.scroll + rows * stripes
+        };
+        let key = |base| {
+            Input::Key(Key {
+                base,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            })
+        };
+        for _ in 0..3 {
+            on_input(&mut app, key(BaseKey::Right));
+        }
+        assert!(visible(&app), "Right moved past the visible stripes");
+        on_input(&mut app, key(BaseKey::End));
+        assert!(visible(&app), "End moved past the visible stripes");
+        on_input(&mut app, Input::Resize(35, 9));
+        assert!(visible(&app), "resize left the cursor outside the viewport");
         fs::remove_tree(&dir).unwrap();
     }
 }

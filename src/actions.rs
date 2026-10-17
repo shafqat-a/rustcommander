@@ -22,6 +22,81 @@ pub fn menu_bar(app: &mut App) {
     app.modal.push(Modal::Menu(menus::main_menu(app)));
 }
 
+fn save_panel_mode_and_refresh(
+    app: &mut App,
+    db: &crate::configdb::ConfigDb,
+    slot: config::PanelModeSlot,
+    mode: &config::PanelMode,
+) -> std::io::Result<()> {
+    config::save_panel_mode(db, slot, mode)?;
+    if matches!(slot, config::PanelModeSlot::Predefined(_)) {
+        app.config.panel_modes = (0..10)
+            .map(|id| config::load_panel_mode(db, config::PanelModeSlot::Predefined(id)))
+            .collect();
+        app.left.files.opt.panel_modes = app.config.panel_modes.clone();
+        app.right.files.opt.panel_modes = app.config.panel_modes.clone();
+        crate::input::ensure_file_visible(app, SideId::Left);
+        crate::input::ensure_file_visible(app, SideId::Right);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mode_live_tests {
+    use super::*;
+    use crate::configdb::ConfigDb;
+    use crate::platform::{env, fs};
+
+    #[test]
+    fn saving_predefined_mode_updates_both_live_panels_and_viewports() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-live-mode-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let db = ConfigDb::open_at(&dir.join("test.db")).unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.left.files.mode = 3;
+        app.right.files.mode = 3;
+        app.left.files.cursor = 30;
+        app.right.files.cursor = 30;
+        let mode = config::PanelMode::from_form(
+            &[
+                String::new(),
+                "N,N".into(),
+                String::new(),
+                "N".into(),
+                String::new(),
+            ],
+            &[true, false, false, false, false, false],
+        );
+        save_panel_mode_and_refresh(&mut app, &db, config::PanelModeSlot::Predefined(3), &mode)
+            .unwrap();
+        assert_eq!(app.config.panel_modes[3].column_titles, "N,N");
+        assert_eq!(app.left.files.panel_mode().columns.len(), 2);
+        assert_eq!(app.right.files.panel_mode().columns.len(), 2);
+        assert!(app.left.files.panel_mode().full_screen);
+        assert!(app.right.files.panel_mode().full_screen);
+        let rect = crate::draw::layout(&app, ratatui::layout::Rect::new(0, 0, app.cols, app.rows))
+            .left
+            .unwrap();
+        let rows = crate::draw::file_rows(rect, &app.config.panel);
+        let stripes = app
+            .left
+            .files
+            .columns_count(rect.width.saturating_sub(2) as usize);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + rows * stripes);
+        fs::remove_tree(&dir).unwrap();
+    }
+}
+
 pub fn run_menu(app: &mut App, id: &str) {
     app.last_menu = Some(id.to_string());
     if let Some(rest) = id.strip_prefix("left.") {
@@ -1582,14 +1657,15 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             if let Ok(db) = crate::configdb::ConfigDb::open() {
                 let saved = if insert {
                     config::custom_modes(&db).and_then(|modes| {
-                        config::save_panel_mode(
+                        save_panel_mode_and_refresh(
+                            app,
                             &db,
                             config::PanelModeSlot::Custom(modes.len()),
                             &mode,
                         )
                     })
                 } else if let Some(slot) = selected_mode_slot(app) {
-                    config::save_panel_mode(&db, slot, &mode)
+                    save_panel_mode_and_refresh(app, &db, slot, &mode)
                 } else {
                     Ok(())
                 };

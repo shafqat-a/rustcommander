@@ -3797,6 +3797,8 @@ mod tests {
         crate::platform::fs::create_dir(&dir).unwrap();
         crate::platform::fs::write_bytes(&dir.join("hello.txt"), b"hi").unwrap();
         let mut app = crate::state::App::fresh(dir.clone(), dir.clone());
+        app.left.files.mode = 4;
+        app.right.files.mode = 4;
         let area = ratatui::layout::Rect::new(0, 0, 100, 30);
         let mut buf = ratatui::buffer::Buffer::empty(area);
         crate::draw::render(&app, area, &mut buf);

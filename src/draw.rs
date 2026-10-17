@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::filelist::{Col, FileList};
 use crate::filemasks::Mask;
@@ -262,7 +262,7 @@ fn draw_files(
                 width: crate::filelist::ColumnWidth::Fixed(*width),
                 flags: layout.flags[column],
             };
-            let text = list.column_text(entry, &spec, true);
+            let text = list.formatted_column_text(entry, &spec, *width, false, &mode);
             let style = if column % layout.columns_per_stripe == 0 {
                 row_style(entry, current, rules, pal)
             } else if current {
@@ -283,7 +283,11 @@ fn draw_files(
                 rect.x + 1 + *offset as u16,
                 file_first_row(rect, panel) + row as u16,
                 *width as u16,
-                &pad_fit(&text, *width, right),
+                &if *kind == Col::Name {
+                    fit_name_cell(&text, *width, right)
+                } else {
+                    pad_fit(&text, *width, right)
+                },
                 style,
             );
         }
@@ -305,6 +309,11 @@ fn draw_files(
                 columns: status_cols,
                 status: Vec::new(),
                 full_screen: false,
+                align_extensions: false,
+                align_folder_extensions: false,
+                folders_upper_case: false,
+                files_lower_case: false,
+                upper_to_lower_case: false,
             }
             .layout(status_width);
             for (index, (kind, _, width)) in status_layout.columns.into_iter().enumerate() {
@@ -313,13 +322,17 @@ fn draw_files(
                     width: crate::filelist::ColumnWidth::Fixed(width),
                     flags: status_layout.flags[index],
                 };
-                let text = list.column_text(entry, &spec, false);
+                let text = list.formatted_column_text(entry, &spec, width, true, &mode);
                 interf::put_clip(
                     buf,
                     status_x,
                     status_y,
                     width as u16,
-                    &pad_fit(&text, width, spec.flags.right_align || kind != Col::Name),
+                    &if kind == Col::Name {
+                        fit_name_cell(&text, width, spec.flags.right_align)
+                    } else {
+                        pad_fit(&text, width, spec.flags.right_align || kind != Col::Name)
+                    },
                     pal.panel_total,
                 );
                 status_x = status_x.saturating_add(width as u16 + 1);
@@ -1168,6 +1181,28 @@ pub fn side_of(id: SideId) -> &'static str {
     }
 }
 
+fn fit_name_cell(text: &str, width: usize, align_right: bool) -> String {
+    if !align_right || UnicodeWidthStr::width(text) <= width {
+        return pad_fit(text, width, align_right);
+    }
+    let mut suffix = Vec::new();
+    let mut used = 0;
+    for ch in text.chars().rev() {
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + char_width > width {
+            break;
+        }
+        used += char_width;
+        suffix.push(ch);
+    }
+    suffix.reverse();
+    format!(
+        "{}{}",
+        " ".repeat(width - used),
+        suffix.into_iter().collect::<String>()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1188,6 +1223,57 @@ mod tests {
     }
 
     #[test]
+    fn right_aligned_name_clipping_keeps_unicode_suffix() {
+        assert_eq!(fit_name_cell("prefix-界尾.txt", 8, true), "界尾.txt");
+        assert_eq!(fit_name_cell("abcdef", 4, true), "cdef");
+    }
+
+    #[test]
+    fn status_and_saved_right_name_cells_render_filename_tail() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-name-tail-{n}"));
+        fs::create_dir(&dir).unwrap();
+        let filename = "very-long-prefix-界尾.txt";
+        fs::write_bytes(&dir.join(filename), b"x").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        app.left.files.mode = 3;
+        app.left.files.position_on(filename);
+        let area = Rect::new(0, 0, 22, 15);
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let rect = layout(&app, area).left.unwrap();
+        let status = (1..rect.width - 1)
+            .map(|x| buf.cell((x, rect.y + rect.height - 3)).unwrap().symbol())
+            .collect::<String>();
+        assert!(status.contains("界 尾 .txt"), "{status:?}");
+        assert!(!status.contains("very-long"), "{status:?}");
+
+        let mode = crate::config::PanelMode::from_form(
+            &[
+                String::new(),
+                "NR".into(),
+                "8".into(),
+                "NR".into(),
+                "8".into(),
+            ],
+            &[],
+        );
+        app.left.files.opt.panel_modes = vec![crate::config::PanelMode::default(); 10];
+        app.left.files.opt.panel_modes[3] = mode;
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let row = (1..rect.width - 1)
+            .map(|x| buf.cell((x, rect.y + 3)).unwrap().symbol())
+            .collect::<String>();
+        assert!(row.contains("界 尾 .txt"), "{row:?}");
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
     fn fresh_panel_shows_file_and_help() {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1197,7 +1283,9 @@ mod tests {
         let _ = fs::remove_tree(&dir);
         fs::create_dir(&dir).unwrap();
         fs::write_bytes(&dir.join("hello.txt"), b"hi").unwrap();
-        let app = App::fresh(dir.clone(), dir.clone());
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.left.files.mode = 4;
+        app.right.files.mode = 4;
         let area = Rect::new(0, 0, 100, 30);
         let mut buf = Buffer::empty(area);
         render(&app, area, &mut buf);
