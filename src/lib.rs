@@ -9,6 +9,7 @@ pub mod configdb;
 pub mod draw;
 pub mod editor;
 pub mod filelist;
+pub mod filefilterparams;
 pub mod filemasks;
 pub mod findfile;
 pub mod helptext;
