@@ -5,6 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 
+pub fn now() -> SystemTime { SystemTime::now() }
+
 pub fn format_stamp(t: Option<SystemTime>) -> String {
     match to_local(t) {
         Some(dt) => dt.format("%d.%m.%y %H:%M").to_string(),

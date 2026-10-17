@@ -1169,35 +1169,34 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
 }
 
 fn sort_pick(app: &mut App, item: &str) {
+    let mode = match item {
+        "name" => Some(SortBy::Name), "nameonly" => Some(SortBy::NameOnly),
+        "ext" => Some(SortBy::Ext), "write" => Some(SortBy::Write),
+        "create" => Some(SortBy::Create), "access" => Some(SortBy::Access),
+        "change" => Some(SortBy::Change), "size" => Some(SortBy::Size),
+        "unsorted" => Some(SortBy::Unsorted), "description" => Some(SortBy::Description),
+        "owner" => Some(SortBy::Owner), "allocation" => Some(SortBy::Allocation),
+        "links" => Some(SortBy::Links), "streams" => Some(SortBy::Streams),
+        "streamssize" => Some(SortBy::StreamsSize), _ => None,
+    };
+    if let Some(mode) = mode { app.set_sort(mode); return; }
     match item {
-        "name" | "ext" | "write" | "create" | "access" | "size" | "unsorted" | "owner"
-        | "reverse" => {
+        "reverse" => {
             let files = &mut app.active_side_mut().files;
-            match item {
-                "name" => files.opt.sort = SortBy::Name,
-                "ext" => files.opt.sort = SortBy::Ext,
-                "write" => files.opt.sort = SortBy::Write,
-                "create" => files.opt.sort = SortBy::Create,
-                "access" => files.opt.sort = SortBy::Access,
-                "size" => files.opt.sort = SortBy::Size,
-                "unsorted" => files.opt.sort = SortBy::Unsorted,
-                "owner" => files.opt.sort = SortBy::Owner,
-                "reverse" => files.opt.reverse = !files.opt.reverse,
-                _ => {}
-            }
-            files.rebuild_view();
+            files.change_sort_order(!files.opt.reverse);
         }
         "dirs" => {
-            app.config.dirs_first = !app.config.dirs_first;
-            app.apply_shared_flags();
+            let files = &mut app.active_side_mut().files;
+            files.change_directories_first(!files.opt.dirs_first);
         }
         "selected" => {
-            app.config.select_on_top = !app.config.select_on_top;
-            app.apply_shared_flags();
+            let files = &mut app.active_side_mut().files;
+            files.set_selected_first_mode(!files.opt.selected_first);
         }
         "groups" => {
-            app.config.sort_groups = !app.config.sort_groups;
-            app.apply_shared_flags();
+            let files = &mut app.active_side_mut().files;
+            files.opt.group_sort = !files.opt.group_sort;
+            files.rebuild_view();
         }
         _ => {}
     }

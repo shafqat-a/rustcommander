@@ -408,9 +408,24 @@ fn row_style(
 fn sort_col(list: &FileList) -> Option<Col> {
     use crate::config::SortBy;
     match list.opt.sort {
-        SortBy::Name | SortBy::Ext | SortBy::Unsorted => Some(Col::Name),
+        SortBy::Name
+        | SortBy::NameOnly
+        | SortBy::Ext
+        | SortBy::Unsorted
+        | SortBy::Streams
+        | SortBy::StreamsSize => Some(Col::Name),
+        SortBy::Description => Some(Col::Desc),
+        SortBy::Links => Some(Col::Links),
         SortBy::Size => Some(Col::Size),
-        SortBy::Write => Some(Col::Write),
+        SortBy::Allocation => Some(Col::Alloc),
+        SortBy::Write | SortBy::Change => {
+            let mode = list.panel_mode();
+            if mode.columns.iter().any(|c| c.kind == Col::Write) {
+                Some(Col::Write)
+            } else {
+                Some(Col::Date)
+            }
+        }
         SortBy::Create => Some(Col::Create),
         SortBy::Access => Some(Col::Access),
         SortBy::Owner => Some(Col::Owner),
@@ -1408,6 +1423,36 @@ mod tests {
         assert!(text.lines().nth(3).unwrap().contains("√ item"), "{text}");
         let status = text.lines().nth((panel.height - 3) as usize).unwrap();
         assert!(status.ends_with("item║"), "{status}");
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn sorted_date_and_description_headers_follow_visible_columns() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-sort-title-{n}"));
+        fs::create_dir(&dir).unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        let area = Rect::new(0, 0, 100, 15);
+        app.left.files.set_view_mode(3);
+        app.left.files.opt.sort = crate::config::SortBy::Write;
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        assert!(buffer_text(&buf).lines().nth(1).unwrap().contains("Date↓"));
+        app.left.files.set_view_mode(7);
+        app.left.files.opt.sort = crate::config::SortBy::Description;
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        assert!(
+            buffer_text(&buf)
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains("Description↓")
+        );
         fs::remove_tree(&dir).unwrap();
     }
 }

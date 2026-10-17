@@ -16,6 +16,14 @@ pub struct Config {
     pub right_sort: SortBy,
     pub left_reverse: bool,
     pub right_reverse: bool,
+    #[serde(skip, default = "default_all_sort_layers")]
+    pub sort_layers: Vec<Vec<SortLayer>>,
+    #[serde(skip)]
+    pub sort_group_rules: Vec<crate::filefilterparams::FileFilterParams>,
+    #[serde(skip, default = "default_panel_sort_flags")]
+    pub left_sort_flags: (bool, bool, bool),
+    #[serde(skip, default = "default_panel_sort_flags")]
+    pub right_sort_flags: (bool, bool, bool),
     pub left_hidden: bool,
     pub right_hidden: bool,
     pub split: u16,
@@ -104,14 +112,21 @@ pub struct Config {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortBy {
+    Unsorted,
     Name,
     Ext,
     Write,
     Create,
     Access,
     Size,
-    Unsorted,
+    Description,
     Owner,
+    Allocation,
+    Links,
+    Streams,
+    StreamsSize,
+    NameOnly,
+    Change,
 }
 
 impl SortBy {
@@ -124,10 +139,47 @@ impl SortBy {
             Self::Access => "Access time",
             Self::Size => "Size",
             Self::Unsorted => "Unsorted",
+            Self::Description => "Description",
             Self::Owner => "Owner",
+            Self::Allocation => "Allocated size",
+            Self::Links => "Hard-link count",
+            Self::Streams => "Stream count",
+            Self::StreamsSize => "Streams size",
+            Self::NameOnly => "Name only",
+            Self::Change => "Change time",
         }
     }
+
+    pub const ALL: [Self; 15] = [Self::Unsorted, Self::Name, Self::Ext, Self::Write, Self::Create, Self::Access, Self::Size, Self::Description, Self::Owner, Self::Allocation, Self::Links, Self::Streams, Self::StreamsSize, Self::NameOnly, Self::Change];
+
+    pub fn default_descending(self) -> bool {
+        matches!(self, Self::Write | Self::Create | Self::Access | Self::Size | Self::Allocation | Self::Links | Self::Streams | Self::StreamsSize | Self::Change)
+    }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortOrder { Keep, Ascend, Descend }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortLayer { pub by: SortBy, pub order: SortOrder }
+
+pub fn default_sort_layers(mode: SortBy) -> Vec<SortLayer> {
+    use SortBy::*;
+    use SortOrder::*;
+    let first = SortLayer { by: mode, order: if mode.default_descending() { Descend } else { Ascend } };
+    let mut result = vec![first];
+    match mode {
+        Ext => result.push(SortLayer { by: NameOnly, order: Ascend }),
+        NameOnly => result.push(SortLayer { by: Ext, order: Ascend }),
+        Unsorted | Name => {},
+        _ => result.push(SortLayer { by: Name, order: Ascend }),
+    }
+    if mode != Unsorted { result.push(SortLayer { by: Unsorted, order: Ascend }); }
+    result
+}
+
+fn default_all_sort_layers() -> Vec<Vec<SortLayer>> { SortBy::ALL.into_iter().map(default_sort_layers).collect() }
+fn default_panel_sort_flags() -> (bool, bool, bool) { (true, false, false) }
 
 /// One file-highlight rule. `fg` is the normal-color foreground.
 /// Mark and continue-processing are not part of the JSON document.
@@ -1681,6 +1733,60 @@ fn clamp_color_index(value: i64) -> u8 {
 
 const COLOR_SCHEME_KEY: &str = "Colors";
 const COLOR_SCHEME_NAME: &str = "Scheme";
+const SORT_LAYERS_KEY: &str = "Panel.SortLayers";
+
+impl Config {
+    pub fn read_panel_sort_state(&mut self, db: &crate::configdb::ConfigDb) {
+        for (key, sort, reverse, flags) in [
+            ("Panel.Left", &mut self.left_sort, &mut self.left_reverse, &mut self.left_sort_flags),
+            ("Panel.Right", &mut self.right_sort, &mut self.right_reverse, &mut self.right_sort_flags),
+        ] {
+            let index = db.get_i64(key, "SortMode", *sort as i64);
+            if let Some(mode) = SortBy::ALL.get(index as usize) { *sort = *mode; }
+            *reverse = db.get_bool(key, "ReverseSortOrder", *reverse);
+            flags.0 = db.get_bool(key, "DirectoriesFirst", flags.0);
+            flags.1 = db.get_bool(key, "SelectedFirst", flags.1);
+            flags.2 = db.get_bool(key, "SortGroups", flags.2);
+        }
+    }
+
+    pub fn write_panel_sort_state(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        for (key, sort, reverse, flags) in [
+            ("Panel.Left", self.left_sort, self.left_reverse, self.left_sort_flags),
+            ("Panel.Right", self.right_sort, self.right_reverse, self.right_sort_flags),
+        ] {
+            db.set_i64(key, "SortMode", sort as i64)?;
+            db.set_bool(key, "ReverseSortOrder", reverse)?;
+            db.set_bool(key, "DirectoriesFirst", flags.0)?;
+            db.set_bool(key, "SelectedFirst", flags.1)?;
+            db.set_bool(key, "SortGroups", flags.2)?;
+        }
+        Ok(())
+    }
+
+    pub fn read_sort_layers(&mut self, db: &crate::configdb::ConfigDb) {
+        for (index, layers) in self.sort_layers.iter_mut().enumerate() {
+            let Some(text) = db.get_string(SORT_LAYERS_KEY, &index.to_string()) else { continue };
+            let parsed: Vec<_> = text.split_whitespace().filter_map(|token| {
+                let (sort, order) = token.split_once(":O")?;
+                let mode = SortBy::ALL.get(sort.strip_prefix('S')?.parse::<usize>().ok()?)?;
+                let order = match order.parse::<u8>().ok()? { 1 => SortOrder::Keep, 2 => SortOrder::Ascend, 3 => SortOrder::Descend, _ => return None };
+                Some(SortLayer { by: *mode, order })
+            }).collect();
+            if !parsed.is_empty() { *layers = parsed; }
+        }
+    }
+
+    pub fn write_sort_layers(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        for (index, layers) in self.sort_layers.iter().enumerate() {
+            let default = default_sort_layers(SortBy::ALL[index]);
+            if *layers == default { db.delete_string(SORT_LAYERS_KEY, &index.to_string())?; continue; }
+            let text = layers.iter().map(|layer| format!("S{}:O{}", layer.by as usize, match layer.order { SortOrder::Keep => 1, SortOrder::Ascend => 2, SortOrder::Descend => 3 })).collect::<Vec<_>>().join(" ");
+            db.set_string(SORT_LAYERS_KEY, &index.to_string(), &text)?;
+        }
+        Ok(())
+    }
+}
 
 fn set_read_only_bit(lock: i64, bit: i64, on: bool) -> i64 {
     if on {
@@ -1706,6 +1812,10 @@ impl Default for Config {
             right_sort: SortBy::Name,
             left_reverse: false,
             right_reverse: false,
+            sort_layers: SortBy::ALL.into_iter().map(default_sort_layers).collect(),
+            sort_group_rules: Vec::new(),
+            left_sort_flags: (true, false, false),
+            right_sort_flags: (true, false, false),
             left_hidden: false,
             right_hidden: false,
             split: 50,
@@ -1801,9 +1911,14 @@ fn document_from_path(path: &Path) -> Option<(String, Config)> {
 
 fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     let mut cfg = load_document(db, path);
+    cfg.left_sort_flags = (cfg.dirs_first, cfg.select_on_top, cfg.sort_groups);
+    cfg.right_sort_flags = cfg.left_sort_flags;
     if let Some(db) = db {
         cfg.read_system(db);
         cfg.read_panel(db);
+        cfg.read_sort_layers(db);
+        cfg.read_panel_sort_state(db);
+        cfg.sort_group_rules = crate::filelist::read_sort_group_rules(db);
         cfg.read_tree(db);
         cfg.read_interface(db);
         cfg.read_language(db);
@@ -1883,6 +1998,8 @@ fn save_with(
         .map_err(|err| err.to_string())?;
         cfg.write_system(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
+        cfg.write_sort_layers(db).map_err(|err| err.to_string())?;
+        cfg.write_panel_sort_state(db).map_err(|err| err.to_string())?;
         cfg.write_tree(db).map_err(|err| err.to_string())?;
         cfg.write_interface(db).map_err(|err| err.to_string())?;
         cfg.write_language(db).map_err(|err| err.to_string())?;

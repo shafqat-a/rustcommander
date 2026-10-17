@@ -3110,7 +3110,7 @@ Check it only after a Rust test locks that function's behavior.
 ## `old/far/filelist.cpp`
 
 - [ ] `order_indicator`
-- [ ] `default_sort_layers`
+- [x] `default_sort_layers`
 - [ ] `to_fat_write_time`
 - [ ] `to_whole_seconds`
 - [ ] `compare_fat_write_time`
@@ -3150,7 +3150,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `m_IgnorePaths`
 - [ ] `operator`
 - [ ] `compare`
-- [ ] `FileList::SortFileList`
+- [x] `FileList::SortFileList`
 - [ ] `FileList::SendKeyToPlugin`
 - [ ] `FileList::GetPluginInfo`
 - [ ] `FileList::VMProcess`
@@ -3173,10 +3173,10 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FarKeyToInputRecord`
 - [ ] `FileList::MoveToMouse`
 - [ ] `FileList::SetViewMode`
-- [ ] `FileList::ApplySortMode`
-- [ ] `FileList::SetSortMode`
+- [x] `FileList::ApplySortMode`
+- [x] `FileList::SetSortMode`
 - [ ] `FileList::SetCustomSortMode`
-- [ ] `FileList::ChangeDirectoriesFirst`
+- [x] `FileList::ChangeDirectoriesFirst`
 - [ ] `FileList::OnSortingChange`
 - [ ] `FileList::InitCurDir`
 - [ ] `FileList::GoToFile`
@@ -3222,7 +3222,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `std::back_inserter`
 - [ ] `Run`
 - [ ] `AddItem`
-- [ ] `FileList::SelectSortMode`
+- [x] `FileList::SelectSortMode`
 - [ ] `emplace_back`
 - [ ] `SetCustomSortMode`
 - [ ] `FileList::DeleteDiz`
@@ -3242,8 +3242,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::PushFilePlugin`
 - [ ] `FileList::SetAndUpdateFilePlugin`
 - [ ] `FileList::ProcessCopyKeys`
-- [ ] `FileList::SetSelectedFirstMode`
-- [ ] `FileList::ChangeSortOrder`
+- [x] `FileList::SetSelectedFirstMode`
+- [x] `FileList::ChangeSortOrder`
 - [ ] `FileList::UpdateKeyBar`
 - [ ] `FileList::PluginPanelHelp`
 - [ ] `FileList::GetPluginPrefix`
@@ -3304,7 +3304,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `cend`
 - [ ] `FileList::ReadDiz`
 - [ ] `Read`
-- [ ] `FileList::ReadSortGroups`
+- [x] `FileList::ReadSortGroups`
 - [x] `FileList::FillParentPoint`
 - [ ] `FileList::UpdateHeight`
 - [ ] `FileList::DisplayObject`

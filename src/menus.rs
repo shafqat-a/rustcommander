@@ -194,24 +194,31 @@ fn options_tab() -> HTab {
 pub fn sort_menu(app: &App) -> VMenu {
     use crate::config::SortBy;
     let opt = &app.active_side().files.opt;
-    let item = |id: &str, label: &str, on: bool| VItem::item(id, label, "").check(on);
+    let item = |id: &str, label: &str, key: &str, on: bool| VItem::item(id, label, key).check(on);
     VMenu::new(
         "sort",
         "Sort by",
         vec![
-            item("name", "&Name", opt.sort == SortBy::Name),
-            item("ext", "E&xtension", opt.sort == SortBy::Ext),
-            item("write", "&Write time", opt.sort == SortBy::Write),
-            item("create", "&Creation time", opt.sort == SortBy::Create),
-            item("access", "&Access time", opt.sort == SortBy::Access),
-            item("size", "&Size", opt.sort == SortBy::Size),
-            item("unsorted", "&Unsorted", opt.sort == SortBy::Unsorted),
-            item("owner", "&Owner", opt.sort == SortBy::Owner),
+            item("name", "&Name", "Ctrl+F3", opt.sort == SortBy::Name),
+            item("nameonly", "Name &only", "", opt.sort == SortBy::NameOnly),
+            item("ext", "E&xtension", "Ctrl+F4", opt.sort == SortBy::Ext),
+            item("write", "&Write time", "Ctrl+F5", opt.sort == SortBy::Write),
+            item("size", "&Size", "Ctrl+F6", opt.sort == SortBy::Size),
+            item("unsorted", "&Unsorted", "Ctrl+F7", opt.sort == SortBy::Unsorted),
+            item("create", "&Creation time", "Ctrl+F8", opt.sort == SortBy::Create),
+            item("access", "&Access time", "Ctrl+F9", opt.sort == SortBy::Access),
+            item("change", "Chan&ge time", "", opt.sort == SortBy::Change),
+            item("description", "&Description", "Ctrl+F10", opt.sort == SortBy::Description),
+            item("owner", "&Owner", "Ctrl+F11", opt.sort == SortBy::Owner),
+            item("allocation", "&Allocated size", "", opt.sort == SortBy::Allocation),
+            item("links", "Hard-&link count", "", opt.sort == SortBy::Links),
+            item("streams", "S&tream count", "", opt.sort == SortBy::Streams),
+            item("streamssize", "Streams si&ze", "", opt.sort == SortBy::StreamsSize),
             VItem::sep(),
-            item("reverse", "&Reverse", opt.reverse),
-            item("dirs", "&Directories first", opt.dirs_first),
-            item("selected", "Selected &first", opt.selected_first),
-            item("groups", "Sort &groups", opt.group_sort),
+            item("reverse", "&Reverse", "", opt.reverse),
+            item("dirs", "&Directories first", "", opt.dirs_first),
+            item("selected", "Selected &first", "Shift+F12", opt.selected_first),
+            item("groups", "Sort &groups", "Shift+F11", opt.group_sort),
         ],
     )
 }

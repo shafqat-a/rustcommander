@@ -381,7 +381,7 @@ fn panel_key(app: &mut App, key: Key) {
         (true, false, false, BaseKey::F(7)) => app.set_sort(SortBy::Unsorted),
         (true, false, false, BaseKey::F(8)) => app.set_sort(SortBy::Create),
         (true, false, false, BaseKey::F(9)) => app.set_sort(SortBy::Access),
-        (true, false, false, BaseKey::F(10)) => actions::run_menu(app, "describe"),
+        (true, false, false, BaseKey::F(10)) => app.set_sort(SortBy::Description),
         (true, false, false, BaseKey::F(11)) => app.set_sort(SortBy::Owner),
         (true, false, false, BaseKey::F(12)) => {
             app.modal.push(Modal::List(crate::menus::sort_menu(app)))
@@ -390,12 +390,13 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, true, BaseKey::F(2)) => actions::run_menu(app, "extract"),
         (false, false, true, BaseKey::F(3)) => actions::run_menu(app, "arc"),
         (false, false, true, BaseKey::F(11)) => {
-            app.config.sort_groups = !app.config.sort_groups;
-            app.apply_shared_flags();
+            let files = &mut app.active_side_mut().files;
+            files.opt.group_sort = !files.opt.group_sort;
+            files.rebuild_view();
         }
         (false, false, true, BaseKey::F(12)) => {
-            app.config.select_on_top = !app.config.select_on_top;
-            app.apply_shared_flags();
+            let files = &mut app.active_side_mut().files;
+            files.set_selected_first_mode(!files.opt.selected_first);
         }
         (true, false, false, BaseKey::Char('u') | BaseKey::Char('U')) => {
             actions::run_menu(app, "swap")
