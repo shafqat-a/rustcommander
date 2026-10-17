@@ -686,6 +686,7 @@ impl Form {
         };
         if flipped {
             self.sync_autocomplete_modal();
+            self.sync_viewer_save_codepage();
         }
     }
 
@@ -710,6 +711,39 @@ impl Form {
             {
                 if label == &modal {
                     *disabled = !show_list;
+                }
+            }
+        }
+    }
+
+    /// Checked SavePos forces SaveCodepage on and disables it. Only `opt.viewer`.
+    fn sync_viewer_save_codepage(&mut self) {
+        if self.id != "opt.viewer" {
+            return;
+        }
+        let save_pos_label = crate::lang::msg("MViewConfigSavePos");
+        let save_cp_label = crate::lang::msg("MViewConfigSaveCodepage");
+        let save_pos = self.fields.iter().find_map(|field| match field {
+            Field::Check { label, value, .. } if label == &save_pos_label => Some(*value),
+            _ => None,
+        });
+        let Some(save_pos) = save_pos else {
+            return;
+        };
+        for field in &mut self.fields {
+            if let Field::Check {
+                label,
+                value,
+                disabled,
+            } = field
+            {
+                if label == &save_cp_label {
+                    if save_pos {
+                        *value = true;
+                        *disabled = true;
+                    } else {
+                        *disabled = false;
+                    }
                 }
             }
         }

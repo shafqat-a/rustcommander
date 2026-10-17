@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::keys::{BaseKey, Key};
 use crate::platform::fs;
 
-const TEXT_LIMIT: u64 = 8 * 1024 * 1024;
+/// Far's default `ZeroChar` (`·`) when `Visible0x00` is set. A clear flag draws a space.
+const VISIBLE_NUL: char = '\u{00B7}';
 
 #[derive(Clone, Debug)]
 pub struct Viewer {
@@ -16,6 +17,8 @@ pub struct Viewer {
     pub top: usize,
     pub left: usize,
     pub wrap: bool,
+    pub tab_size: i64,
+    pub visible_0x00: bool,
     pub hex: bool,
     pub hex_offset: u64,
     pub search: String,
@@ -54,17 +57,26 @@ pub enum ViewerOut {
 }
 
 impl Viewer {
-    pub fn open(path: &Path, wrap: bool) -> Result<Self, String> {
+    /// `wrap` is the live viewer wrap flag. `tab_size` and `visible_0x00` come from viewer settings.
+    /// File size does not select hex mode and does not refuse the text.
+    pub fn open(
+        path: &Path,
+        wrap: bool,
+        tab_size: i64,
+        visible_0x00: bool,
+    ) -> Result<Self, String> {
         let size = fs::file_len(path).map_err(|e| e.to_string())?;
         let mut v = Self {
             path: path.to_path_buf(),
             size,
             lines: Vec::new(),
-            truncated: size > TEXT_LIMIT,
+            truncated: false,
             top: 0,
             left: 0,
             wrap,
-            hex: size > TEXT_LIMIT,
+            tab_size,
+            visible_0x00,
+            hex: false,
             hex_offset: 0,
             search: String::new(),
             encoding: Encoding::Utf8,
@@ -75,23 +87,21 @@ impl Viewer {
     }
 
     pub fn load_text(&mut self) -> Result<(), String> {
-        if self.size > TEXT_LIMIT {
-            self.lines.clear();
-            self.truncated = true;
-            return Ok(());
-        }
         let bytes = fs::read_bytes(&self.path).map_err(|e| e.to_string())?;
         let text = match self.encoding {
-            Encoding::Utf8 => String::from_utf8_lossy(&bytes).to_string(),
+            Encoding::Utf8 => String::from_utf8_lossy(&bytes).into_owned(),
             Encoding::Latin1 => bytes.iter().map(|b| *b as char).collect(),
         };
+        let tab_size = self.tab_size;
+        let visible_0x00 = self.visible_0x00;
         self.lines = text
             .split('\n')
-            .map(|l| l.trim_end_matches('\r').to_string())
+            .map(|l| expand_line(l.trim_end_matches('\r'), tab_size, visible_0x00))
             .collect();
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
+        self.truncated = false;
         Ok(())
     }
 
@@ -248,4 +258,25 @@ impl Viewer {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| self.path.display().to_string())
     }
+}
+
+/// Tab stops, not a fixed run of spaces. A 0 byte stays on the line: a space, or `VISIBLE_NUL`.
+fn expand_line(line: &str, tab_size: i64, visible_0x00: bool) -> String {
+    let width = if tab_size >= 1 { tab_size as usize } else { 8 };
+    let mut out = String::with_capacity(line.len());
+    let mut col = 0usize;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let pad = width - (col % width);
+            out.extend(std::iter::repeat(' ').take(pad));
+            col += pad;
+        } else if ch == '\0' {
+            out.push(if visible_0x00 { VISIBLE_NUL } else { ' ' });
+            col += 1;
+        } else {
+            out.push(ch);
+            col += 1;
+        }
+    }
+    out
 }

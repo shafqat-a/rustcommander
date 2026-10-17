@@ -1090,7 +1090,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `Options::SetConfirmations`
 - [x] `Options::PluginsManagerSettings`
 - [x] `Options::SetDizConfig`
-- [ ] `Options::ViewerConfig`
+- [x] `Options::ViewerConfig`
 - [ ] `SetHandler`
 - [ ] `Options::EditorConfig`
 - [x] `Options::SetFolderInfoFiles`

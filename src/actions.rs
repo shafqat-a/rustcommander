@@ -129,12 +129,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.modes" => open_panel_modes(app),
         "opt.desc" => diz_settings(app),
         "opt.folderinfo" => folder_info_settings(app),
-        "opt.viewer" => flags(
-            app,
-            "opt.viewer",
-            "Viewer",
-            vec![("&Wrap lines", app.config.viewer_wrap)],
-        ),
+        "opt.viewer" => viewer_settings(app),
         "opt.editor" => editor_settings(app),
         "opt.codepage" => info(
             app,
@@ -214,7 +209,7 @@ pub fn view(app: &mut App) {
 }
 
 fn open_viewer(app: &mut App, path: &Path) {
-    match Viewer::open(path, app.config.viewer_wrap) {
+    match configured_viewer(app, path) {
         Ok(v) => {
             app.remember_view(path);
             app.screens.push(Screen::Viewer(v));
@@ -1315,7 +1310,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_system(&db);
             }
         }
-        "opt.viewer" => app.config.viewer_wrap = checks.first().copied().unwrap_or(false),
+        "opt.viewer" => {
+            app.config.viewer.apply_form(texts, checks);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_viewer(&db);
+            }
+        }
         "opt.editor" => {
             if let Some(n) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
                 app.config.editor_tab = n.clamp(1, 16);
@@ -2654,6 +2654,77 @@ fn plugins_manager_settings(app: &mut App) {
             check("MPluginsManagerEvenOne", plug.even_if_only_one_plugin),
             check("MPluginsManagerSFL", plug.set_find_list),
             check("MPluginsManagerPF", plug.prefix),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+/// `wrap` stays `config.viewer_wrap`. Tab size and visible NUL come from `Viewer` rows.
+pub(crate) fn configured_viewer(app: &App, path: &Path) -> Result<Viewer, String> {
+    Viewer::open(
+        path,
+        app.config.viewer_wrap,
+        app.config.viewer.tab_size,
+        app.config.viewer.visible_0x00,
+    )
+}
+
+fn viewer_settings(app: &mut App) {
+    let viewer = &app.config.viewer;
+    let check = |id: &str, value: bool, disabled: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+        disabled,
+    };
+    let save_codepage = if viewer.save_pos {
+        true
+    } else {
+        viewer.save_codepage
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.viewer".into(),
+        title: crate::lang::msg("MViewConfigTitle"),
+        warn: false,
+        width: 72,
+        fields: vec![
+            check("MViewConfigExternalF3", viewer.use_external_viewer, false),
+            Field::Label(crate::lang::msg("MViewConfigExternalCommand")),
+            edit_field(&viewer.external_viewer_name),
+            Field::Label(crate::lang::msg("MViewConfigInternal")),
+            check(
+                "MViewConfigPersistentSelection",
+                viewer.persistent_blocks,
+                false,
+            ),
+            edit_field(viewer.tab_size.to_string()),
+            Field::Label(crate::lang::msg("MViewConfigTabSize")),
+            check("MViewConfigArrows", viewer.show_arrows, false),
+            check("MViewConfigVisible0x00", viewer.visible_0x00, false),
+            check("MViewConfigScrollbar", viewer.show_scrollbar, false),
+            check("MViewConfigSavePos", viewer.save_pos, false),
+            check("MViewConfigSaveCodepage", save_codepage, viewer.save_pos),
+            check("MViewConfigSaveShortPos", viewer.save_short_pos, false),
+            edit_field(viewer.max_line_size.to_string()),
+            Field::Label(crate::lang::msg("MViewConfigMaxLineSize")),
+            check("MViewConfigSaveViewMode", viewer.save_view_mode, false),
+            check("MViewConfigSaveWrapMode", viewer.save_wrap_mode, false),
+            check("MViewConfigDetectDumpMode", viewer.detect_dump_mode, false),
+            check(
+                "MViewAutoDetectCodePage",
+                viewer.auto_detect_code_page,
+                false,
+            ),
+            Field::Label(crate::lang::msg("MViewConfigDefaultCodePage")),
+            edit_field(viewer.default_code_page.to_string()),
         ],
         buttons: vec![
             Button {

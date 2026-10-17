@@ -190,7 +190,7 @@ fn editor_key(app: &mut App, key: Key) -> bool {
                 _ => return true,
             };
             app.screens.pop();
-            if let Ok(v) = crate::viewer::Viewer::open(&path, app.config.viewer_wrap) {
+            if let Ok(v) = actions::configured_viewer(app, &path) {
                 app.screens.push(Screen::Viewer(v));
             }
         }
@@ -298,7 +298,7 @@ fn find_key(app: &mut App, key: Key) -> bool {
                 _ => None,
             };
             if let Some((path, false)) = hit {
-                if let Ok(v) = crate::viewer::Viewer::open(&path, app.config.viewer_wrap) {
+                if let Ok(v) = actions::configured_viewer(app, &path) {
                     app.screens.push(Screen::Viewer(v));
                 }
             }
@@ -324,7 +324,7 @@ fn switch_view_file(app: &mut App, next: bool) {
         return;
     };
     app.screens.pop();
-    if let Ok(v) = crate::viewer::Viewer::open(&path, app.config.viewer_wrap) {
+    if let Ok(v) = actions::configured_viewer(app, &path) {
         app.remember_view(&path);
         app.screens.push(Screen::Viewer(v));
         let files = &mut app.active_side_mut().files;

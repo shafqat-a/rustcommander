@@ -77,6 +77,9 @@ pub struct Config {
     /// Far `Descriptions` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub diz: DizSettings,
+    /// Far `Viewer` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub viewer: ViewerSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -176,6 +179,8 @@ pub(crate) const INTERFACE_COMPLETION_KEY: &str = "Interface.Completion";
 pub(crate) const PANEL_INFO_KEY: &str = "Panel.Info";
 /// Far `NKeyDescriptions` (`Descriptions`).
 pub(crate) const DESCRIPTIONS_KEY: &str = "Descriptions";
+/// Far `NKeyViewer` (`Viewer`).
+pub(crate) const VIEWER_KEY: &str = "Viewer";
 /// Far default `ListNames`.
 pub(crate) const DEFAULT_LIST_NAMES: &str = "Descript.ion,Files.bbs";
 /// Far default `System` / `FolderInfo`. The C++ field is `strFolderInfoFiles`.
@@ -1308,6 +1313,138 @@ impl DizSettings {
     }
 }
 
+/// Far `Viewer` rows behind Options → Viewer settings.
+/// Bools are 0 or 1. `SavePos` is `SaveViewerPos`. `SaveCodepage` is `SaveViewerCodepage`.
+/// `viewer_wrap` stays on [`Config`] and is not `Wrap` or `SaveViewerWrapMode`.
+#[derive(Clone, Debug)]
+pub struct ViewerSettings {
+    pub use_external_viewer: bool,
+    pub external_viewer_name: String,
+    pub persistent_blocks: bool,
+    pub tab_size: i64,
+    pub show_arrows: bool,
+    pub visible_0x00: bool,
+    pub show_scrollbar: bool,
+    pub save_pos: bool,
+    pub save_codepage: bool,
+    pub save_short_pos: bool,
+    pub max_line_size: i64,
+    pub save_view_mode: bool,
+    pub save_wrap_mode: bool,
+    pub detect_dump_mode: bool,
+    pub auto_detect_code_page: bool,
+    pub default_code_page: i64,
+}
+
+impl Default for ViewerSettings {
+    fn default() -> Self {
+        Self {
+            use_external_viewer: false,
+            external_viewer_name: String::new(),
+            persistent_blocks: true,
+            tab_size: 8,
+            show_arrows: true,
+            visible_0x00: false,
+            show_scrollbar: false,
+            save_pos: true,
+            save_codepage: true,
+            save_short_pos: true,
+            max_line_size: 10000,
+            save_view_mode: true,
+            save_wrap_mode: false,
+            detect_dump_mode: true,
+            auto_detect_code_page: true,
+            default_code_page: -1,
+        }
+    }
+}
+
+impl ViewerSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            use_external_viewer: db.get_bool(VIEWER_KEY, "UseExternalViewer", false),
+            external_viewer_name: db
+                .get_string(VIEWER_KEY, "ExternalViewerName")
+                .unwrap_or_default(),
+            persistent_blocks: db.get_bool(VIEWER_KEY, "PersistentBlocks", true),
+            tab_size: db.get_i64(VIEWER_KEY, "TabSize", 8),
+            show_arrows: db.get_bool(VIEWER_KEY, "ShowArrows", true),
+            visible_0x00: db.get_bool(VIEWER_KEY, "Visible0x00", false),
+            show_scrollbar: db.get_bool(VIEWER_KEY, "ShowScrollbar", false),
+            save_pos: db.get_bool(VIEWER_KEY, "SaveViewerPos", true),
+            save_codepage: db.get_bool(VIEWER_KEY, "SaveViewerCodepage", true),
+            save_short_pos: db.get_bool(VIEWER_KEY, "SaveViewerShortPos", true),
+            max_line_size: db.get_i64(VIEWER_KEY, "MaxLineSize", 10000),
+            save_view_mode: db.get_bool(VIEWER_KEY, "SaveViewMode", true),
+            save_wrap_mode: db.get_bool(VIEWER_KEY, "SaveViewerWrapMode", false),
+            detect_dump_mode: db.get_bool(VIEWER_KEY, "DetectDumpMode", true),
+            auto_detect_code_page: db.get_bool(VIEWER_KEY, "AutoDetectCodePage", true),
+            default_code_page: db.get_i64(VIEWER_KEY, "DefaultCodePage", -1),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(VIEWER_KEY, "UseExternalViewer", self.use_external_viewer)?;
+        db.set_string(VIEWER_KEY, "ExternalViewerName", &self.external_viewer_name)?;
+        db.set_bool(VIEWER_KEY, "PersistentBlocks", self.persistent_blocks)?;
+        db.set_i64(VIEWER_KEY, "TabSize", self.tab_size)?;
+        db.set_bool(VIEWER_KEY, "ShowArrows", self.show_arrows)?;
+        db.set_bool(VIEWER_KEY, "Visible0x00", self.visible_0x00)?;
+        db.set_bool(VIEWER_KEY, "ShowScrollbar", self.show_scrollbar)?;
+        db.set_bool(VIEWER_KEY, "SaveViewerPos", self.save_pos)?;
+        db.set_bool(VIEWER_KEY, "SaveViewerCodepage", self.save_codepage)?;
+        db.set_bool(VIEWER_KEY, "SaveViewerShortPos", self.save_short_pos)?;
+        db.set_i64(VIEWER_KEY, "MaxLineSize", self.max_line_size)?;
+        db.set_bool(VIEWER_KEY, "SaveViewMode", self.save_view_mode)?;
+        db.set_bool(VIEWER_KEY, "SaveViewerWrapMode", self.save_wrap_mode)?;
+        db.set_bool(VIEWER_KEY, "DetectDumpMode", self.detect_dump_mode)?;
+        db.set_bool(VIEWER_KEY, "AutoDetectCodePage", self.auto_detect_code_page)?;
+        db.set_i64(VIEWER_KEY, "DefaultCodePage", self.default_code_page)?;
+        Ok(())
+    }
+
+    /// Edits are the external command, `TabSize`, `MaxLineSize`, and `DefaultCodePage`.
+    /// Checks skip labels and edits. Index 5 is `SavePos`. Index 6 is `SaveCodepage`.
+    /// A `TabSize` outside 1..=512 becomes 8. A checked `SavePos` forces `SaveCodepage`.
+    /// A missing or non-decimal edit keeps the current field. `MaxLineSize` is stored as written.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.use_external_viewer = pick(0, self.use_external_viewer);
+        if let Some(text) = texts.first() {
+            self.external_viewer_name = text.clone();
+        }
+        self.persistent_blocks = pick(1, self.persistent_blocks);
+        if let Some(text) = texts.get(1) {
+            if let Ok(value) = text.trim().parse::<i64>() {
+                self.tab_size = if (1..=512).contains(&value) { value } else { 8 };
+            }
+        }
+        self.show_arrows = pick(2, self.show_arrows);
+        self.visible_0x00 = pick(3, self.visible_0x00);
+        self.show_scrollbar = pick(4, self.show_scrollbar);
+        self.save_pos = pick(5, self.save_pos);
+        self.save_codepage = pick(6, self.save_codepage);
+        if self.save_pos {
+            self.save_codepage = true;
+        }
+        self.save_short_pos = pick(7, self.save_short_pos);
+        if let Some(text) = texts.get(2) {
+            if let Ok(value) = text.trim().parse::<i64>() {
+                self.max_line_size = value;
+            }
+        }
+        self.save_view_mode = pick(8, self.save_view_mode);
+        self.save_wrap_mode = pick(9, self.save_wrap_mode);
+        self.detect_dump_mode = pick(10, self.detect_dump_mode);
+        self.auto_detect_code_page = pick(11, self.auto_detect_code_page);
+        if let Some(text) = texts.get(3) {
+            if let Ok(value) = text.trim().parse::<i64>() {
+                self.default_code_page = value;
+            }
+        }
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -1359,6 +1496,7 @@ impl Default for Config {
             info_panel: InfoPanelSettings::default(),
             confirmations: ConfirmationSettings::default(),
             diz: DizSettings::default(),
+            viewer: ViewerSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1426,6 +1564,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_info_panel(db);
         cfg.read_confirmations(db);
         cfg.read_diz(db);
+        cfg.read_viewer(db);
         ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
@@ -1498,6 +1637,7 @@ fn save_with(
         cfg.write_info_panel(db).map_err(|err| err.to_string())?;
         cfg.write_confirmations(db).map_err(|err| err.to_string())?;
         cfg.write_diz(db).map_err(|err| err.to_string())?;
+        cfg.write_viewer(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1684,6 +1824,16 @@ impl Config {
 
     pub(crate) fn write_diz(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
         self.diz.save(db)
+    }
+
+    /// `viewer_wrap` is the scaffold wrap flag. This does not read or write it.
+    pub(crate) fn read_viewer(&mut self, db: &crate::configdb::ConfigDb) {
+        self.viewer = ViewerSettings::load(db);
+    }
+
+    /// `SaveViewerWrapMode` is stored. It does not write `viewer_wrap` or `Wrap`.
+    pub(crate) fn write_viewer(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.viewer.save(db)
     }
 
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
@@ -1950,7 +2100,7 @@ mod tests {
         delete_mask_group, insert_mask_group, load_with, restore_mask_groups, save_with,
         AutoCompleteSettings, CmdlineSettings, Config, ConfirmationSettings, DialogSettings,
         DizSettings, InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
-        PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
+        PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings, ViewerSettings,
     };
     use crate::configdb::{
         ConfigDb, StoredValue, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -6452,6 +6602,624 @@ mod tests {
         };
         assert_eq!(shown.edits(), vec!["shown.txt,DirInfo".to_string()]);
         assert_eq!(shown.fields.len(), 2);
+    }
+
+    #[test]
+    fn viewer_config() {
+        let texts = |command: &str, tab: &str, max_line: &str, code_page: &str| -> Vec<String> {
+            vec![
+                command.to_string(),
+                tab.to_string(),
+                max_line.to_string(),
+                code_page.to_string(),
+            ]
+        };
+        let scratch = Scratch::new("viewer");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = ViewerSettings::load(&db);
+            assert!(!defaults.use_external_viewer);
+            assert_eq!(defaults.external_viewer_name, "");
+            assert!(defaults.persistent_blocks);
+            assert_eq!(defaults.tab_size, 8);
+            assert!(defaults.show_arrows);
+            assert!(!defaults.visible_0x00);
+            assert!(!defaults.show_scrollbar);
+            assert!(defaults.save_pos);
+            assert!(defaults.save_codepage);
+            assert!(defaults.save_short_pos);
+            assert_eq!(defaults.max_line_size, 10000);
+            assert!(defaults.save_view_mode);
+            assert!(!defaults.save_wrap_mode);
+            assert!(defaults.detect_dump_mode);
+            assert!(defaults.auto_detect_code_page);
+            assert_eq!(defaults.default_code_page, -1);
+            for name in [
+                "UseExternalViewer",
+                "ExternalViewerName",
+                "PersistentBlocks",
+                "TabSize",
+                "ShowArrows",
+                "Visible0x00",
+                "ShowScrollbar",
+                "SaveViewerPos",
+                "SaveViewerCodepage",
+                "SaveViewerShortPos",
+                "MaxLineSize",
+                "SaveViewMode",
+                "SaveViewerWrapMode",
+                "DetectDumpMode",
+                "AutoDetectCodePage",
+                "DefaultCodePage",
+                "F8CPs",
+                "IsWrap",
+                "SearchWrapStop",
+                "ShowKeyBar",
+                "ShowTitleBar",
+                "Wrap",
+                "ZeroChar",
+            ] {
+                assert_eq!(db.get_string("Viewer", name), None, "{name}");
+                let missing = if name == "DefaultCodePage" { -2 } else { -1 };
+                assert_eq!(db.get_i64("Viewer", name, missing), missing, "{name}");
+            }
+            assert_eq!(db.get_i64("ViOpt", "TabSize", -1), -1);
+
+            let mut settings = defaults;
+            settings.apply_form(
+                &texts("less", "4", "12345", "1252"),
+                &[
+                    true, false, false, true, true, true, false, false, false, true, false, false,
+                ],
+            );
+            assert!(settings.use_external_viewer);
+            assert_eq!(settings.external_viewer_name, "less");
+            assert!(!settings.persistent_blocks);
+            assert_eq!(settings.tab_size, 4);
+            assert!(!settings.show_arrows);
+            assert!(settings.visible_0x00);
+            assert!(settings.show_scrollbar);
+            assert!(settings.save_pos);
+            assert!(
+                settings.save_codepage,
+                "SavePos forces SaveCodepage even when that check is clear"
+            );
+            assert!(!settings.save_short_pos);
+            assert_eq!(settings.max_line_size, 12345);
+            assert!(!settings.save_view_mode);
+            assert!(settings.save_wrap_mode);
+            assert!(!settings.detect_dump_mode);
+            assert!(!settings.auto_detect_code_page);
+            assert_eq!(settings.default_code_page, 1252);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(db.get_i64("Viewer", "UseExternalViewer", -1), 1);
+            assert_eq!(db.get_string("Viewer", "UseExternalViewer"), None);
+            assert_eq!(
+                db.get_string("Viewer", "ExternalViewerName").as_deref(),
+                Some("less")
+            );
+            assert_eq!(db.get_i64("Viewer", "PersistentBlocks", -1), 0);
+            assert_eq!(db.get_string("Viewer", "PersistentBlocks"), None);
+            assert_eq!(db.get_i64("Viewer", "TabSize", -1), 4);
+            assert_eq!(db.get_string("Viewer", "TabSize"), None);
+            assert_eq!(db.get_i64("Viewer", "ShowArrows", -1), 0);
+            assert_eq!(db.get_i64("Viewer", "Visible0x00", -1), 1);
+            assert_eq!(db.get_string("Viewer", "Visible0x00"), None);
+            assert_eq!(db.get_i64("Viewer", "ShowScrollbar", -1), 1);
+            assert_eq!(db.get_i64("Viewer", "SaveViewerPos", -1), 1);
+            assert_eq!(db.get_i64("Viewer", "SaveViewerCodepage", -1), 1);
+            assert_eq!(db.get_i64("Viewer", "SaveViewerShortPos", -1), 0);
+            assert_eq!(
+                db.get_i64("Viewer", "MaxLineSize", -1),
+                12345,
+                "MaxLineSize 12345 round-trips through open_at"
+            );
+            assert_eq!(db.get_string("Viewer", "MaxLineSize"), None);
+            assert_eq!(db.get_i64("Viewer", "SaveViewMode", -1), 0);
+            assert_eq!(db.get_i64("Viewer", "SaveViewerWrapMode", -1), 1);
+            assert_eq!(db.get_string("Viewer", "SaveViewerWrapMode"), None);
+            assert_eq!(db.get_i64("Viewer", "DetectDumpMode", -1), 0);
+            assert_eq!(db.get_i64("Viewer", "AutoDetectCodePage", -1), 0);
+            assert_eq!(db.get_i64("Viewer", "DefaultCodePage", -2), 1252);
+            assert_eq!(db.get_string("Viewer", "DefaultCodePage"), None);
+            for name in [
+                "F8CPs",
+                "IsWrap",
+                "SearchWrapStop",
+                "ShowKeyBar",
+                "ShowTitleBar",
+                "Wrap",
+                "ZeroChar",
+            ] {
+                assert_eq!(db.get_i64("Viewer", name, -1), -1, "{name}");
+                assert_eq!(db.get_string("Viewer", name), None, "{name}");
+            }
+            let loaded = ViewerSettings::load(&db);
+            assert!(loaded.use_external_viewer);
+            assert_eq!(loaded.external_viewer_name, "less");
+            assert!(!loaded.persistent_blocks);
+            assert_eq!(loaded.tab_size, 4);
+            assert!(!loaded.show_arrows);
+            assert!(loaded.visible_0x00);
+            assert!(loaded.show_scrollbar);
+            assert!(loaded.save_pos);
+            assert!(loaded.save_codepage);
+            assert!(!loaded.save_short_pos);
+            assert_eq!(loaded.max_line_size, 12345);
+            assert!(!loaded.save_view_mode);
+            assert!(loaded.save_wrap_mode);
+            assert!(!loaded.detect_dump_mode);
+            assert!(!loaded.auto_detect_code_page);
+            assert_eq!(loaded.default_code_page, 1252);
+
+            let tab_file = scratch.0.join("tab.txt");
+            crate::platform::fs::write_bytes(&tab_file, b"\t").unwrap();
+            let viewed = crate::viewer::Viewer::open(
+                &tab_file,
+                false,
+                loaded.tab_size,
+                loaded.visible_0x00,
+            )
+            .unwrap();
+            assert_eq!(
+                viewed.lines,
+                vec!["    ".to_string()],
+                "TabSize 4 expands a line that is only a tab into four spaces"
+            );
+            assert!(!viewed.hex);
+            assert!(!viewed.truncated);
+            let eight =
+                crate::viewer::Viewer::open(&tab_file, false, 8, false).unwrap();
+            assert_eq!(eight.lines[0], "        ");
+            let mid = scratch.0.join("mid.txt");
+            crate::platform::fs::write_bytes(&mid, b"a\tb").unwrap();
+            let stop = crate::viewer::Viewer::open(&mid, false, 4, false).unwrap();
+            assert_eq!(
+                stop.lines[0], "a   b",
+                "a tab at column 1 advances to column 4"
+            );
+            let nul = scratch.0.join("nul.bin");
+            crate::platform::fs::write_bytes(&nul, &[b'a', 0, b'b']).unwrap();
+            let hidden = crate::viewer::Viewer::open(&nul, false, 8, false).unwrap();
+            assert_eq!(hidden.lines.len(), 1);
+            assert_eq!(hidden.lines[0], "a b");
+            assert_eq!(hidden.lines[0].chars().nth(1), Some(' '));
+            let mut shown = crate::viewer::Viewer::open(&nul, false, 8, true).unwrap();
+            assert_eq!(shown.lines.len(), 1);
+            assert_eq!(shown.lines[0].chars().next(), Some('a'));
+            assert_eq!(shown.lines[0].chars().nth(2), Some('b'));
+            assert_ne!(shown.lines[0].chars().nth(1), Some(' '));
+            assert_eq!(shown.lines[0], "a\u{00b7}b");
+            shown.on_key(crate::keys::Key::plain(crate::keys::BaseKey::F(8)), 20);
+            assert_eq!(shown.encoding, crate::viewer::Encoding::Latin1);
+            assert_eq!(shown.lines[0], "a\u{00b7}b");
+            let mixed = scratch.0.join("mixed.txt");
+            crate::platform::fs::write_bytes(&mixed, &[b'a', b'b', 0, b'\t']).unwrap();
+            let mixed_view = crate::viewer::Viewer::open(&mixed, false, 4, true).unwrap();
+            assert_eq!(
+                mixed_view.lines[0], "ab\u{00b7} ",
+                "a visible NUL takes a column, so the tab stops at column 4"
+            );
+            let mut wrapped =
+                crate::viewer::Viewer::open(&tab_file, true, 4, false).unwrap();
+            assert!(wrapped.wrap);
+            assert_eq!(wrapped.lines[0], "    ");
+            wrapped.on_key(crate::keys::Key::plain(crate::keys::BaseKey::F(2)), 20);
+            assert!(!wrapped.wrap);
+            assert_eq!(wrapped.lines[0], "    ");
+
+            let big_path = scratch.0.join("big.txt");
+            let mut big = vec![b'z'; 8 * 1024 * 1024 + 32];
+            big[..5].copy_from_slice(b"kept\n");
+            crate::platform::fs::write_bytes(&big_path, &big).unwrap();
+            let opened = crate::viewer::Viewer::open(&big_path, false, loaded.tab_size, false)
+                .expect("opening a file does not fail because of its size");
+            assert!(opened.size > 8 * 1024 * 1024);
+            assert!(!opened.truncated);
+            assert!(!opened.hex);
+            assert_eq!(opened.lines[0], "kept");
+            assert!(opened.lines.get(1).is_some_and(|line| {
+                line.starts_with('z') && line.len() > loaded.max_line_size as usize
+            }));
+
+            let mut cfg = Config::default();
+            assert!(!cfg.viewer_wrap);
+            cfg.viewer_wrap = true;
+            cfg.viewer.tab_size = 99;
+            cfg.viewer.save_wrap_mode = false;
+            cfg.read_viewer(&db);
+            assert!(
+                cfg.viewer_wrap,
+                "Viewer rows do not change viewer_wrap"
+            );
+            assert_eq!(cfg.viewer.tab_size, 4);
+            assert_eq!(cfg.viewer.max_line_size, 12345);
+            assert!(cfg.viewer.save_wrap_mode);
+            cfg.viewer.tab_size = 6;
+            cfg.viewer_wrap = false;
+            cfg.write_viewer(&db).unwrap();
+            assert!(!cfg.viewer_wrap);
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(ViewerSettings::load(&db).tab_size, 6);
+            assert_eq!(db.get_i64("Viewer", "Wrap", -1), -1);
+            assert_eq!(db.get_i64("Viewer", "MaxLineSize", -1), 12345);
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.viewer_wrap = true;
+            shown.viewer.tab_size = 4;
+            shown.viewer.max_line_size = 12345;
+            shown.viewer.visible_0x00 = true;
+            shown.viewer.external_viewer_name = "less".into();
+            shown.viewer.default_code_page = -1;
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(booted.viewer_wrap);
+            assert_eq!(booted.viewer.tab_size, 4);
+            assert_eq!(booted.viewer.max_line_size, 12345);
+            assert!(booted.viewer.visible_0x00);
+            assert_eq!(booted.viewer.external_viewer_name, "less");
+            assert_eq!(booted.viewer.default_code_page, -1);
+            let doc = db.get_string(SCAFFOLD_KEY, DOCUMENT_NAME).unwrap();
+            assert!(doc.contains("viewer_wrap"));
+            assert!(!doc.contains("visible_0x00"));
+            assert!(!doc.contains("external_viewer_name"));
+            assert!(!doc.contains("max_line_size"));
+            assert!(!doc.contains("\"TabSize\""));
+            assert_eq!(db.get_i64("Viewer", "TabSize", -1), 4);
+            assert_eq!(db.get_i64("Viewer", "MaxLineSize", -1), 12345);
+            assert_eq!(db.get_i64("Viewer", "Wrap", -1), -1);
+        }
+
+        let mut clamp = ViewerSettings::default();
+        clamp.apply_form(&texts("x", "0", "10000", "-1"), &[]);
+        assert_eq!(clamp.tab_size, 8, "TabSize 0 becomes 8");
+        assert_eq!(clamp.external_viewer_name, "x");
+        clamp.apply_form(&texts("x", "513", "10000", "-1"), &[]);
+        assert_eq!(clamp.tab_size, 8, "TabSize 513 becomes 8");
+        clamp.apply_form(&texts("x", "-4", "10000", "-1"), &[]);
+        assert_eq!(clamp.tab_size, 8);
+        clamp.apply_form(&texts("x", "512", "10000", "-1"), &[]);
+        assert_eq!(clamp.tab_size, 512);
+        clamp.apply_form(&texts("x", "1", "10000", "-1"), &[]);
+        assert_eq!(clamp.tab_size, 1);
+        clamp.apply_form(&texts("x", "nope", "wide", "cp"), &[]);
+        assert_eq!(clamp.tab_size, 1, "a non-decimal TabSize keeps the current value");
+        assert_eq!(clamp.max_line_size, 10000);
+        assert_eq!(clamp.default_code_page, -1);
+        clamp.apply_form(&texts("", "4", "12345", "-1"), &[]);
+        assert_eq!(clamp.tab_size, 4);
+        assert_eq!(clamp.max_line_size, 12345);
+        assert_eq!(clamp.external_viewer_name, "");
+        clamp.save_pos = false;
+        clamp.save_codepage = true;
+        clamp.apply_form(
+            &texts("", "4", "12345", "-1"),
+            &[
+                false, true, true, false, false, false, false, true, true, false, true, true,
+            ],
+        );
+        assert!(!clamp.save_pos);
+        assert!(
+            !clamp.save_codepage,
+            "a clear SavePos lets SaveCodepage change"
+        );
+        clamp.apply_form(&[], &[]);
+        assert_eq!(clamp.tab_size, 4, "a missing edit keeps the current value");
+        assert_eq!(clamp.max_line_size, 12345);
+        assert!(!clamp.save_codepage);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.viewer_wrap = true;
+        crate::actions::run_menu(&mut app, "opt.viewer");
+        assert!(
+            app.modal.iter().all(|modal| !matches!(
+                modal,
+                crate::widgets::Modal::Ask(ask) if ask.id == "info"
+            )),
+            "opt.viewer must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.viewer must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.viewer");
+        assert_eq!(form.title, crate::lang::msg("MViewConfigTitle"));
+        assert_eq!(form.title, "Viewer");
+        assert_eq!(form.button, 0);
+        assert_eq!(form.buttons.len(), 2);
+        assert_eq!(form.buttons[0].label, "&Ok");
+        assert_eq!(form.buttons[1].label, "&Cancel");
+        assert!(form.combos().is_empty(), "DefaultCodePage is an edit, not a menu");
+        assert_eq!(
+            form.edits(),
+            vec![
+                String::new(),
+                "8".to_string(),
+                "10000".to_string(),
+                "-1".to_string()
+            ]
+        );
+        assert_eq!(
+            form.checks(),
+            vec![
+                false, true, true, false, false, true, true, true, true, false, true, true
+            ]
+        );
+        let save_pos = crate::lang::msg("MViewConfigSavePos");
+        let save_cp = crate::lang::msg("MViewConfigSaveCodepage");
+        assert_eq!(save_pos, "&Save file position");
+        assert_eq!(save_cp, "Save file &code page");
+        assert_eq!(check_field(&form, &save_pos), (true, false));
+        assert_eq!(
+            check_field(&form, &save_cp),
+            (true, true),
+            "SavePos checked forces SaveCodepage checked and not focusable"
+        );
+        assert_eq!(form.checks()[5], true, "checks[5] is SavePos");
+        assert_eq!(form.checks()[6], true, "checks[6] is SaveCodepage");
+        assert!(form.fields.iter().all(|field| {
+            !matches!(field, crate::widgets::Field::Check { label, .. } if label.contains("Wrap lines"))
+        }));
+        assert!(app.config.viewer_wrap);
+        let kinds: Vec<&str> = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigExternalF3") && !*value =>
+                {
+                    "check-external"
+                }
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MViewConfigExternalCommand") =>
+                {
+                    "label-command"
+                }
+                crate::widgets::Field::Edit { value, .. } if value.is_empty() => "edit-command",
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MViewConfigInternal") =>
+                {
+                    "label-internal"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigPersistentSelection") && *value =>
+                {
+                    "check-persistent"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "8" => "edit-tab",
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MViewConfigTabSize") =>
+                {
+                    "label-tab"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigArrows") && *value =>
+                {
+                    "check-arrows"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigVisible0x00") && !*value =>
+                {
+                    "check-visible"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigScrollbar") && !*value =>
+                {
+                    "check-scrollbar"
+                }
+                crate::widgets::Field::Check { label, value, disabled, .. }
+                    if label == &save_pos && *value && !*disabled =>
+                {
+                    "check-save-pos"
+                }
+                crate::widgets::Field::Check { label, value, disabled, .. }
+                    if label == &save_cp && *value && *disabled =>
+                {
+                    "check-save-cp"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigSaveShortPos") && *value =>
+                {
+                    "check-save-short"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "10000" => "edit-max",
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MViewConfigMaxLineSize") =>
+                {
+                    "label-max"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigSaveViewMode") && *value =>
+                {
+                    "check-save-view"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigSaveWrapMode") && !*value =>
+                {
+                    "check-save-wrap"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewConfigDetectDumpMode") && *value =>
+                {
+                    "check-dump"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MViewAutoDetectCodePage") && *value =>
+                {
+                    "check-auto"
+                }
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MViewConfigDefaultCodePage") =>
+                {
+                    "label-cp"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "-1" => "edit-cp",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "check-external",
+                "label-command",
+                "edit-command",
+                "label-internal",
+                "check-persistent",
+                "edit-tab",
+                "label-tab",
+                "check-arrows",
+                "check-visible",
+                "check-scrollbar",
+                "check-save-pos",
+                "check-save-cp",
+                "check-save-short",
+                "edit-max",
+                "label-max",
+                "check-save-view",
+                "check-save-wrap",
+                "check-dump",
+                "check-auto",
+                "label-cp",
+                "edit-cp",
+            ]
+        );
+
+        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Viewer"), "{text}");
+        assert!(text.contains("Internal viewer"), "{text}");
+        assert!(text.contains("Persistent selection"), "{text}");
+        assert!(text.contains("Tab size"), "{text}");
+        assert!(text.contains("Visible"), "{text}");
+        assert!(text.contains("Save file position"), "{text}");
+        assert!(text.contains("code page"), "{text}");
+        assert!(text.contains("bookmarks"), "{text}");
+        assert!(text.contains("Maximum line width"), "{text}");
+        assert!(text.contains("10000"), "{text}");
+        assert!(text.contains("-1"), "{text}");
+        assert!(text.contains("Autodetect"), "{text}");
+        assert!(text.contains("Default code page"), "{text}");
+        assert!(!text.contains("Wrap lines"), "{text}");
+        let inactive = label_style(&buf, "ode page");
+        assert_eq!(inactive.fg, Some(ratatui::style::Color::DarkGray));
+        assert_eq!(inactive.bg, Some(ratatui::style::Color::Gray));
+
+        let tab_key = crate::keys::Key::plain(crate::keys::BaseKey::Tab);
+        let back = crate::keys::Key::plain(crate::keys::BaseKey::BackTab);
+        let space = crate::keys::Key::char(' ');
+        let mut form = form;
+        // SaveCodepage's hotkey is C, which is also Cancel, so Space is the toggle.
+        for _ in 0..8 {
+            form.on_key(tab_key);
+        }
+        form.on_key(space);
+        assert!(
+            !form.checks()[7],
+            "Tab skips the disabled SaveCodepage and toggles SaveShortPos"
+        );
+        assert!(form.checks()[6]);
+        assert!(check_field(&form, &save_cp).1);
+        form.on_key(back);
+        form.on_key(space);
+        assert!(
+            !form.checks()[5],
+            "BackTab from SaveShortPos lands on SavePos"
+        );
+        assert_eq!(
+            check_field(&form, &save_cp),
+            (true, false),
+            "a clear SavePos enables SaveCodepage and leaves it checked"
+        );
+        form.on_key(tab_key);
+        form.on_key(space);
+        assert_eq!(
+            check_field(&form, &save_cp),
+            (false, false),
+            "SaveCodepage can change while SavePos is clear"
+        );
+        form.on_key(back);
+        form.on_key(space);
+        assert_eq!(check_field(&form, &save_pos), (true, false));
+        assert_eq!(
+            check_field(&form, &save_cp),
+            (true, true),
+            "checking SavePos forces SaveCodepage checked and not focusable"
+        );
+
+        assert!(matches!(
+            form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+            crate::widgets::WidgetOut::Cancel
+        ));
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+        );
+        assert!(app.modal.is_empty(), "Esc closes the dialog");
+        assert!(app.config.viewer.save_pos);
+        assert!(app.config.viewer.save_codepage);
+        assert_eq!(app.config.viewer.tab_size, 8);
+        assert!(app.config.viewer_wrap, "Esc writes nothing");
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.viewer".into(),
+                texts: texts("changed", "4", "12345", "1252"),
+                checks: vec![
+                    true, false, false, true, true, false, false, false, false, true, false, false,
+                ],
+                combos: Vec::new(),
+                button: 1,
+            },
+        );
+        assert!(!app.config.viewer.use_external_viewer);
+        assert_eq!(app.config.viewer.external_viewer_name, "");
+        assert_eq!(app.config.viewer.tab_size, 8);
+        assert_eq!(app.config.viewer.max_line_size, 10000);
+        assert!(!app.config.viewer.visible_0x00);
+        assert!(app.config.viewer.save_pos);
+        assert!(
+            app.config.viewer_wrap,
+            "Cancel writes nothing, including viewer_wrap"
+        );
+
+        app.config.viewer.external_viewer_name = "less".into();
+        app.config.viewer.tab_size = 4;
+        app.config.viewer.max_line_size = 12345;
+        app.config.viewer.default_code_page = 1252;
+        app.config.viewer.visible_0x00 = true;
+        app.config.viewer.save_pos = false;
+        app.config.viewer.save_codepage = false;
+        app.config.viewer.save_wrap_mode = true;
+        crate::actions::run_menu(&mut app, "opt.viewer");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.viewer must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.id, "opt.viewer");
+        assert_eq!(
+            shown.edits(),
+            vec![
+                "less".to_string(),
+                "4".to_string(),
+                "12345".to_string(),
+                "1252".to_string()
+            ]
+        );
+        assert!(shown.checks()[3], "checks[3] is Visible0x00");
+        assert!(!shown.checks()[5]);
+        assert!(!shown.checks()[6]);
+        assert_eq!(check_field(shown, &save_cp), (false, false));
+        assert!(shown.checks()[9], "checks[9] is SaveWrapMode");
+        assert!(app.config.viewer_wrap);
     }
 
     fn described(dir: &std::path::Path, opt: &crate::filelist::ListOpt) -> Option<String> {
