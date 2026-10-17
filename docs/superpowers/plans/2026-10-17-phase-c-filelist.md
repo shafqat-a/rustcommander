@@ -1,0 +1,132 @@
+# Phase C — FileList, method by method
+
+> **Status:** Draft for review. Phase B's B24 approval and B25 verification gate completed; this document is still a plan only.
+>
+> **For agentic workers:** Use the approved full plan's function procedure: read the Far declaration and body, add a failing behavior test, implement original Rust, check only the matching existing coverage rows, then run the relevant tests. Keep the nine areas below in order.
+
+**Goal:** Replace the scaffold file panel with Far's disk and item listing behavior, sort and selection rules, view modes, descriptions, highlighting, filtering, and a data source for plugin supplied items. Keep the Linux application usable after each integration.
+
+**Architecture:** `src/filelist.rs` remains the public panel model but its scaffold behavior is rewritten as Far shaped methods, without a second compatibility model. Dedicated `src/dizlist.rs`, `src/filefilterparams.rs`, and `src/filefilter.rs` hold their corresponding Far concepts. `src/draw.rs` paints from the model; `src/input.rs`, `src/actions.rs`, and `src/menus.rs` route keys and forms. Host file access stays in `src/platform`; tests use temporary directories and `ConfigDb::open_at` when database state is needed. No plugin loader is introduced here.
+
+**Sources:** `old/far/filelist.hpp` and `filelist.cpp` are primary. Consult `old/far/panel.*`, `filefilter.*`, `filefilterparams.*`, `dizlist.*`, `hilight.*`, and `config.cpp`'s built-in panel modes where each task says so. Read-only `old/`; write original Rust. Linux first. No OS calls, `std::fs`, `std::process`, `std::env`, or OS-specific `cfg` outside `src/platform`. Do not format the whole tree.
+
+## Boundary and ledger rules
+
+The approved Phase C paragraph in the full plan is nine ordered areas, not a promise to check every row under nine whole Far source files. `FileList` contains later-phase command execution, copy/delete, native plugin calls, window integration, and background watcher methods. They remain unchecked until their owning phase; a passing panel test cannot check them. Do not invent rows. Before work, run `python3 tools/far_coverage.py` as instructed by the full plan, preserve existing marks, and review its output against `docs/far-coverage.md`; its heuristic also emits false positives such as `m_Owner`, `operator`, and `std::move`. Do not check those as Far behavior.
+
+The full plan says `ReadFileList`; the function in this Far revision is **`FileList::ReadFileNames`** (`filelist.cpp:6926`), called by `FileList::Update`. The requested `GetSelPosition` is a **field** in `filelist.hpp`, not a method; `FileList::GetSelName` (`filelist.cpp:3990`) mutates it. Test that cursor through `GetSelName` and do not add a `GetSelPosition` ledger row. Numeric keypad Insert is `KEY_NUMPAD0`; `Ctrl+M` invokes `RestoreSelection` (`filelist.cpp:1651`), not a numeric selection count.
+
+The ledger rows listed per task are the existing rows to consider checking **only after a Rust test locks the corresponding behavior**. Some methods have several branches; leave a row open if the implemented slice cannot reasonably represent the method. Record partial evidence in the task review instead of checking it. In particular, B23 checked `highlight::configuration::HiEdit`; its deferred `ContinueProcessing` and sorting behavior still need tests here, but the mark must not be used as evidence that the whole `hilight.cpp` path is complete.
+
+## Execution and parallel work
+
+One integration owner sequences C1 through C9, runs the task gates, and updates the ledger. Many workers can research or implement independent modules in isolated branches/worktrees. No two workers edit the shared `src/filelist.rs`, `src/actions.rs`, `src/input.rs`, `src/draw.rs`, `src/config.rs`, or `docs/far-coverage.md` concurrently; queue their patches for the integration owner. Each worker gets an exact file list and tests. Merge only after predecessor interfaces and tests are green.
+
+| Wave | Safe concurrent assignments | Integration dependency |
+| --- | --- | --- |
+| 0 | Source/ledger audits for C1–C9; fixture design for descriptions, filters, and plugin items; no shared edits | B24 approved, B25 green |
+| 1 | C1 integration owner on `filelist.rs`; C6 worker on `dizlist.rs`; C7 worker on `filefilterparams.rs`; C3 worker can write a mode/render test brief without changing shared files | C1 defines `Entry` and item-source contract |
+| 2 | C2 sorting, C3 modes, C4 selection, C5 selection iterator are separate patches to shared files, merged **in that order**; C6/C7 modules can continue independently | C1 merged; C5 follows C4 |
+| 3 | C6 descriptions, C7 highlighting, C8 filter, C9 plugin items integrate **in that order**; workers may prepare isolated patches concurrently | C3/C5 merged; C8 consumes C7 filter params; C9 consumes stable item model |
+
+Every code task: (1) read cited Far declarations and bodies, (2) add a failing test named for the method/behavior, (3) run its targeted `cargo test --offline --lib ...` and capture failure, (4) implement and rerun it, (5) run `cargo test --offline` and `cargo build --release --offline` after integration, (6) check only justified ledger rows. No test may open the user's real `far.db` or depend on the host home directory. Use temporary paths and `ConfigDb::open_at`. Follow the already authorized commit/review workflow from the controller; do not infer commit approval from this draft alone.
+
+---
+
+### Task C1: Read disk items and parent entry
+
+**Far:** `FileList::Update`, `ReadFileNames`, `FillParentPoint`, `MoveSelection`, `CorrectPosition` (`filelist.cpp:6877, 6926, 7796, 7361, 621`); `ShouldHideFilesFromView` at `filelist.cpp:6912`; `Panel::InitCurDir` and `filelist.hpp` item fields.
+
+**Rust:** Rewrite `FileList::open/reload/load_entries/rebuild_view` in `src/filelist.rs`; use `platform::fs::read_directory` and `platform::path` only. Add the smallest explicit item-source contract needed later by C9; record original enumeration position. Keep public state and current-file preservation coherent for `state.rs` and jobs. Add `TreatDotFilesAsHidden` as a separate option only if the Far config value is available or add its Phase C load path; `ShowHidden` alone cannot reproduce the Far predicate. Respect `ShowDotsInRoot` when deciding whether `/` gets `..`; always keep a generated parent outside a non-root disk directory, never treat the host directory entry `.` or `..` as a file.
+
+**Tests:** Temp directory with `a`, `.dot`, an explicitly hidden attribute item where Linux can represent it, a symlink, and a subdirectory. Lock `ShowHidden` versus `TreatDotFilesAsHidden` independently, `..` first outside root, root setting, no duplicate parent, symlink metadata without following it, read failure that leaves a usable/error panel, refresh preserving the current item and valid selection. If Linux lacks an independent hidden attribute setter, test the predicate with synthetic `FileInfo` and a real dotfile separately. Compare Far's selection transfer for same-name replacement before claiming `MoveSelection`.
+
+**Ledger:** `FileList::Update`, `FileList::ReadFileNames`, `FileList::FillParentPoint`, `FileList::MoveSelection`, `FileList::CorrectPosition` and existing `ShouldHideFilesFromView` row; check only the methods covered in full. There is no `ReadFileList` row.
+
+### Task C2: Sort modes and sort switches
+
+**Far:** `default_sort_layers`, `list_less::compare`, `FileList::SortFileList` (`filelist.cpp:168, 725, 807`); `SetSortMode`, `ApplySortMode`, `ChangeDirectoriesFirst`, `SetSelectedFirstMode`, `ChangeSortOrder`, `ReadSortGroups`, `SelectSortMode` (`filelist.cpp:3539–3608, 4896, 5570–5580, 7700 area`). Read the `SortModes` table at `filelist.cpp:130–155`, `panel.hpp` sort enum, and `config.cpp:2408` for saved layer defaults.
+
+**Rust:** Expand `SortBy` and the Left/Right sort menu plus Ctrl+F3–F12 routing to the Far modes that Linux metadata can supply: unsorted, name/name-only, extension, write/create/access/change time, size/allocation, description, owner, hard-link count and stream fields where supported. Apply Far's mode-specific default direction and tie layers, `..` first, directories first, sort group, selected first, and reverse rules. Preserve cursor identity. Unsorted uses original item order (including plugin item order), never an equality comparator over a reordered vector. Read `SortGroups/UpperGroupN` and `LowerGroupN` through temp DB for group sort; do not silently substitute the current `<exec>/<arc>/<dir>` rank. Expose unsupported Linux stream metadata faithfully through platform-derived values, with a focused test.
+
+**Tests:** Deliberately shuffled mixed entries with ties, dirs, parent, selected item and group rules; compare order and cursor after each switch, reverse twice, selected-first toggled after selecting, unsort after several sorts, reload, case-sensitive names on Linux, null timestamps, and sort layer database reopening. Verify Left/Right menu ids and shortcuts set the active panel only.
+
+**Ledger:** `default_sort_layers`, `FileList::SortFileList`, `FileList::SetSortMode`, `FileList::ApplySortMode`, `FileList::ChangeDirectoriesFirst`, `FileList::SetSelectedFirstMode`, `FileList::ChangeSortOrder`, `FileList::ReadSortGroups`, `FileList::SelectSortMode` as genuinely covered. Leave custom plugin sort callback rows open for Phase H.
+
+### Task C3: Built-in view modes 0–9 and column-major layout
+
+**Far:** `FileList::SetViewMode`, `PrepareViewSettings`, `PreparePanelView`, `PrepareColumnWidths`, `PrepareStripes`, `GetPlainString`, `ShowList`, `IsColumnDisplayed`, `GetColumnsCount` (`filelist.cpp:3465, 3830, 7890–9303`); built-in mode definitions in `config.cpp:966–1117`.
+
+**Rust:** Derive all ten built-in modes from Far's panel/status columns, widths, title/visibility, and full-screen rules. Use saved panel mode definitions from B16 where present, keeping the built-in defaults accurate. `src/draw.rs` must render brief and medium column-major as Far stripes; selection/cursor, scroll, clipping, and status line must address the same item index. Render descriptions, owner, links, and allocation from the item model, with platform-only metadata access.
+
+**Tests:** Headless buffers at fixed terminal sizes assert headers and the position of item 0, item `rows`, and the last visible item in modes 1 and 2; all modes 0–9 show expected columns from Far's defaults; narrow panel clips safely and modes 6/7 differ in description width. Test view switch preserves selected/current entry. Do not assert every pixel of the whole screen where one semantic cell is enough.
+
+**Ledger:** `FileList::SetViewMode`, `FileList::PrepareViewSettings`, `FileList::PreparePanelView`, `FileList::PrepareColumnWidths`, `FileList::PrepareStripes`, `FileList::GetPlainString`, `FileList::ShowList`, `FileList::IsColumnDisplayed`, `FileList::GetColumnsCount` only where matching tests cover the body. Panel shell rows stay for D.
+
+### Task C4: Select, invert, save, and restore
+
+**Far:** `FileList::Select`, `SelectFiles`, `SaveSelection`, `RestoreSelection`, `ClearSelection`, `IsSelected`, `MoveSelection` and the selection branches of `ProcessKey` (`filelist.cpp:2635, 4114, 4649–4687, 1167–2630`). `Ctrl+M` branch at 1651; Insert/numpad 0 at 2476; plus/minus/asterisk at 1336–1375.
+
+**Rust:** Give one selection path to keyboard, menu, and jobs. Insert toggles current then advances; `+`/`-` use Far's mask selection form; `*` inverts according to `SelectFolders`; Shift+plus/minus, Ctrl/Alt variants and `Ctrl+M` follow their Far branches. Parent is never selected. Update counts and selected-first ordering immediately. Save prior state at the points Far does, so restore actually restores the prior selection; avoid duplicating selection logic in `actions.rs`.
+
+**Tests:** Real key events through `input.rs` plus model tests: parent and directory policy, Insert at last row, keypad Insert, matching and invalid mask, plus/minus/asterisk variants, previous selection restored by Ctrl+M, selection preserved by refresh and sort, selected-first and counts after each change. A dialog cancel must leave selection unchanged.
+
+**Ledger:** `FileList::Select`, `FileList::SelectFiles`, `FileList::SaveSelection`, `FileList::RestoreSelection`, `FileList::ClearSelection`, `FileList::IsSelected`, `FileList::GetSelCount`, `FileList::GetRealSelCount`; `FileList::ProcessKey` only after this and other owned branches have a defensible complete test set, otherwise leave it open.
+
+### Task C5: Selection enumeration for file jobs
+
+**Far:** `FileList::GetSelName`, `ClearLastGetSelection`, `GetLastSelectedItem`, `GetCurName`, `GetCurBaseName`, `GetFileName` (`filelist.cpp:3990–4098, 4694`); `GetSelPosition` and `LastSelPosition` fields in `filelist.hpp:453`.
+
+**Rust:** Provide an explicit reset/next selection iterator matching the Far call protocol. When nothing is selected, yield the current item once; when selected, yield each selected item in panel order. Preserve the last yielded identity for `ClearLastGetSelection` after a successful copy/delete. Replace `targets()` snapshots in the job entry points where they produce different iteration or clearing behavior, without beginning Phase F's job rewrite. `GetSelName` itself can yield the current `..` item when nothing is selected; the consuming file job decides whether that item is actionable. Keep `ReturnCurrentFile` semantics explicit.
+
+**Tests:** Reset then enumerate two selected entries; exhaustion; reset and repeat; zero selection/current fallback; `ReturnCurrentFile`; current parent is yielded but ignored by file jobs; clear last after a selected item; selection changed or sorted between calls; copy/delete target collection uses the same order and no duplicate. Test names mention `GetSelName`; there is no `GetSelPosition` method row.
+
+**Ledger:** `FileList::GetSelName`, `FileList::ClearLastGetSelection`, `FileList::GetLastSelectedItem`, `FileList::GetCurName`, `FileList::GetCurBaseName`, `FileList::GetFileName` where tests cover them. Leave `FileList::CopyFiles` and delete job rows for F.
+
+### Task C6: `DizList` descriptions
+
+**Far:** `DizList::Reset`, `Read`, `Get`, `Find`, `Insert`, `Erase`, `Flush`, `Set`, `CopyDiz` (`dizlist.cpp`); `FileList::ReadDiz`, `GetDizName`, `GetDescription`, `DescribeFiles`, `DeleteDiz`, `FlushDiz`, `CopyDiz` (`filelist.cpp:5098–5199, 7687`). Read `DizList::Read`'s quoted-name and indented continuation parser and `Get`'s optional leading file-size stripping.
+
+**Rust:** Add `src/dizlist.rs` with ordered entries and multiline description text. Use the B17 `DizSettings` fields by their actual names: `ListNames`, `SetHidden`, `ROUpdate`, `StartPos`, `UpdateMode`, `AnsiByDefault`, and `SaveInUTF`. Read and write bytes only through `platform::fs`. `Read` detects a supported Unicode signature/code page as Far's `GetFileCodepage` does; without a signature it uses `AnsiByDefault` to choose the platform ANSI or OEM fallback. Retain the detected/fallback encoding on the `DizList`. `Flush` preserves that encoding for an existing file unless `SaveInUTF` requests UTF-8; a new file chooses UTF-8 when `SaveInUTF` is true and otherwise the configured ANSI/OEM fallback. Prepare and validate the complete encoded output before replacing any file bytes. If the required decoder or encoder is unavailable or cannot represent text, implement the narrow conversion prerequisite or return a visible error with the existing bytes intact; never use lossy conversion or mark `Read`/`Flush` covered on that path. On a read-only file, `ROUpdate=false` requires the Far confirmation and declining leaves bytes and attributes unchanged; `ROUpdate=true` proceeds without that prompt, with a real write failure reported. Keep `SetHidden` and `UpdateMode` behavior tied to their B17 settings. Wire mode 6 and 7, sort by description, and Describe command. Save through a platform replace helper after successful conversion.
+
+**Tests:** Temp `descript.ion` with plain/quoted names, spaces, one-line description, indented long continuation, blank lines, optional size prefix, duplicate names, configured alternative names and fallback, read disabled, modification then reopen, erase, and cancellation leaving file bytes unchanged. Add non-ASCII read/edit/flush/reopen fixtures for UTF-8 and one supported legacy code page: assert the existing encoding is retained when `SaveInUTF=false`, then assert `SaveInUTF=true` converts to UTF-8 and reopens with the same text. Test the `AnsiByDefault` fallback on an unsigned file and the new-file encoding choice. An unavailable converter or unrepresentable character must produce a visible failure before replacement, preserving original bytes exactly. Use a read-only fixture to test `ROUpdate=false` with No and Yes outcomes and `ROUpdate=true` without confirmation; verify original permissions on a refused update. Check short-name fallback and mode 6/7 rendering.
+
+**Ledger:** `DizList::Reset`, `Read`, `Get`, `Find`, `Insert`, `Erase`, `Flush`, `Set`, `CopyDiz`; `FileList::ReadDiz`, `GetDizName`, `GetDescription`, `DescribeFiles`, `DeleteDiz`, `FlushDiz`, `CopyDiz` only where corresponding tests exist. Do not check `dizlist.hpp`'s `GetDizName` without its behavior test.
+
+### Task C7: `FileFilterParams` highlighting
+
+**Far:** `FileFilterParams::SetMask`, `SetDate`, `SetSize`, `SetAttr`, `SetColors`, `FileInFilter` (`filefilterparams.cpp`); `highlight::configuration::GetHiColor`, `GetGroup`, `UpdateHighlighting`, `ApplyFinalColor` (`hilight.cpp`); `FileList::GetShowColor`, `ReadSortGroups` (`filelist.cpp:7774`). Use the B23 hierarchical `Highlight/GroupN` store, and distinguish it from `SortGroups`.
+
+**Rust:** Model highlight rules as file filter parameters, rather than treating the three built-in masks as the entire rule list. Match mask, attributes, size and date where enabled; compose colors and marks with Far's `ContinueProcessing` rule across multiple matches. Include the normal and selected row palette states. Keep `src/draw.rs` a painter that consumes the resolved style; do not let it decide first-match precedence. Load/save through `ConfigDb::open_at` in tests and preserve B23 data compatibility.
+
+**Tests:** Rule order; overlapping masks where first rule continues and second changes color/mark; first rule stops; directory rule versus selected row; mask exclusion; size/date/attribute conditions; saved rule reopens unchanged; normal fallback when nothing matches. These tests directly close B23's deferred first-match limitation.
+
+**Ledger:** Relevant existing `FileFilterParams::SetMask`, `SetDate`, `SetSize`, `SetAttr`, `SetColors`, `FileInFilter` rows and the named `highlight::configuration` rows only after their behavior is fully represented. Do not re-check B23's already checked `HiEdit` or claim every `hilight.cpp` helper is done.
+
+### Task C8: Ctrl+I Far panel filter
+
+**Far:** `filters::EditFilters`, `multifilter::FileInFilterEx`, `FileInFilter`, `IsEnabledOnPanel`, `filters::LoadFilter`, `SaveFilter` (`filefilter.cpp`); `FileFilterConfig` (`filefilterparams.cpp:862`); `FileList::EditFilter`, `FilterIsEnabled`, `FileInFilter`, `GetFilteredExtensions` (`filelist.cpp:3695–3707, 4707–4895`).
+
+**Rust:** Replace the single mask text form opened by Ctrl+I with Far's include/exclude filter list and edit form, using C7's `FileFilterParams`. Support mask, size above/below and absolute/relative date bounds, the panel's left/right filter area, and directory inclusion rules. Persist filters in the existing hierarchical database model when Far does. Update current time when the filter executes so relative dates remain relative; apply to disk and C9 item-source entries. Keep visibility filtering separate from selection and highlighting.
+
+**Tests:** Ctrl+I opens the filter list, adds/edits/deletes an include/exclude item, cancel leaves prior panel and DB state intact; file at size boundaries; before/after date and relative date after clock advance; directory behavior; left/right independence; excluded extension tracking; refresh after filter change; persisted filter reopens via temp DB. Use deterministic timestamps and a controllable clock, not wall-clock sleeps.
+
+**Ledger:** `filters::EditFilters`, `multifilter::UpdateCurrentTime`, `FileInFilterEx`, `FileInFilter`, `IsEnabledOnPanel`, `filters::LoadFilter`, `SaveFilter`; `FileFilterConfig`; `FileList::EditFilter`, `FilterIsEnabled`, `FileInFilter`, `GetFilteredExtensions` after matching tests. Leave unrelated find/copy filter area rows until their phases.
+
+### Task C9: Plugin supplied panel items, without loading plugins
+
+**Far:** `FileList::UpdatePlugin`, `SetPluginMode`, `GetItem`, `PluginGetPanelItem`, `PluginGetSelectedPanelItem`, `PluginBeginSelection`, `PluginSetSelection`, `PluginClearSelection`, `PluginEndSelection` (`filelist.cpp:7460 area, 6649–6812`); plugin item structure in `filelist.hpp` and `PluginA.hpp`. Also inspect `FileList::ReadFileNames` virtual-find-data merge, without invoking a plugin host.
+
+**Rust:** Define an in-memory item provider/fixture implementing the data boundary a future Phase H host can supply: name, attributes, times, size, description, original order, and optional user data/virtual path. A `FileList` can switch to and display that provider without reading disk or requiring a real plugin. The same sort, columns, selection, highlighting, and filter paths must work; selection changes are observable by the provider, and `..` is synthesized only when the panel info calls for it. Keep existing archive/temp scaffold behavior working until Phase I replaces it; do not build native loading, F11 discovery, file transfer, or plugin calls.
+
+**Tests:** A provider with items absent from disk renders and sorts, preserves provider order in unsorted mode, filters/highlights/describes, selects and enumerates items, refreshes while keeping cursor/selection, and handles duplicate names using stable identity. A provider failure leaves a usable panel with a reported error. Assert no disk file is needed for the virtual item.
+
+**Ledger:** Check `FileList::GetItem`, `FileList::UpdatePlugin`, `FileList::SetPluginMode`, and selection-query rows **only if** the Rust provider actually matches their Far behavior and tests cover it. Most `Plugin*`, `OpenFilePlugin`, host transfer and event rows require Phase H/I and stay unchecked; the C9 item-provider tests alone do not close them.
+
+### Task C10: Phase C integration gate
+
+- [ ] Confirm B24 is review-approved and B25's no-warning `cargo test --offline` and `cargo build --release --offline` gates completed before Phase C implementation.
+- [ ] For C1–C9, record Far method/source, failing-before/passing-after test, touched files, and checked existing ledger rows in task reviews. Reconcile the ledger with the generator without discarding prior marks or fabricating rows.
+- [ ] Run `cargo test --offline` and `cargo build --release --offline`; perform a Linux headless render of a temp directory for Full, Brief, Medium, descriptions, filter and provider items. Keep a release launch smoke check if the terminal is available.
+- [ ] Inspect `src/` for the old single-mask Ctrl+I form, first-match highlight painter, three-rule shortcut, and duplicate selection paths. Resolve any remaining Phase C owned behavior. Record later-phase rows and B-phase minors as deferred without checking them.
+- [ ] Stop after the Phase C review. Do not begin Phase D screen shell, Phase F file jobs, Phase G editor internals, or Phase H plugin loading in this plan.
