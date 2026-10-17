@@ -57,6 +57,8 @@ pub struct VMenu {
     pub scroll: usize,
     /// Far mask-group filter. Esc, F10, and Enter clear it instead of closing.
     pub filtered: bool,
+    /// `opt.modes` Ins. The edit form id stays `opt.modes.edit` either way.
+    pub modes_insert: bool,
 }
 
 impl VMenu {
@@ -68,6 +70,7 @@ impl VMenu {
             cursor: 0,
             scroll: 0,
             filtered: false,
+            modes_insert: false,
         };
         menu.skip_to_enabled(1);
         menu
@@ -76,6 +79,11 @@ impl VMenu {
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
         if self.id == "opt.masks" {
             if let Some(out) = self.mask_groups_key(key) {
+                return out;
+            }
+        }
+        if self.id == "opt.modes" {
+            if let Some(out) = self.panel_modes_key(key) {
                 return out;
             }
         }
@@ -242,6 +250,48 @@ impl VMenu {
             return Some(WidgetOut::Stay);
         }
         Some(WidgetOut::Done(Done::Mask { cmd }))
+    }
+
+    fn panel_modes_key(&mut self, key: Key) -> Option<WidgetOut> {
+        if key.ctrl || key.alt || key.shift {
+            return None;
+        }
+        match key.base {
+            BaseKey::Enter | BaseKey::F(4) => {
+                if self.current_id().is_none() {
+                    return Some(WidgetOut::Stay);
+                }
+                Some(WidgetOut::Done(Done::Mode { cmd: ModeCmd::Edit }))
+            }
+            BaseKey::Insert => Some(WidgetOut::Done(Done::Mode {
+                cmd: ModeCmd::Insert,
+            })),
+            BaseKey::Delete => {
+                let Some(id) = self.current_id() else {
+                    return Some(WidgetOut::Stay);
+                };
+                if id.starts_with("custom.") {
+                    Some(WidgetOut::Done(Done::Mode {
+                        cmd: ModeCmd::Delete,
+                    }))
+                } else {
+                    Some(WidgetOut::Stay)
+                }
+            }
+            BaseKey::Char(c) => {
+                let want = c.to_ascii_lowercase();
+                if let Some(i) = self.items.iter().position(|it| {
+                    hotkey_char(&it.label) == Some(want)
+                        && !it.disabled
+                        && !it.separator
+                        && !it.hidden
+                }) {
+                    self.cursor = i;
+                }
+                Some(WidgetOut::Stay)
+            }
+            _ => None,
+        }
     }
 
     fn current_id(&self) -> Option<String> {
@@ -817,6 +867,14 @@ pub enum MaskCmd {
     Find,
 }
 
+/// `opt.modes` key. The menu stays open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeCmd {
+    Edit,
+    Insert,
+    Delete,
+}
+
 #[derive(Clone, Debug)]
 pub enum Done {
     Pick {
@@ -840,6 +898,10 @@ pub enum Done {
     /// `opt.masks` key. The menu stays open; the command pushes a form or confirm.
     Mask {
         cmd: MaskCmd,
+    },
+    /// `opt.modes` key. The menu stays open; the command edits, inserts, or deletes.
+    Mode {
+        cmd: ModeCmd,
     },
 }
 

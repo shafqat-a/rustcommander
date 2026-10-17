@@ -1617,6 +1617,212 @@ fn ensure_default_mask_groups(db: &crate::configdb::ConfigDb) {
     }
 }
 
+const PANEL_MODES_KEY: &str = "panelmodes";
+const CUSTOM_MODES_KEY: &str = "CustomModes";
+const MODE_VALUE_NAMES: [&str; 5] = [
+    "Name",
+    "ColumnTitles",
+    "ColumnWidths",
+    "StatusColumnTitles",
+    "StatusColumnWidths",
+];
+/// Checkbox order. Bit 4 is unused, so files-lower is 32 and upper-to-lower is 64.
+const MODE_FLAG_BITS: [i64; 6] = [1, 2, 4, 8, 32, 64];
+
+/// One Far panel view mode. A missing row is empty, not a built-in column layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanelMode {
+    pub name: String,
+    pub column_titles: String,
+    pub column_widths: String,
+    pub status_column_titles: String,
+    pub status_column_widths: String,
+    pub flags: i64,
+}
+
+/// `Predefined` is the Far mode id (`3` is Full). `Custom` is the index under `CustomModes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelModeSlot {
+    Predefined(u8),
+    Custom(usize),
+}
+
+impl PanelMode {
+    /// Edits are name, column types, widths, status types, status widths.
+    /// Checks follow the six flag boxes. A short slice keeps the remaining fields empty.
+    pub(crate) fn from_form(texts: &[String], checks: &[bool]) -> Self {
+        let text = |index: usize| texts.get(index).cloned().unwrap_or_default();
+        let mut flags = 0i64;
+        for (index, bit) in MODE_FLAG_BITS.iter().copied().enumerate() {
+            if checks.get(index).copied().unwrap_or(false) {
+                flags |= bit;
+            }
+        }
+        Self {
+            name: text(0),
+            column_titles: text(1),
+            column_widths: text(2),
+            status_column_titles: text(3),
+            status_column_widths: text(4),
+            flags,
+        }
+    }
+
+    pub(crate) fn checks(&self) -> [bool; 6] {
+        MODE_FLAG_BITS.map(|bit| self.flags & bit != 0)
+    }
+
+    fn strings(&self) -> [&str; 5] {
+        [
+            &self.name,
+            &self.column_titles,
+            &self.column_widths,
+            &self.status_column_titles,
+            &self.status_column_widths,
+        ]
+    }
+}
+
+/// Display index of a built-in mode. Full (`3`) is index 2. Alternative (`0`) is index 9.
+pub(crate) fn display_index(mode_id: u8) -> usize {
+    match mode_id {
+        0 => 9,
+        1..=9 => mode_id as usize - 1,
+        _ => 2,
+    }
+}
+
+pub(crate) fn load_panel_mode(db: &crate::configdb::ConfigDb, slot: PanelModeSlot) -> PanelMode {
+    let Ok(Some(key)) = mode_key(db, slot, false) else {
+        return PanelMode::default();
+    };
+    read_mode(db, key)
+}
+
+pub(crate) fn save_panel_mode(
+    db: &crate::configdb::ConfigDb,
+    slot: PanelModeSlot,
+    mode: &PanelMode,
+) -> std::io::Result<()> {
+    let Some(key) = mode_key(db, slot, true)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "panel mode key was not created",
+        ));
+    };
+    write_mode(db, key, mode)
+}
+
+/// Custom modes only. A predefined slot, including Brief, is left untouched.
+pub(crate) fn delete_panel_mode(
+    db: &crate::configdb::ConfigDb,
+    slot: PanelModeSlot,
+) -> std::io::Result<bool> {
+    let PanelModeSlot::Custom(index) = slot else {
+        return Ok(false);
+    };
+    let mut modes = custom_modes(db)?;
+    if index >= modes.len() {
+        return Ok(false);
+    }
+    let Some(root) = db.child_key(0, PANEL_MODES_KEY, false)? else {
+        return Ok(false);
+    };
+    let Some(custom) = db.child_key(root, CUSTOM_MODES_KEY, false)? else {
+        return Ok(false);
+    };
+    modes.remove(index);
+    if modes.is_empty() {
+        db.delete_key(custom)?;
+        return Ok(true);
+    }
+    for (i, mode) in modes.iter().enumerate() {
+        let Some(key) = db.child_key(custom, &i.to_string(), true)? else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "custom mode key was not created",
+            ));
+        };
+        write_mode(db, key, mode)?;
+    }
+    if let Some(tail) = db.child_key(custom, &modes.len().to_string(), false)? {
+        db.delete_key(tail)?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn custom_modes(db: &crate::configdb::ConfigDb) -> std::io::Result<Vec<PanelMode>> {
+    let Some(root) = db.child_key(0, PANEL_MODES_KEY, false)? else {
+        return Ok(Vec::new());
+    };
+    let Some(custom) = db.child_key(root, CUSTOM_MODES_KEY, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut modes = Vec::new();
+    let mut index = 0usize;
+    loop {
+        let Some(key) = db.child_key(custom, &index.to_string(), false)? else {
+            break;
+        };
+        modes.push(read_mode(db, key));
+        index += 1;
+    }
+    Ok(modes)
+}
+
+fn mode_key(
+    db: &crate::configdb::ConfigDb,
+    slot: PanelModeSlot,
+    create: bool,
+) -> std::io::Result<Option<i64>> {
+    let Some(root) = db.child_key(0, PANEL_MODES_KEY, create)? else {
+        return Ok(None);
+    };
+    match slot {
+        PanelModeSlot::Predefined(id) => db.child_key(root, &id.to_string(), create),
+        PanelModeSlot::Custom(index) => {
+            let Some(custom) = db.child_key(root, CUSTOM_MODES_KEY, create)? else {
+                return Ok(None);
+            };
+            db.child_key(custom, &index.to_string(), create)
+        }
+    }
+}
+
+fn read_mode(db: &crate::configdb::ConfigDb, key: i64) -> PanelMode {
+    let text = |name: &str| match db.get_value(key, name) {
+        Some(crate::configdb::StoredValue::Text(text)) => text,
+        _ => String::new(),
+    };
+    let flags = match db.get_value(key, "Flags") {
+        Some(crate::configdb::StoredValue::Integer(value)) => value,
+        _ => 0,
+    };
+    PanelMode {
+        name: text("Name"),
+        column_titles: text("ColumnTitles"),
+        column_widths: text("ColumnWidths"),
+        status_column_titles: text("StatusColumnTitles"),
+        status_column_widths: text("StatusColumnWidths"),
+        flags,
+    }
+}
+
+fn write_mode(db: &crate::configdb::ConfigDb, key: i64, mode: &PanelMode) -> std::io::Result<()> {
+    for (name, value) in MODE_VALUE_NAMES.iter().copied().zip(mode.strings()) {
+        db.set_value(
+            key,
+            name,
+            &crate::configdb::StoredValue::Text(value.to_string()),
+        )?;
+    }
+    db.set_value(
+        key,
+        "Flags",
+        &crate::configdb::StoredValue::Integer(mode.flags),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1628,7 +1834,7 @@ mod tests {
         PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
-        ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
+        ConfigDb, StoredValue, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
     };
 
     struct Scratch(PathBuf);
@@ -5049,6 +5255,485 @@ mod tests {
                 app.config.confirm_overwrite
             ]
         );
+    }
+
+    #[test]
+    fn panel_modes() {
+        const ORDER: [(u8, &str, &str); 10] = [
+            (1, "MMenuBriefView", "&Brief"),
+            (2, "MMenuMediumView", "&Medium"),
+            (3, "MMenuFullView", "&Full"),
+            (4, "MMenuWideView", "&Wide"),
+            (5, "MMenuDetailedView", "Detai&led"),
+            (6, "MMenuDizView", "&Descriptions"),
+            (7, "MMenuLongDizView", "Lon&g descriptions"),
+            (8, "MMenuOwnersView", "File own&ers"),
+            (9, "MMenuLinksView", "File lin&ks"),
+            (0, "MMenuAlternativeView", "&Alternative full"),
+        ];
+        const TITLES: &str = "N,S,C0";
+        const WIDTHS: &str = "0,8,5";
+        const STATUS_TITLES: &str = "NR,S";
+        const STATUS_WIDTHS: &str = "0,6";
+        // Bits 0, 1, 2, 3, 5, and 6. Bit 4 (16) is not a checkbox.
+        const FLAGS: i64 = 1 + 2 + 4 + 8 + 32 + 64;
+
+        let scratch = Scratch::new("modes");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(
+                db.child_key(0, "panelmodes", false).unwrap().is_none(),
+                "a missing mode row is not seeded"
+            );
+            let missing = super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3));
+            assert_eq!(missing, super::PanelMode::default());
+            assert_eq!(missing.name, "");
+            assert_eq!(missing.column_titles, "");
+            assert!(db.child_key(0, "panelmodes", false).unwrap().is_none());
+
+            let mut full = super::PanelMode::default();
+            full.column_titles = TITLES.into();
+            full.column_widths = WIDTHS.into();
+            full.status_column_titles = STATUS_TITLES.into();
+            full.status_column_widths = STATUS_WIDTHS.into();
+            full.flags = FLAGS;
+            super::save_panel_mode(&db, super::PanelModeSlot::Predefined(3), &full).unwrap();
+
+            let mut brief = super::PanelMode::default();
+            brief.name = "KeptBrief".into();
+            brief.column_titles = "BR".into();
+            super::save_panel_mode(&db, super::PanelModeSlot::Predefined(1), &brief).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let full = super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3));
+            assert_eq!(full.name, "");
+            assert_eq!(
+                full.column_titles, TITLES,
+                "Full ColumnTitles survives reopen"
+            );
+            assert_eq!(full.column_widths, WIDTHS);
+            assert_eq!(full.status_column_titles, STATUS_TITLES);
+            assert_eq!(full.status_column_widths, STATUS_WIDTHS);
+            assert_eq!(full.flags, FLAGS);
+            assert_eq!(db.get_string("panelmodes", "ColumnTitles"), None);
+            assert!(db.list_strings("panelmodes").unwrap().is_empty());
+
+            let root = db
+                .child_key(0, "panelmodes", false)
+                .unwrap()
+                .expect("panelmodes");
+            let full_key = db.child_key(root, "3", false).unwrap().expect("mode id 3");
+            assert_eq!(
+                db.get_value(full_key, "ColumnTitles"),
+                Some(StoredValue::Text(TITLES.into()))
+            );
+            assert_eq!(
+                db.get_value(full_key, "Name"),
+                Some(StoredValue::Text(String::new()))
+            );
+            assert_eq!(
+                db.get_value(full_key, "Flags"),
+                Some(StoredValue::Integer(FLAGS))
+            );
+            assert_eq!(FLAGS & 16, 0);
+            let brief_key = db.child_key(root, "1", false).unwrap().expect("Brief row");
+            assert_eq!(
+                db.get_value(brief_key, "Name"),
+                Some(StoredValue::Text("KeptBrief".into()))
+            );
+            assert_eq!(
+                db.get_value(brief_key, "ColumnTitles"),
+                Some(StoredValue::Text("BR".into()))
+            );
+            for id in ["0", "2", "4", "5", "6", "7", "8", "9"] {
+                assert!(
+                    db.child_key(root, id, false).unwrap().is_none(),
+                    "built-in mode {id} is not seeded"
+                );
+            }
+
+            assert!(
+                !super::delete_panel_mode(&db, super::PanelModeSlot::Predefined(1)).unwrap(),
+                "Del on Brief does nothing"
+            );
+            assert_eq!(
+                db.get_value(brief_key, "ColumnTitles"),
+                Some(StoredValue::Text("BR".into())),
+                "the Brief row stays"
+            );
+            assert_eq!(
+                db.get_value(brief_key, "Name"),
+                Some(StoredValue::Text("KeptBrief".into()))
+            );
+            assert_eq!(
+                db.get_value(full_key, "ColumnTitles"),
+                Some(StoredValue::Text(TITLES.into())),
+                "the Full string stays"
+            );
+
+            let menu = crate::actions::panel_modes_menu(Some(&db));
+            assert_eq!(menu.id, "opt.modes");
+            assert_eq!(menu.title, crate::lang::msg("MEditPanelModes"));
+            assert_eq!(menu.title, "Edit panel modes");
+            assert_eq!(menu.items.len(), 10, "no separator without a custom mode");
+            assert_eq!(menu.items[2].id, "3", "display index 2 is Far mode id 3");
+            assert_eq!(menu.items[0].id, "1");
+            assert_eq!(menu.items[9].id, "0");
+            assert_eq!(menu.items[2].label, crate::lang::msg("MMenuFullView"));
+            assert_eq!(
+                menu.items[2].label, "&Full",
+                "an empty Name still shows the Full message"
+            );
+            assert_ne!(menu.items[2].label, TITLES);
+            assert_eq!(menu.items[0].label, "KeptBrief");
+            for (index, (id, msg_id, english)) in ORDER.iter().copied().enumerate() {
+                assert_eq!(menu.items[index].id, id.to_string());
+                if id != 1 {
+                    assert_eq!(menu.items[index].label, crate::lang::msg(msg_id));
+                    assert_eq!(menu.items[index].label, english);
+                }
+            }
+            assert_eq!(crate::filelist::view_mode(8).title, "Owners");
+            assert_eq!(menu.items[7].label, "File own&ers");
+            assert_eq!(crate::filelist::view_mode(3).title, "Full");
+            assert_eq!(crate::filelist::view_mode(3).columns.len(), 3);
+
+            let mut custom_a = super::PanelMode::default();
+            custom_a.name = "Extra".into();
+            custom_a.column_titles = "X".into();
+            let mut custom_b = super::PanelMode::default();
+            custom_b.column_titles = "Y".into();
+            super::save_panel_mode(&db, super::PanelModeSlot::Custom(0), &custom_a).unwrap();
+            super::save_panel_mode(&db, super::PanelModeSlot::Custom(1), &custom_b).unwrap();
+            let custom_root = db
+                .child_key(root, "CustomModes", false)
+                .unwrap()
+                .expect("CustomModes");
+            let custom_key = db
+                .child_key(custom_root, "0", false)
+                .unwrap()
+                .expect("custom 0");
+            assert_eq!(
+                db.get_value(custom_key, "Name"),
+                Some(StoredValue::Text("Extra".into()))
+            );
+            assert_eq!(
+                db.get_value(
+                    db.child_key(custom_root, "1", false).unwrap().unwrap(),
+                    "ColumnTitles"
+                ),
+                Some(StoredValue::Text("Y".into()))
+            );
+
+            let listed = crate::actions::panel_modes_menu(Some(&db));
+            assert_eq!(listed.items.len(), 13);
+            assert!(listed.items[10].separator);
+            assert_eq!(listed.items[11].id, "custom.0");
+            assert_eq!(listed.items[11].label, "Extra");
+            assert_eq!(listed.items[12].id, "custom.1");
+            assert_eq!(
+                listed.items[12].label, "",
+                "an empty custom name does not borrow a predefined title"
+            );
+
+            assert!(super::delete_panel_mode(&db, super::PanelModeSlot::Custom(0)).unwrap());
+            assert!(!super::delete_panel_mode(&db, super::PanelModeSlot::Predefined(1)).unwrap());
+            let renamed = super::load_panel_mode(&db, super::PanelModeSlot::Custom(0));
+            assert_eq!(renamed.column_titles, "Y");
+            assert_eq!(renamed.name, "");
+            assert!(db.child_key(custom_root, "1", false).unwrap().is_none());
+            assert_eq!(
+                db.child_key(root, "0", false).unwrap(),
+                None,
+                "Alternative is not the deleted custom mode"
+            );
+            super::save_panel_mode(&db, super::PanelModeSlot::Custom(1), &custom_a).unwrap();
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Custom(0)).column_titles,
+                "Y"
+            );
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Custom(1)).name,
+                "Extra"
+            );
+            assert!(db.child_key(custom_root, "2", false).unwrap().is_none());
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3)).column_titles,
+                TITLES
+            );
+            assert_eq!(
+                db.get_value(brief_key, "ColumnTitles"),
+                Some(StoredValue::Text("BR".into()))
+            );
+
+            let mut menu = crate::actions::panel_modes_menu(Some(&db));
+            let key = |base| crate::keys::Key::plain(base);
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Delete)),
+                crate::widgets::WidgetOut::Stay
+            ));
+            assert_eq!(menu.items[0].id, "1");
+            menu.cursor = 2;
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Enter)),
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Mode {
+                    cmd: crate::widgets::ModeCmd::Edit
+                })
+            ));
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::F(4))),
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Mode {
+                    cmd: crate::widgets::ModeCmd::Edit
+                })
+            ));
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Insert)),
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Mode {
+                    cmd: crate::widgets::ModeCmd::Insert
+                })
+            ));
+            menu.cursor = 12;
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Delete)),
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Mode {
+                    cmd: crate::widgets::ModeCmd::Delete
+                })
+            ));
+            menu.cursor = 10;
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Delete)),
+                crate::widgets::WidgetOut::Stay
+            ));
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Enter)),
+                crate::widgets::WidgetOut::Stay
+            ));
+            let jumped = menu.on_key(crate::keys::Key::char('f'));
+            assert!(matches!(jumped, crate::widgets::WidgetOut::Stay));
+            assert_eq!(menu.cursor, 2, "Full's hotkey moves and does not pick");
+            assert!(matches!(
+                menu.on_key(key(crate::keys::BaseKey::Esc)),
+                crate::widgets::WidgetOut::Cancel
+            ));
+
+            let mut sort = crate::widgets::VMenu::new(
+                "sort",
+                "Sort",
+                vec![crate::widgets::VItem::item("name", "&Name", "")],
+            );
+            assert!(matches!(
+                sort.on_key(key(crate::keys::BaseKey::Enter)),
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Pick { .. })
+            ));
+            assert!(matches!(
+                sort.on_key(key(crate::keys::BaseKey::Insert)),
+                crate::widgets::WidgetOut::Stay
+            ));
+            assert!(matches!(
+                sort.on_key(key(crate::keys::BaseKey::Delete)),
+                crate::widgets::WidgetOut::Stay
+            ));
+            assert!(matches!(
+                sort.on_key(key(crate::keys::BaseKey::F(4))),
+                crate::widgets::WidgetOut::Stay
+            ));
+
+            let loaded = super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3));
+            let form = crate::actions::panel_mode_form(&loaded);
+            assert_eq!(form.id, "opt.modes.edit");
+            assert_eq!(form.title, "Edit panel modes");
+            assert_eq!(
+                form.edits(),
+                vec![
+                    String::new(),
+                    TITLES.into(),
+                    WIDTHS.into(),
+                    STATUS_TITLES.into(),
+                    STATUS_WIDTHS.into(),
+                ]
+            );
+            assert_eq!(form.checks(), vec![true, true, true, true, true, true]);
+            let labels: Vec<String> = form
+                .fields
+                .iter()
+                .filter_map(|field| match field {
+                    crate::widgets::Field::Label(text) => Some(text.clone()),
+                    crate::widgets::Field::Check { label, .. } => Some(label.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                labels,
+                [
+                    "MEditPanelModeName",
+                    "MEditPanelModeTypes",
+                    "MEditPanelModeWidths",
+                    "MEditPanelModeStatusTypes",
+                    "MEditPanelModeStatusWidths",
+                    "MEditPanelModeFullscreen",
+                    "MEditPanelModeAlignExtensions",
+                    "MEditPanelModeAlignFolderExtensions",
+                    "MEditPanelModeFoldersUpperCase",
+                    "MEditPanelModeFilesLowerCase",
+                    "MEditPanelModeUpperToLowerCase",
+                ]
+                .map(crate::lang::msg)
+                .to_vec()
+            );
+            assert_eq!(labels[1], "Column &types");
+            assert_eq!(labels[5], "&Fullscreen view");
+            let buttons: Vec<String> = form
+                .buttons
+                .iter()
+                .map(|button| button.label.clone())
+                .collect();
+            assert_eq!(
+                buttons,
+                vec![crate::lang::msg("MOk"), crate::lang::msg("MCancel")]
+            );
+            assert_eq!(buttons, vec!["OK".to_string(), "Cancel".to_string()]);
+            assert!(buttons
+                .iter()
+                .all(|label| label != "Reset" && label != "&Reset"));
+
+            let round = super::PanelMode::from_form(&form.edits(), &form.checks());
+            assert_eq!(round, loaded);
+            super::save_panel_mode(&db, super::PanelModeSlot::Predefined(3), &round).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3)).column_titles,
+                TITLES
+            );
+            let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+            app.config.auto_save = false;
+            app.modal.push(crate::widgets::Modal::List(
+                crate::actions::panel_modes_menu(Some(&db)),
+            ));
+            let key = |base| crate::keys::Key::plain(base);
+            crate::input::on_input(
+                &mut app,
+                crate::keys::Input::Key(key(crate::keys::BaseKey::Delete)),
+            );
+            assert!(
+                matches!(app.modal.last(), Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.modes"),
+                "Del on Brief keeps the menu"
+            );
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Predefined(1)).column_titles,
+                "BR"
+            );
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3)).column_titles,
+                TITLES
+            );
+            crate::input::on_input(
+                &mut app,
+                crate::keys::Input::Key(key(crate::keys::BaseKey::Insert)),
+            );
+            let form = match app.modal.last() {
+                Some(crate::widgets::Modal::Form(form)) => form,
+                other => panic!("Ins must open an empty edit form, got {other:?}"),
+            };
+            assert_eq!(form.id, "opt.modes.edit");
+            assert_eq!(form.edits(), vec![String::new(); 5]);
+            assert_eq!(form.checks(), vec![false; 6]);
+            assert_eq!(form.buttons.len(), 2);
+            crate::input::on_input(
+                &mut app,
+                crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
+            );
+            assert!(
+                matches!(app.modal.last(), Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.modes" && menu.items.len() == 13)
+            );
+            assert!(
+                db.child_key(
+                    db.child_key(
+                        db.child_key(0, "panelmodes", false).unwrap().unwrap(),
+                        "CustomModes",
+                        false
+                    )
+                    .unwrap()
+                    .unwrap(),
+                    "2",
+                    false
+                )
+                .unwrap()
+                .is_none(),
+                "opening the insert form writes nothing"
+            );
+            crate::actions::on_done(
+                &mut app,
+                crate::widgets::Done::Form {
+                    id: "opt.modes.edit".into(),
+                    texts: vec![
+                        "nope".into(),
+                        "CHANGED".into(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    ],
+                    checks: vec![false; 6],
+                    combos: Vec::new(),
+                    button: 1,
+                },
+            );
+            assert_eq!(
+                super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3)).column_titles,
+                TITLES,
+                "Cancel writes nothing"
+            );
+
+            crate::input::on_input(
+                &mut app,
+                crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
+            );
+            assert!(app.modal.is_empty(), "Esc closes the mode menu");
+
+            app.active_side_mut().files.mode = 3;
+            crate::input::on_input(
+                &mut app,
+                crate::keys::Input::Key(crate::keys::Key {
+                    base: crate::keys::BaseKey::Char('1'),
+                    ctrl: true,
+                    alt: false,
+                    shift: false,
+                }),
+            );
+            assert_eq!(
+                app.active_side().files.mode,
+                1,
+                "Ctrl+1 still selects Brief"
+            );
+            crate::input::on_input(
+                &mut app,
+                crate::keys::Input::Key(crate::keys::Key {
+                    base: crate::keys::BaseKey::Char('0'),
+                    ctrl: true,
+                    alt: false,
+                    shift: false,
+                }),
+            );
+            assert_eq!(
+                app.active_side().files.mode,
+                crate::filelist::mode_from_digit(0)
+            );
+            assert_eq!(app.active_side().files.mode, 0);
+
+            let area = ratatui::layout::Rect::new(0, 0, 80, 25);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            app.modal.push(crate::widgets::Modal::List(
+                crate::actions::panel_modes_menu(Some(&db)),
+            ));
+            crate::draw::render(&app, area, &mut buf);
+            let text = buffer_text(&buf);
+            assert!(text.contains("Edit panel modes"), "{text}");
+            assert!(text.contains("Full"), "{text}");
+            assert!(text.contains("KeptBrief"), "{text}");
+        }
     }
 
     fn confirmation_bits(settings: &ConfirmationSettings) -> [bool; 14] {

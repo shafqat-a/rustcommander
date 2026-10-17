@@ -313,16 +313,3 @@ pub fn user_menu(app: &App) -> VMenu {
     }
     VMenu::new("usermenu", "User menu", items)
 }
-
-pub fn mode_menu() -> VMenu {
-    let mut items = Vec::new();
-    for id in [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 0] {
-        let mode = view_mode(crate::filelist::mode_from_digit(id));
-        items.push(VItem::item(
-            &format!("mode.{id}"),
-            mode.title,
-            &format!("Ctrl+{id}"),
-        ));
-    }
-    VMenu::new("modes", "File panel modes", items)
-}

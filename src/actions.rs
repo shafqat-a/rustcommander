@@ -14,7 +14,9 @@ use crate::platform::{self, fs};
 use crate::state::{fs_dir, App, PanelView, Screen, ShellCmd, SideId};
 use crate::tree::TreePanel;
 use crate::viewer::Viewer;
-use crate::widgets::{edit_field, Button, Done, Field, Form, Message, Modal, VItem, VMenu};
+use crate::widgets::{
+    edit_field, Button, Done, Field, Form, Message, Modal, ModeCmd, VItem, VMenu,
+};
 
 pub fn menu_bar(app: &mut App) {
     app.modal.push(Modal::Menu(menus::main_menu(app)));
@@ -124,7 +126,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.info" => info_panel_settings(app),
         "opt.masks" => mask_groups_menu(app),
         "opt.confirm" => confirmations_settings(app),
-        "opt.modes" => app.modal.push(Modal::List(menus::mode_menu())),
+        "opt.modes" => open_panel_modes(app),
         "opt.desc" => flags(
             app,
             "opt.desc",
@@ -716,6 +718,7 @@ pub fn on_done(app: &mut App, done: Done) {
         Done::Pick { menu, item } => on_pick(app, &menu, &item),
         Done::Ask { id, button } => on_ask(app, &id, button),
         Done::Mask { cmd } => mask_group_command(app, cmd),
+        Done::Mode { cmd } => panel_mode_command(app, cmd),
         Done::Form {
             id,
             texts,
@@ -724,6 +727,11 @@ pub fn on_done(app: &mut App, done: Done) {
             button,
         } => {
             if button != 0 {
+                if id == "opt.modes.edit" {
+                    if let Some(menu) = modes_menu_mut(app) {
+                        menu.modes_insert = false;
+                    }
+                }
                 return;
             }
             on_form(app, &id, &texts, &checks, &combos);
@@ -1262,6 +1270,43 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             app.config.apply_confirmations(checks);
             if let Ok(db) = crate::configdb::ConfigDb::open() {
                 let _ = app.config.write_confirmations(&db);
+            }
+        }
+        "opt.modes.edit" => {
+            let insert = modes_menu(app).is_some_and(|menu| menu.modes_insert);
+            let mode = config::PanelMode::from_form(texts, checks);
+            let cursor = modes_menu(app).map(|menu| menu.cursor);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let saved = if insert {
+                    config::custom_modes(&db).and_then(|modes| {
+                        config::save_panel_mode(
+                            &db,
+                            config::PanelModeSlot::Custom(modes.len()),
+                            &mode,
+                        )
+                    })
+                } else if let Some(slot) = selected_mode_slot(app) {
+                    config::save_panel_mode(&db, slot, &mode)
+                } else {
+                    Ok(())
+                };
+                // A failed write is ignored. Leave the open menu as it was.
+                if saved.is_ok() {
+                    let items = panel_mode_items(Some(&db));
+                    if let Some(menu) = modes_menu_mut(app) {
+                        menu.replace_items(items);
+                        if insert && !menu.items.is_empty() {
+                            menu.cursor = menu.items.len() - 1;
+                        } else if let Some(cursor) = cursor {
+                            if cursor < menu.items.len() {
+                                menu.cursor = cursor;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(menu) = modes_menu_mut(app) {
+                menu.modes_insert = false;
             }
         }
         "opt.desc" => {
@@ -2062,6 +2107,189 @@ fn info_panel_settings(app: &mut App) {
         focus: 0,
         button: 0,
     }));
+}
+
+const PANEL_MODE_MESSAGES: [(u8, &str); 10] = [
+    (1, "MMenuBriefView"),
+    (2, "MMenuMediumView"),
+    (3, "MMenuFullView"),
+    (4, "MMenuWideView"),
+    (5, "MMenuDetailedView"),
+    (6, "MMenuDizView"),
+    (7, "MMenuLongDizView"),
+    (8, "MMenuOwnersView"),
+    (9, "MMenuLinksView"),
+    (0, "MMenuAlternativeView"),
+];
+
+const PANEL_MODE_CHECKS: [&str; 6] = [
+    "MEditPanelModeFullscreen",
+    "MEditPanelModeAlignExtensions",
+    "MEditPanelModeAlignFolderExtensions",
+    "MEditPanelModeFoldersUpperCase",
+    "MEditPanelModeFilesLowerCase",
+    "MEditPanelModeUpperToLowerCase",
+];
+
+pub(crate) fn panel_modes_menu(db: Option<&crate::configdb::ConfigDb>) -> VMenu {
+    VMenu::new(
+        "opt.modes",
+        &crate::lang::msg("MEditPanelModes"),
+        panel_mode_items(db),
+    )
+}
+
+pub(crate) fn panel_mode_form(mode: &config::PanelMode) -> Form {
+    let mut fields = vec![
+        Field::Label(crate::lang::msg("MEditPanelModeName")),
+        edit_field(&mode.name),
+        Field::Label(crate::lang::msg("MEditPanelModeTypes")),
+        edit_field(&mode.column_titles),
+        Field::Label(crate::lang::msg("MEditPanelModeWidths")),
+        edit_field(&mode.column_widths),
+        Field::Label(crate::lang::msg("MEditPanelModeStatusTypes")),
+        edit_field(&mode.status_column_titles),
+        Field::Label(crate::lang::msg("MEditPanelModeStatusWidths")),
+        edit_field(&mode.status_column_widths),
+    ];
+    for (id, on) in PANEL_MODE_CHECKS.iter().copied().zip(mode.checks()) {
+        fields.push(Field::Check {
+            label: crate::lang::msg(id),
+            value: on,
+            disabled: false,
+        });
+    }
+    Form {
+        id: "opt.modes.edit".into(),
+        title: crate::lang::msg("MEditPanelModes"),
+        warn: false,
+        width: 76,
+        fields,
+        buttons: vec![
+            Button {
+                label: crate::lang::msg("MOk"),
+            },
+            Button {
+                label: crate::lang::msg("MCancel"),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }
+}
+
+fn open_panel_modes(app: &mut App) {
+    let db = existing_config_db();
+    let mut menu = panel_modes_menu(db.as_ref());
+    let display = config::display_index(app.active_side().files.mode);
+    if menu
+        .items
+        .get(display)
+        .is_some_and(|item| !item.separator && !item.disabled)
+    {
+        menu.cursor = display;
+    }
+    app.modal.push(Modal::List(menu));
+}
+
+fn panel_mode_items(db: Option<&crate::configdb::ConfigDb>) -> Vec<VItem> {
+    let mut items = Vec::new();
+    for (id, msg_id) in PANEL_MODE_MESSAGES {
+        let name = db
+            .map(|db| config::load_panel_mode(db, config::PanelModeSlot::Predefined(id)).name)
+            .unwrap_or_default();
+        let label = if name.is_empty() {
+            crate::lang::msg(msg_id)
+        } else {
+            name
+        };
+        items.push(VItem::item(&id.to_string(), &label, ""));
+    }
+    let custom = db
+        .and_then(|db| config::custom_modes(db).ok())
+        .unwrap_or_default();
+    if !custom.is_empty() {
+        items.push(VItem::sep());
+        for (index, mode) in custom.iter().enumerate() {
+            items.push(VItem::item(&format!("custom.{index}"), &mode.name, ""));
+        }
+    }
+    items
+}
+
+fn panel_mode_command(app: &mut App, cmd: ModeCmd) {
+    match cmd {
+        ModeCmd::Insert => {
+            if let Some(menu) = modes_menu_mut(app) {
+                menu.modes_insert = true;
+            }
+            app.modal
+                .push(Modal::Form(panel_mode_form(&config::PanelMode::default())));
+        }
+        ModeCmd::Edit => {
+            if let Some(menu) = modes_menu_mut(app) {
+                menu.modes_insert = false;
+            }
+            let Some(slot) = selected_mode_slot(app) else {
+                return;
+            };
+            let mode = existing_config_db()
+                .map(|db| config::load_panel_mode(&db, slot))
+                .unwrap_or_default();
+            app.modal.push(Modal::Form(panel_mode_form(&mode)));
+        }
+        ModeCmd::Delete => {
+            let Some(config::PanelModeSlot::Custom(index)) = selected_mode_slot(app) else {
+                return;
+            };
+            let cursor = modes_menu(app).map(|menu| menu.cursor).unwrap_or(0);
+            let Ok(db) = crate::configdb::ConfigDb::open() else {
+                return;
+            };
+            if config::delete_panel_mode(&db, config::PanelModeSlot::Custom(index)).is_err() {
+                return;
+            }
+            let items = panel_mode_items(Some(&db));
+            if let Some(menu) = modes_menu_mut(app) {
+                menu.replace_items(items);
+                let mut next = cursor.saturating_sub(1);
+                if menu.items.get(next).is_some_and(|item| item.separator) && next > 0 {
+                    next -= 1;
+                }
+                if next < menu.items.len() {
+                    menu.cursor = next;
+                }
+            }
+        }
+    }
+}
+
+fn modes_menu(app: &App) -> Option<&VMenu> {
+    app.modal.iter().find_map(|modal| match modal {
+        Modal::List(menu) if menu.id == "opt.modes" => Some(menu),
+        _ => None,
+    })
+}
+
+fn modes_menu_mut(app: &mut App) -> Option<&mut VMenu> {
+    app.modal.iter_mut().find_map(|modal| match modal {
+        Modal::List(menu) if menu.id == "opt.modes" => Some(menu),
+        _ => None,
+    })
+}
+
+fn selected_mode_slot(app: &App) -> Option<config::PanelModeSlot> {
+    let menu = modes_menu(app)?;
+    let item = menu.items.get(menu.cursor)?;
+    if item.separator || item.disabled || item.hidden || item.id.is_empty() {
+        return None;
+    }
+    if let Some(rest) = item.id.strip_prefix("custom.") {
+        let index = rest.parse().ok()?;
+        return Some(config::PanelModeSlot::Custom(index));
+    }
+    let id = item.id.parse().ok()?;
+    Some(config::PanelModeSlot::Predefined(id))
 }
 
 fn mask_groups_menu(app: &mut App) {

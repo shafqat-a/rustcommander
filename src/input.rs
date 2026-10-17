@@ -72,8 +72,11 @@ fn on_key(app: &mut App, key: Key) {
                 }
             }
             WidgetOut::Done(done) => {
-                // Mask-group keys keep the menu and open a form or confirm on top.
-                if matches!(done, crate::widgets::Done::Mask { .. }) {
+                // Mask-group and panel-mode keys keep the menu and open a form on top.
+                if matches!(
+                    done,
+                    crate::widgets::Done::Mask { .. } | crate::widgets::Done::Mode { .. }
+                ) {
                     actions::on_done(app, done);
                     return;
                 }

@@ -1095,7 +1095,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Options::EditorConfig`
 - [ ] `Options::SetFolderInfoFiles`
 - [ ] `ResetViewModes`
-- [ ] `Options::SetFilePanelModes`
+- [x] `Options::SetFilePanelModes`
 - [ ] `Default`
 - [ ] `MakeListItem`
 - [ ] `Edit`

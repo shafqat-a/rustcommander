@@ -102,6 +102,95 @@ impl ConfigDb {
         self.set_raw(key, name, value)
     }
 
+    /// Child of `parent` named `name`. `parent` 0 is the root row.
+    /// Pass `create` to insert the row when it is missing. Never returns id 0.
+    pub fn child_key(&self, parent: i64, name: &str, create: bool) -> io::Result<Option<i64>> {
+        if let Some(id) = self.find_child(parent, name)? {
+            return Ok(Some(id));
+        }
+        if !create {
+            return Ok(None);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO table_keys (parent_id, name, description) VALUES (?1, ?2, NULL)",
+                rusqlite::params![parent, name],
+            )
+            .map_err(io_err)?;
+        let id = self.conn.last_insert_rowid();
+        if id == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "table key id 0 is reserved",
+            ));
+        }
+        Ok(Some(id))
+    }
+
+    /// One `table_values` cell. Text stays text. An integer stays an integer.
+    pub fn get_value(&self, key_id: i64, name: &str) -> Option<StoredValue> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM table_values WHERE key_id=?1 AND name=?2",
+                rusqlite::params![key_id, name],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        match value {
+            rusqlite::types::Value::Text(text) => Some(StoredValue::Text(text)),
+            rusqlite::types::Value::Integer(value) => Some(StoredValue::Integer(value)),
+            rusqlite::types::Value::Blob(bytes) => {
+                String::from_utf8(bytes).ok().map(StoredValue::Text)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn set_value(&self, key_id: i64, name: &str, value: &StoredValue) -> io::Result<()> {
+        let updated = match value {
+            StoredValue::Text(text) => self.conn.execute(
+                "REPLACE INTO table_values (key_id, name, value) VALUES (?1, ?2, ?3)",
+                rusqlite::params![key_id, name, text],
+            ),
+            StoredValue::Integer(value) => self.conn.execute(
+                "REPLACE INTO table_values (key_id, name, value) VALUES (?1, ?2, ?3)",
+                rusqlite::params![key_id, name, value],
+            ),
+        };
+        updated.map_err(io_err)?;
+        Ok(())
+    }
+
+    /// Delete one key. The root row is refused. Children and values cascade.
+    pub fn delete_key(&self, id: i64) -> io::Result<()> {
+        if id == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot delete the root key",
+            ));
+        }
+        self.conn
+            .execute(
+                "DELETE FROM table_keys WHERE id=?1 AND id<>0",
+                rusqlite::params![id],
+            )
+            .map_err(io_err)?;
+        Ok(())
+    }
+
+    fn find_child(&self, parent: i64, name: &str) -> io::Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM table_keys WHERE parent_id=?1 AND name=?2 AND id<>0",
+                rusqlite::params![parent, name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io_err)
+    }
+
     pub fn import_scaffold_json(&self, json_path: &Path) -> io::Result<bool> {
         if self.imported() {
             return Ok(false);
@@ -186,6 +275,13 @@ fn scaffold_text(value: &serde_json::Value) -> Option<String> {
 
 fn io_err(err: rusqlite::Error) -> io::Error {
     io::Error::new(io::ErrorKind::Other, err)
+}
+
+/// One `table_values` cell. Strings are text. Far mode flags are an integer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredValue {
+    Text(String),
+    Integer(i64),
 }
 
 #[cfg(test)]
