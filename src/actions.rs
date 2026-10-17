@@ -128,11 +128,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.confirm" => confirmations_settings(app),
         "opt.modes" => open_panel_modes(app),
         "opt.desc" => diz_settings(app),
-        "opt.folderinfo" => info(
-            app,
-            "Folder information",
-            "F3 on a directory counts its size. Descriptions live in descript.ion.",
-        ),
+        "opt.folderinfo" => folder_info_settings(app),
         "opt.viewer" => flags(
             app,
             "opt.viewer",
@@ -1312,6 +1308,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             }
             app.apply_shared_flags();
             app.refresh_both();
+        }
+        "opt.folderinfo" => {
+            app.config.system.apply_folder_info(texts);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_system(&db);
+            }
         }
         "opt.viewer" => app.config.viewer_wrap = checks.first().copied().unwrap_or(false),
         "opt.editor" => {
@@ -2659,6 +2661,29 @@ fn plugins_manager_settings(app: &mut App) {
             },
             Button {
                 label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn folder_info_settings(app: &mut App) {
+    app.modal.push(Modal::Form(Form {
+        id: "opt.folderinfo".into(),
+        title: crate::lang::msg("MSetFolderInfoTitle"),
+        warn: false,
+        width: 76,
+        fields: vec![
+            Field::Label(crate::lang::msg("MSetFolderInfoNames")),
+            edit_field(&app.config.system.folder_info_files),
+        ],
+        buttons: vec![
+            Button {
+                label: crate::lang::msg("MOk"),
+            },
+            Button {
+                label: crate::lang::msg("MCancel"),
             },
         ],
         focus: 0,

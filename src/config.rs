@@ -178,6 +178,9 @@ pub(crate) const PANEL_INFO_KEY: &str = "Panel.Info";
 pub(crate) const DESCRIPTIONS_KEY: &str = "Descriptions";
 /// Far default `ListNames`.
 pub(crate) const DEFAULT_LIST_NAMES: &str = "Descript.ion,Files.bbs";
+/// Far default `System` / `FolderInfo`. The C++ field is `strFolderInfoFiles`.
+pub(crate) const DEFAULT_FOLDER_INFO_FILES: &str =
+    "DirInfo,File_Id.diz,Descript.ion,ReadMe.*,Read.Me";
 /// Far `DIZ_NOT_UPDATE`.
 pub(crate) const DIZ_NOT_UPDATE: i64 = 0;
 /// Far `DIZ_UPDATE_IF_DISPLAYED`. The dialog default.
@@ -228,6 +231,8 @@ pub struct SystemSettings {
     pub update_environment: bool,
     pub elevation_mode: i64,
     pub auto_save_setup: bool,
+    /// `System` / `FolderInfo`. Not `strFolderInfoFiles` or `FolderInfoFiles`.
+    pub folder_info_files: String,
     pub collation: i64,
     pub digits_as_numbers: bool,
     pub case_sensitive: bool,
@@ -247,6 +252,7 @@ impl Default for SystemSettings {
             update_environment: false,
             elevation_mode: -1,
             auto_save_setup: false,
+            folder_info_files: DEFAULT_FOLDER_INFO_FILES.to_string(),
             collation: 2,
             digits_as_numbers: false,
             case_sensitive: false,
@@ -268,6 +274,9 @@ impl SystemSettings {
             update_environment: db.get_bool(SYSTEM_KEY, "UpdateEnvironment", false),
             elevation_mode: db.get_i64(SYSTEM_KEY, "ElevationMode", -1),
             auto_save_setup: db.get_bool(SYSTEM_KEY, "AutoSaveSetup", false),
+            folder_info_files: db
+                .get_string(SYSTEM_KEY, "FolderInfo")
+                .unwrap_or_else(|| DEFAULT_FOLDER_INFO_FILES.to_string()),
             collation: db.get_i64(SYSTEM_SORT_KEY, "Collation", 2),
             digits_as_numbers: db.get_bool(SYSTEM_SORT_KEY, "DigitsAsNumbers", false),
             case_sensitive: db.get_bool(SYSTEM_SORT_KEY, "CaseSensitive", false),
@@ -286,6 +295,7 @@ impl SystemSettings {
         db.set_bool(SYSTEM_KEY, "UpdateEnvironment", self.update_environment)?;
         db.set_i64(SYSTEM_KEY, "ElevationMode", self.elevation_mode)?;
         db.set_bool(SYSTEM_KEY, "AutoSaveSetup", self.auto_save_setup)?;
+        db.set_string(SYSTEM_KEY, "FolderInfo", &self.folder_info_files)?;
         db.set_i64(SYSTEM_SORT_KEY, "Collation", self.collation)?;
         db.set_bool(SYSTEM_SORT_KEY, "DigitsAsNumbers", self.digits_as_numbers)?;
         db.set_bool(SYSTEM_SORT_KEY, "CaseSensitive", self.case_sensitive)?;
@@ -344,6 +354,13 @@ impl SystemSettings {
         self.digits_as_numbers = pick(12, self.digits_as_numbers);
         self.case_sensitive = pick(13, self.case_sensitive);
         self.auto_save_setup = pick(14, self.auto_save_setup);
+    }
+
+    /// The folder-info edit. An empty string is stored. No texts keeps the current value.
+    pub(crate) fn apply_folder_info(&mut self, texts: &[String]) {
+        if let Some(text) = texts.first() {
+            self.folder_info_files = text.clone();
+        }
     }
 }
 
@@ -6238,6 +6255,203 @@ mod tests {
         assert!(!app.config.diz.ansi_by_default);
         assert!(!app.config.diz.save_in_utf);
         assert!(!app.config.read_descriptions, "Cancel writes nothing");
+    }
+
+    #[test]
+    fn folder_info_files() {
+        const DEFAULT: &str = "DirInfo,File_Id.diz,Descript.ion,ReadMe.*,Read.Me";
+        let scratch = Scratch::new("folderinfo");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let loaded = SystemSettings::load(&db);
+            assert_eq!(loaded.folder_info_files, DEFAULT);
+            assert_eq!(db.get_string("System", "FolderInfo"), None);
+            assert_eq!(db.get_string("System", "FolderInfoFiles"), None);
+            assert_eq!(db.get_string("System", "strFolderInfoFiles"), None);
+            assert_eq!(db.get_i64("System", "FolderInfo", -1), -1);
+
+            db.set_string("System", "QuotedSymbols", " &()").unwrap();
+            let mut settings = loaded;
+            settings.apply_folder_info(&["Read.Me,notes.txt".to_string()]);
+            assert_eq!(settings.folder_info_files, "Read.Me,notes.txt");
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_string("System", "FolderInfo").as_deref(),
+                Some("Read.Me,notes.txt"),
+                "a different list round-trips through open_at"
+            );
+            assert_eq!(
+                db.get_string("System", "QuotedSymbols").as_deref(),
+                Some(" &()"),
+                "saving FolderInfo must not delete other System names"
+            );
+            assert_eq!(db.get_string("System", "FolderInfoFiles"), None);
+            assert_eq!(db.get_string("System", "strFolderInfoFiles"), None);
+            let loaded = SystemSettings::load(&db);
+            assert_eq!(loaded.folder_info_files, "Read.Me,notes.txt");
+            assert!(loaded.delete_to_recycle_bin);
+
+            let mut settings = loaded;
+            settings.apply_folder_info(&[String::new()]);
+            assert_eq!(
+                settings.folder_info_files, "",
+                "an empty edit is stored, not replaced with the default"
+            );
+            settings.apply_folder_info(&[]);
+            assert_eq!(
+                settings.folder_info_files, "",
+                "a missing edit keeps the current value"
+            );
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(db.get_string("System", "FolderInfo").as_deref(), Some(""));
+            assert_eq!(SystemSettings::load(&db).folder_info_files, "");
+            assert_eq!(
+                db.get_string("System", "QuotedSymbols").as_deref(),
+                Some(" &()")
+            );
+
+            let mut cfg = Config::default();
+            cfg.use_trash = false;
+            cfg.system.folder_info_files = "alpha.txt,beta.diz".into();
+            cfg.write_system(&db).unwrap();
+            let mut again = Config::default();
+            again.use_trash = true;
+            again.read_system(&db);
+            assert_eq!(again.system.folder_info_files, "alpha.txt,beta.diz");
+            assert!(!again.use_trash);
+
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.color_scheme = "kept".into();
+            shown.system.folder_info_files = "from-memory".into();
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert_eq!(booted.color_scheme, "kept");
+            assert_eq!(booted.system.folder_info_files, "from-memory");
+            let doc = db.get_string(SCAFFOLD_KEY, DOCUMENT_NAME).unwrap();
+            assert!(doc.contains("kept"));
+            assert!(!doc.contains("folder_info_files"));
+            assert!(!doc.contains("from-memory"));
+            assert!(!doc.contains("\"FolderInfo\""));
+            assert_eq!(
+                db.get_string("System", "FolderInfo").as_deref(),
+                Some("from-memory")
+            );
+            assert_eq!(
+                db.get_string("System", "QuotedSymbols").as_deref(),
+                Some(" &()")
+            );
+        }
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let loaded = load_with(Some(&empty), &scratch.0.join("missing.json"));
+        assert_eq!(loaded.system.folder_info_files, DEFAULT);
+        assert_eq!(empty.get_string("System", "FolderInfo"), None);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert_eq!(app.config.system.folder_info_files, DEFAULT);
+        crate::actions::run_menu(&mut app, "opt.folderinfo");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(_))),
+            "opt.folderinfo must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.folderinfo must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.folderinfo");
+        assert_eq!(form.title, crate::lang::msg("MSetFolderInfoTitle"));
+        assert_eq!(form.title, "Folder description files");
+        assert_eq!(form.edits(), vec![DEFAULT.to_string()]);
+        assert!(form.checks().is_empty());
+        assert!(form.combos().is_empty(), "no history list");
+        assert_eq!(form.buttons.len(), 2);
+        assert_eq!(form.button, 0);
+        assert_eq!(form.buttons[0].label, crate::lang::msg("MOk"));
+        assert_eq!(form.buttons[1].label, crate::lang::msg("MCancel"));
+        assert_eq!(form.buttons[0].label, "OK");
+        assert_eq!(form.buttons[1].label, "Cancel");
+        let kinds: Vec<&str> = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MSetFolderInfoNames") =>
+                {
+                    "label"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == DEFAULT => "edit",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, vec!["label", "edit"]);
+        assert_eq!(
+            match &form.fields[0] {
+                crate::widgets::Field::Label(text) => text.as_str(),
+                _ => "",
+            },
+            "Enter file names delimited with commas (wildcards are allowed)"
+        );
+
+        let area = ratatui::layout::Rect::new(0, 0, 100, 16);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Folder description files"), "{text}");
+        assert!(
+            text.contains("Enter file names delimited with commas (wildcards are allowed)"),
+            "{text}"
+        );
+        assert!(text.contains(DEFAULT), "{text}");
+        assert!(!text.contains("F3 on a directory"), "{text}");
+        assert!(!text.contains("history"), "{text}");
+
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Char('Z'))),
+        );
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+        );
+        assert!(app.modal.is_empty(), "Esc closes the dialog");
+        assert_eq!(
+            app.config.system.folder_info_files, DEFAULT,
+            "Esc writes nothing"
+        );
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.folderinfo".into(),
+                texts: vec!["changed.diz,other.txt".into()],
+                checks: Vec::new(),
+                combos: Vec::new(),
+                button: 1,
+            },
+        );
+        assert_eq!(
+            app.config.system.folder_info_files, DEFAULT,
+            "Cancel writes nothing"
+        );
+
+        app.config.system.folder_info_files = "shown.txt,DirInfo".into();
+        crate::actions::run_menu(&mut app, "opt.folderinfo");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.folderinfo must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.edits(), vec!["shown.txt,DirInfo".to_string()]);
+        assert_eq!(shown.fields.len(), 2);
     }
 
     fn described(dir: &std::path::Path, opt: &crate::filelist::ListOpt) -> Option<String> {

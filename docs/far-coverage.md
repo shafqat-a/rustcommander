@@ -1093,7 +1093,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Options::ViewerConfig`
 - [ ] `SetHandler`
 - [ ] `Options::EditorConfig`
-- [ ] `Options::SetFolderInfoFiles`
+- [x] `Options::SetFolderInfoFiles`
 - [ ] `ResetViewModes`
 - [x] `Options::SetFilePanelModes`
 - [ ] `Default`
