@@ -319,8 +319,7 @@ pub fn parse_size(text: &str) -> u64 {
     }
     digits
         .parse::<u64>()
-        .ok()
-        .and_then(|size| size.checked_mul(multiplier))
+        .map(|size| size.wrapping_mul(multiplier))
         .unwrap_or(0)
 }
 
@@ -363,6 +362,19 @@ mod tests {
         assert_eq!(rule.size_above, "bad");
         assert!(rule.file_in_filter(&file("a", 0), NOW));
         assert_eq!(parse_size("3m"), 3_000_000);
+    }
+
+    #[test]
+    fn set_size_uses_unsigned_wraparound_for_valid_suffix_products() {
+        const WRAPPED: u64 = 2_305_843_009_213_693_952;
+        assert_eq!(parse_size("18E"), WRAPPED);
+        let mut rule = FileFilterParams::default();
+        rule.set_size(true, "18E", "");
+        assert!(!rule.file_in_filter(&file("a", WRAPPED - 1), NOW));
+        assert!(rule.file_in_filter(&file("a", WRAPPED), NOW));
+        rule.set_size(true, "", "18E");
+        assert!(rule.file_in_filter(&file("a", WRAPPED), NOW));
+        assert!(!rule.file_in_filter(&file("a", WRAPPED + 1), NOW));
     }
 
     #[test]
