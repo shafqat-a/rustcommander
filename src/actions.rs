@@ -250,10 +250,19 @@ pub fn edit_path(app: &mut App, path: &Path) {
 }
 
 fn open_editor(app: &mut App, path: &Path) {
-    match Editor::open(path, app.config.editor_tab, app.config.editor_backup) {
+    match Editor::open(
+        path,
+        editor_tab_width(app.config.editor.tab_size),
+        app.config.editor_backup,
+        app.config.editor.auto_indent,
+    ) {
         Ok(ed) => app.screens.push(Screen::Editor(ed)),
         Err(err) => warn(app, "Editor", &err),
     }
+}
+
+fn editor_tab_width(tab_size: i64) -> usize {
+    usize::try_from(tab_size).unwrap_or(0).max(1)
 }
 
 fn materialize(entry: &Entry) -> Option<PathBuf> {
@@ -545,19 +554,53 @@ fn archive_menu() -> VMenu {
 }
 
 fn editor_settings(app: &mut App) {
+    let editor = &app.config.editor;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+        disabled: false,
+    };
     app.modal.push(Modal::Form(Form {
         id: "opt.editor".into(),
-        title: "Editor".into(),
+        title: crate::lang::msg("MEditConfigTitle"),
         warn: false,
-        width: 40,
+        width: 76,
         fields: vec![
-            Field::Label("Tab size".into()),
-            edit_field(app.config.editor_tab.to_string()),
-            Field::Check {
-                label: "Create &backup (.bak)".into(),
-                value: app.config.editor_backup,
-                disabled: false,
+            check("MEditConfigEditorF4", editor.use_external_editor),
+            Field::Label(crate::lang::msg("MEditConfigEditorCommand")),
+            edit_field(&editor.external_editor_name),
+            Field::Label(crate::lang::msg("MEditConfigInternal")),
+            Field::Label(crate::lang::msg("MEditConfigExpandTabsTitle")),
+            Field::Combo {
+                label: String::new(),
+                value: editor.expand_tabs,
+                items: config::expand_tabs_items(),
             },
+            check("MEditConfigPersistentBlocks", editor.persistent_blocks),
+            check("MEditConfigDelRemovesBlocks", editor.del_removes_blocks),
+            check("MEditConfigAutoIndent", editor.auto_indent),
+            edit_field(editor.tab_size.to_string()),
+            Field::Label(crate::lang::msg("MEditConfigTabSize")),
+            check("MEditShowWhiteSpace", editor.show_white_space),
+            check("MEditCursorBeyondEnd", editor.cursor_beyond_eol),
+            check("MEditConfigSelFound", editor.search_sel_found),
+            check("MEditConfigCursorAtEnd", editor.search_cursor_at_end),
+            check("MEditConfigScrollbar", editor.show_scroll_bar),
+            check("MEditConfigLineNumbers", editor.show_line_numbers),
+            check("MEditConfigSavePos", editor.save_pos),
+            check("MEditConfigSaveShortPos", editor.save_short_pos),
+            check("MEditShareWrite", editor.edit_opened_for_write),
+            check(
+                "MEditLockROFileModification",
+                config::read_only_on(editor.read_only_lock, config::READ_ONLY_LOCK_MODIFY),
+            ),
+            check(
+                "MEditWarningBeforeOpenROFile",
+                config::read_only_on(editor.read_only_lock, config::READ_ONLY_LOCK_WARN),
+            ),
+            check("MEditAutoDetectCodePage", editor.auto_detect_code_page),
+            Field::Label(crate::lang::msg("MEditConfigDefaultCodePage")),
+            edit_field(editor.default_code_page.to_string()),
         ],
         buttons: vec![
             Button {
@@ -1317,10 +1360,10 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             }
         }
         "opt.editor" => {
-            if let Some(n) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
-                app.config.editor_tab = n.clamp(1, 16);
+            app.config.editor.apply_form(texts, checks, combos);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_editor(&db);
             }
-            app.config.editor_backup = checks.first().copied().unwrap_or(false);
         }
         "hilight.add" => {
             if let Some((mask, fg)) = texts.first().and_then(|s| s.rsplit_once(' ')) {

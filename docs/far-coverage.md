@@ -1092,7 +1092,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `Options::SetDizConfig`
 - [x] `Options::ViewerConfig`
 - [ ] `SetHandler`
-- [ ] `Options::EditorConfig`
+- [x] `Options::EditorConfig`
 - [x] `Options::SetFolderInfoFiles`
 - [ ] `ResetViewModes`
 - [x] `Options::SetFilePanelModes`

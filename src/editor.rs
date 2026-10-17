@@ -17,6 +17,8 @@ pub struct Editor {
     pub replace: String,
     pub tab: usize,
     pub backup: bool,
+    /// Enter copies this line's leading spaces and tabs when set.
+    pub auto_indent: bool,
     pub crlf: bool,
     pub exists: bool,
 }
@@ -32,7 +34,7 @@ pub enum EditorOut {
 }
 
 impl Editor {
-    pub fn open(path: &Path, tab: usize, backup: bool) -> Result<Self, String> {
+    pub fn open(path: &Path, tab: usize, backup: bool, auto_indent: bool) -> Result<Self, String> {
         let exists = fs::exists(path);
         let (lines, crlf) = if exists {
             let bytes = fs::read_bytes(path).map_err(|e| e.to_string())?;
@@ -70,6 +72,7 @@ impl Editor {
             replace: String::new(),
             tab,
             backup,
+            auto_indent,
             crlf,
             exists,
         })
@@ -147,7 +150,7 @@ impl Editor {
             }
             (false, false, false, BaseKey::Backspace) => self.backspace(),
             (false, false, false, BaseKey::Delete) => self.delete(),
-            (false, false, false, BaseKey::Enter) => self.split_line(),
+            (false, false, false, BaseKey::Enter) => self.enter(),
             (false, false, false, BaseKey::Tab) => self.insert_text(&" ".repeat(self.tab.max(1))),
             (false, false, false, BaseKey::Char(c)) if !key.ctrl && !key.alt => {
                 self.insert_text(&c.to_string())
@@ -282,6 +285,26 @@ impl Editor {
         }
     }
 
+    /// Enter. Auto-indent copies leading spaces and tabs that sit before the cursor.
+    /// Paste still uses [`Self::split_line`] and does not copy them.
+    fn enter(&mut self) {
+        let copied = if self.auto_indent {
+            let line = self.lines.get(self.row).map(String::as_str).unwrap_or("");
+            let leading = leading_indent(line);
+            let keep = self.col.min(leading.chars().count());
+            leading.chars().take(keep).collect::<String>()
+        } else {
+            String::new()
+        };
+        self.split_line();
+        if copied.is_empty() {
+            return;
+        }
+        let row = self.current_mut();
+        row.insert_str(0, &copied);
+        self.col = copied.chars().count();
+    }
+
     fn split_line(&mut self) {
         let col = self.col.min(self.line_len());
         let rest = {
@@ -331,6 +354,14 @@ impl Editor {
             name
         }
     }
+}
+
+fn leading_indent(line: &str) -> String {
+    let end = line
+        .bytes()
+        .position(|byte| byte != b' ' && byte != b'\t')
+        .unwrap_or(line.len());
+    line[..end].to_string()
 }
 
 fn byte_index(s: &str, char_idx: usize) -> usize {

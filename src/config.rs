@@ -80,6 +80,10 @@ pub struct Config {
     /// Far `Viewer` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub viewer: ViewerSettings,
+    /// Far `Editor` rows. Not part of the scaffold JSON document.
+    /// `editor_backup` stays on this struct and is not `CreateBackups`.
+    #[serde(skip)]
+    pub editor: EditorSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -181,6 +185,18 @@ pub(crate) const PANEL_INFO_KEY: &str = "Panel.Info";
 pub(crate) const DESCRIPTIONS_KEY: &str = "Descriptions";
 /// Far `NKeyViewer` (`Viewer`).
 pub(crate) const VIEWER_KEY: &str = "Viewer";
+/// Far `NKeyEditor` (`Editor`).
+pub(crate) const EDITOR_KEY: &str = "Editor";
+/// Far `EXPAND_NOTABS`. First `ExpandTabs` combo item. Not index 0 of a renumbered list.
+pub(crate) const EXPAND_NOTABS: i64 = 0;
+/// Far `EXPAND_NEWTABS`. Second combo item. The stored value is 2, not 1.
+pub(crate) const EXPAND_NEWTABS: i64 = 2;
+/// Far `EXPAND_ALLTABS`. Third combo item. The stored value is 1, not 2.
+pub(crate) const EXPAND_ALLTABS: i64 = 1;
+/// `ReadOnlyLock` bit 0. Dialog check `MEditLockROFileModification`.
+pub(crate) const READ_ONLY_LOCK_MODIFY: i64 = 1;
+/// `ReadOnlyLock` bit 1. Dialog check `MEditWarningBeforeOpenROFile`.
+pub(crate) const READ_ONLY_LOCK_WARN: i64 = 2;
 /// Far default `ListNames`.
 pub(crate) const DEFAULT_LIST_NAMES: &str = "Descript.ion,Files.bbs";
 /// Far default `System` / `FolderInfo`. The C++ field is `strFolderInfoFiles`.
@@ -1445,6 +1461,181 @@ impl ViewerSettings {
     }
 }
 
+/// Far `Editor` rows behind Options → Editor settings.
+/// Bools are 0 or 1. `SavePos` is `SaveEditorPos`. `SaveShortPos` is `SaveEditorShortPos`.
+/// The dialog's `CursorBeyondEOL` is `EditorCursorBeyondEOL`.
+/// `ReadOnlyLock` packs the lock check (bit 0) and the warn check (bit 1).
+/// `editor_backup` stays on [`Config`] and is not `CreateBackups`.
+#[derive(Clone, Debug)]
+pub struct EditorSettings {
+    pub use_external_editor: bool,
+    pub external_editor_name: String,
+    pub expand_tabs: i64,
+    pub persistent_blocks: bool,
+    pub del_removes_blocks: bool,
+    pub auto_indent: bool,
+    pub tab_size: i64,
+    pub show_white_space: bool,
+    pub cursor_beyond_eol: bool,
+    pub search_sel_found: bool,
+    pub search_cursor_at_end: bool,
+    pub show_scroll_bar: bool,
+    pub show_line_numbers: bool,
+    pub save_pos: bool,
+    pub save_short_pos: bool,
+    pub edit_opened_for_write: bool,
+    pub read_only_lock: i64,
+    pub auto_detect_code_page: bool,
+    pub default_code_page: i64,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            use_external_editor: false,
+            external_editor_name: String::new(),
+            expand_tabs: EXPAND_NOTABS,
+            persistent_blocks: false,
+            del_removes_blocks: true,
+            auto_indent: false,
+            tab_size: 8,
+            show_white_space: false,
+            cursor_beyond_eol: true,
+            search_sel_found: false,
+            search_cursor_at_end: false,
+            show_scroll_bar: false,
+            show_line_numbers: false,
+            save_pos: true,
+            save_short_pos: true,
+            edit_opened_for_write: true,
+            read_only_lock: 0,
+            auto_detect_code_page: true,
+            default_code_page: -1,
+        }
+    }
+}
+
+impl EditorSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            use_external_editor: db.get_bool(EDITOR_KEY, "UseExternalEditor", false),
+            external_editor_name: db
+                .get_string(EDITOR_KEY, "ExternalEditorName")
+                .unwrap_or_default(),
+            expand_tabs: db.get_i64(EDITOR_KEY, "ExpandTabs", EXPAND_NOTABS),
+            persistent_blocks: db.get_bool(EDITOR_KEY, "PersistentBlocks", false),
+            del_removes_blocks: db.get_bool(EDITOR_KEY, "DelRemovesBlocks", true),
+            auto_indent: db.get_bool(EDITOR_KEY, "AutoIndent", false),
+            tab_size: db.get_i64(EDITOR_KEY, "TabSize", 8),
+            show_white_space: db.get_bool(EDITOR_KEY, "ShowWhiteSpace", false),
+            cursor_beyond_eol: db.get_bool(EDITOR_KEY, "EditorCursorBeyondEOL", true),
+            search_sel_found: db.get_bool(EDITOR_KEY, "SearchSelFound", false),
+            search_cursor_at_end: db.get_bool(EDITOR_KEY, "SearchCursorAtEnd", false),
+            show_scroll_bar: db.get_bool(EDITOR_KEY, "ShowScrollBar", false),
+            show_line_numbers: db.get_bool(EDITOR_KEY, "ShowLineNumbers", false),
+            save_pos: db.get_bool(EDITOR_KEY, "SaveEditorPos", true),
+            save_short_pos: db.get_bool(EDITOR_KEY, "SaveEditorShortPos", true),
+            edit_opened_for_write: db.get_bool(EDITOR_KEY, "EditOpenedForWrite", true),
+            read_only_lock: db.get_i64(EDITOR_KEY, "ReadOnlyLock", 0),
+            auto_detect_code_page: db.get_bool(EDITOR_KEY, "AutoDetectCodePage", true),
+            default_code_page: db.get_i64(EDITOR_KEY, "DefaultCodePage", -1),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(EDITOR_KEY, "UseExternalEditor", self.use_external_editor)?;
+        db.set_string(EDITOR_KEY, "ExternalEditorName", &self.external_editor_name)?;
+        db.set_i64(EDITOR_KEY, "ExpandTabs", self.expand_tabs)?;
+        db.set_bool(EDITOR_KEY, "PersistentBlocks", self.persistent_blocks)?;
+        db.set_bool(EDITOR_KEY, "DelRemovesBlocks", self.del_removes_blocks)?;
+        db.set_bool(EDITOR_KEY, "AutoIndent", self.auto_indent)?;
+        db.set_i64(EDITOR_KEY, "TabSize", self.tab_size)?;
+        db.set_bool(EDITOR_KEY, "ShowWhiteSpace", self.show_white_space)?;
+        db.set_bool(EDITOR_KEY, "EditorCursorBeyondEOL", self.cursor_beyond_eol)?;
+        db.set_bool(EDITOR_KEY, "SearchSelFound", self.search_sel_found)?;
+        db.set_bool(EDITOR_KEY, "SearchCursorAtEnd", self.search_cursor_at_end)?;
+        db.set_bool(EDITOR_KEY, "ShowScrollBar", self.show_scroll_bar)?;
+        db.set_bool(EDITOR_KEY, "ShowLineNumbers", self.show_line_numbers)?;
+        db.set_bool(EDITOR_KEY, "SaveEditorPos", self.save_pos)?;
+        db.set_bool(EDITOR_KEY, "SaveEditorShortPos", self.save_short_pos)?;
+        db.set_bool(EDITOR_KEY, "EditOpenedForWrite", self.edit_opened_for_write)?;
+        db.set_i64(EDITOR_KEY, "ReadOnlyLock", self.read_only_lock)?;
+        db.set_bool(EDITOR_KEY, "AutoDetectCodePage", self.auto_detect_code_page)?;
+        db.set_i64(EDITOR_KEY, "DefaultCodePage", self.default_code_page)?;
+        Ok(())
+    }
+
+    /// Edits are the external command, `TabSize`, and `DefaultCodePage`.
+    /// Checks skip labels, edits, and the `ExpandTabs` combo.
+    /// Index 3 is `AutoIndent`. Index 13 is `ReadOnlyLock` bit 0. Index 14 is bit 1.
+    /// A `TabSize` outside 1..=512 becomes 8. A missing or non-decimal edit keeps the current field.
+    /// The combo is stored as its value. Bits of `ReadOnlyLock` other than 0 and 1 stay.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool], combos: &[i64]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.use_external_editor = pick(0, self.use_external_editor);
+        if let Some(text) = texts.first() {
+            self.external_editor_name = text.clone();
+        }
+        if let Some(mode) = combos.first() {
+            self.expand_tabs = *mode;
+        }
+        self.persistent_blocks = pick(1, self.persistent_blocks);
+        self.del_removes_blocks = pick(2, self.del_removes_blocks);
+        self.auto_indent = pick(3, self.auto_indent);
+        if let Some(text) = texts.get(1) {
+            if let Ok(value) = text.trim().parse::<i64>() {
+                self.tab_size = if (1..=512).contains(&value) { value } else { 8 };
+            }
+        }
+        self.show_white_space = pick(4, self.show_white_space);
+        self.cursor_beyond_eol = pick(5, self.cursor_beyond_eol);
+        self.search_sel_found = pick(6, self.search_sel_found);
+        self.search_cursor_at_end = pick(7, self.search_cursor_at_end);
+        self.show_scroll_bar = pick(8, self.show_scroll_bar);
+        self.show_line_numbers = pick(9, self.show_line_numbers);
+        self.save_pos = pick(10, self.save_pos);
+        self.save_short_pos = pick(11, self.save_short_pos);
+        self.edit_opened_for_write = pick(12, self.edit_opened_for_write);
+        let modify = pick(13, read_only_on(self.read_only_lock, READ_ONLY_LOCK_MODIFY));
+        let warn = pick(14, read_only_on(self.read_only_lock, READ_ONLY_LOCK_WARN));
+        self.read_only_lock = set_read_only_bit(self.read_only_lock, READ_ONLY_LOCK_MODIFY, modify);
+        self.read_only_lock = set_read_only_bit(self.read_only_lock, READ_ONLY_LOCK_WARN, warn);
+        self.auto_detect_code_page = pick(15, self.auto_detect_code_page);
+        if let Some(text) = texts.get(2) {
+            if let Ok(value) = text.trim().parse::<i64>() {
+                self.default_code_page = value;
+            }
+        }
+    }
+}
+
+/// `ExpandTabs` combo, in dialog order. Values are 0, 2, 1. Do not renumber them.
+pub(crate) fn expand_tabs_items() -> Vec<(i64, String)> {
+    vec![
+        (
+            EXPAND_NOTABS,
+            crate::lang::msg("MEditConfigDoNotExpandTabs"),
+        ),
+        (EXPAND_NEWTABS, crate::lang::msg("MEditConfigExpandTabs")),
+        (
+            EXPAND_ALLTABS,
+            crate::lang::msg("MEditConfigConvertAllTabsToSpaces"),
+        ),
+    ]
+}
+
+pub(crate) fn read_only_on(lock: i64, bit: i64) -> bool {
+    lock & bit != 0
+}
+
+fn set_read_only_bit(lock: i64, bit: i64, on: bool) -> i64 {
+    if on {
+        lock | bit
+    } else {
+        lock & !bit
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -1497,6 +1688,7 @@ impl Default for Config {
             confirmations: ConfirmationSettings::default(),
             diz: DizSettings::default(),
             viewer: ViewerSettings::default(),
+            editor: EditorSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1565,6 +1757,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_confirmations(db);
         cfg.read_diz(db);
         cfg.read_viewer(db);
+        cfg.read_editor(db);
         ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
@@ -1638,6 +1831,7 @@ fn save_with(
         cfg.write_confirmations(db).map_err(|err| err.to_string())?;
         cfg.write_diz(db).map_err(|err| err.to_string())?;
         cfg.write_viewer(db).map_err(|err| err.to_string())?;
+        cfg.write_editor(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1834,6 +2028,16 @@ impl Config {
     /// `SaveViewerWrapMode` is stored. It does not write `viewer_wrap` or `Wrap`.
     pub(crate) fn write_viewer(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
         self.viewer.save(db)
+    }
+
+    /// `editor_backup` is the scaffold backup flag. This does not read or write it.
+    pub(crate) fn read_editor(&mut self, db: &crate::configdb::ConfigDb) {
+        self.editor = EditorSettings::load(db);
+    }
+
+    /// Dialog rows only. This does not write `editor_backup`, `CreateBackups`, or `editor_tab`.
+    pub(crate) fn write_editor(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.editor.save(db)
     }
 
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
@@ -2099,8 +2303,9 @@ mod tests {
     use super::{
         delete_mask_group, insert_mask_group, load_with, restore_mask_groups, save_with,
         AutoCompleteSettings, CmdlineSettings, Config, ConfirmationSettings, DialogSettings,
-        DizSettings, InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
-        PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings, ViewerSettings,
+        DizSettings, EditorSettings, InfoPanelSettings, InterfaceSettings, LanguageSettings,
+        PanelSettings, PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
+        ViewerSettings,
     };
     use crate::configdb::{
         ConfigDb, StoredValue, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -7221,6 +7426,764 @@ mod tests {
         assert!(shown.checks()[9], "checks[9] is SaveWrapMode");
         assert!(app.config.viewer_wrap);
     }
+
+    #[test]
+    fn editor_config() {
+        let texts = |command: &str, tab: &str, code_page: &str| -> Vec<String> {
+            vec![command.to_string(), tab.to_string(), code_page.to_string()]
+        };
+        let scratch = Scratch::new("editor");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = EditorSettings::load(&db);
+            assert!(!defaults.use_external_editor);
+            assert_eq!(defaults.external_editor_name, "");
+            assert_eq!(defaults.expand_tabs, 0);
+            assert!(!defaults.persistent_blocks);
+            assert!(defaults.del_removes_blocks);
+            assert!(!defaults.auto_indent);
+            assert_eq!(defaults.tab_size, 8);
+            assert!(!defaults.show_white_space);
+            assert!(defaults.cursor_beyond_eol);
+            assert!(!defaults.search_sel_found);
+            assert!(!defaults.search_cursor_at_end);
+            assert!(!defaults.show_scroll_bar);
+            assert!(!defaults.show_line_numbers);
+            assert!(defaults.save_pos);
+            assert!(defaults.save_short_pos);
+            assert!(defaults.edit_opened_for_write);
+            assert_eq!(defaults.read_only_lock, 0);
+            assert!(defaults.auto_detect_code_page);
+            assert_eq!(defaults.default_code_page, -1);
+            for name in EDITOR_STORED {
+                assert_eq!(db.get_string("Editor", name), None, "{name}");
+                let missing = if *name == "DefaultCodePage" { -2 } else { -1 };
+                assert_eq!(db.get_i64("Editor", name, missing), missing, "{name}");
+            }
+            for name in EDITOR_EXCLUDED {
+                assert_eq!(db.get_string("Editor", name), None, "{name}");
+                assert_eq!(db.get_i64("Editor", name, -1), -1, "{name}");
+            }
+            assert_eq!(db.get_i64("EdOpt", "TabSize", -1), -1);
+
+            db.set_string("Editor", "WordDiv", " ,;").unwrap();
+            db.set_i64("Editor", "CreateBackups", 1).unwrap();
+            db.set_i64("Editor", "AddUnicodeBOM", 1).unwrap();
+            db.set_i64("Editor", "FileSizeLimit", 99).unwrap();
+            db.set_bool("Editor", "ShowKeyBar", true).unwrap();
+            db.set_bool("Editor", "ShowTitleBar", true).unwrap();
+            db.set_string("Editor", "CursorBeyondEOL", "wrong-name")
+                .unwrap();
+
+            let mut settings = defaults;
+            settings.apply_form(
+                &texts("vim", "2", "1252"),
+                &[
+                    true, true, false, true, true, false, true, true, true, true, false, false,
+                    false, true, true, false,
+                ],
+                &[2],
+            );
+            assert!(settings.use_external_editor);
+            assert_eq!(settings.external_editor_name, "vim");
+            assert_eq!(settings.expand_tabs, 2, "ExpandTabs value 2 is not renumbered to 1");
+            assert!(settings.persistent_blocks);
+            assert!(!settings.del_removes_blocks);
+            assert!(settings.auto_indent);
+            assert_eq!(settings.tab_size, 2);
+            assert!(settings.show_white_space);
+            assert!(!settings.cursor_beyond_eol);
+            assert!(settings.search_sel_found);
+            assert!(settings.search_cursor_at_end);
+            assert!(settings.show_scroll_bar);
+            assert!(settings.show_line_numbers);
+            assert!(!settings.save_pos);
+            assert!(!settings.save_short_pos);
+            assert!(!settings.edit_opened_for_write);
+            assert_eq!(settings.read_only_lock, 3, "both ReadOnlyLock bits pack into one integer");
+            assert!(!settings.auto_detect_code_page);
+            assert_eq!(settings.default_code_page, 1252);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(db.get_i64("Editor", "UseExternalEditor", -1), 1);
+            assert_eq!(db.get_string("Editor", "UseExternalEditor"), None);
+            assert_eq!(
+                db.get_string("Editor", "ExternalEditorName").as_deref(),
+                Some("vim")
+            );
+            assert_eq!(db.get_i64("Editor", "ExpandTabs", -1), 2);
+            assert_eq!(db.get_string("Editor", "ExpandTabs"), None);
+            assert_eq!(db.get_i64("Editor", "PersistentBlocks", -1), 1);
+            assert_eq!(db.get_i64("Editor", "DelRemovesBlocks", -1), 0);
+            assert_eq!(db.get_i64("Editor", "AutoIndent", -1), 1);
+            assert_eq!(db.get_string("Editor", "AutoIndent"), None);
+            assert_eq!(
+                db.get_i64("Editor", "TabSize", -1),
+                2,
+                "TabSize 2 round-trips through open_at"
+            );
+            assert_eq!(db.get_string("Editor", "TabSize"), None);
+            assert_eq!(db.get_i64("Editor", "ShowWhiteSpace", -1), 1);
+            assert_eq!(db.get_i64("Editor", "EditorCursorBeyondEOL", -1), 0);
+            assert_eq!(db.get_string("Editor", "EditorCursorBeyondEOL"), None);
+            assert_eq!(db.get_i64("Editor", "SearchSelFound", -1), 1);
+            assert_eq!(db.get_i64("Editor", "SearchCursorAtEnd", -1), 1);
+            assert_eq!(db.get_i64("Editor", "ShowScrollBar", -1), 1);
+            assert_eq!(db.get_string("Editor", "ShowScrollBar"), None);
+            assert_eq!(db.get_i64("Editor", "ShowLineNumbers", -1), 1);
+            assert_eq!(db.get_i64("Editor", "SaveEditorPos", -1), 0);
+            assert_eq!(db.get_i64("Editor", "SaveEditorShortPos", -1), 0);
+            assert_eq!(db.get_i64("Editor", "EditOpenedForWrite", -1), 0);
+            assert_eq!(db.get_i64("Editor", "ReadOnlyLock", -1), 3);
+            assert_eq!(db.get_string("Editor", "ReadOnlyLock"), None);
+            assert_eq!(db.get_i64("Editor", "AutoDetectCodePage", -1), 0);
+            assert_eq!(db.get_i64("Editor", "DefaultCodePage", -2), 1252);
+            assert_eq!(db.get_string("Editor", "DefaultCodePage"), None);
+            assert_eq!(db.get_string("Editor", "WordDiv").as_deref(), Some(" ,;"));
+            assert_eq!(db.get_i64("Editor", "CreateBackups", -1), 1);
+            assert_eq!(db.get_i64("Editor", "AddUnicodeBOM", -1), 1);
+            assert_eq!(db.get_i64("Editor", "FileSizeLimit", -1), 99);
+            assert_eq!(db.get_i64("Editor", "ShowKeyBar", -1), 1);
+            assert_eq!(db.get_i64("Editor", "ShowTitleBar", -1), 1);
+            assert_eq!(
+                db.get_string("Editor", "CursorBeyondEOL").as_deref(),
+                Some("wrong-name"),
+                "CursorBeyondEOL is not the dialog name"
+            );
+            for name in [
+                "AllowEmptySpaceAfterEof",
+                "BSLikeDel",
+                "CharCodeBase",
+                "F8CPs",
+                "KeepEditorEOL",
+                "NewFileUnixEOL",
+                "SaveSafely",
+                "SearchAllUseAltFileNameFormat",
+                "UndoDataSize",
+                "SavePos",
+                "SaveShortPos",
+                "ExternalEditor",
+                "ShowScrollbar",
+                "LockEditing",
+                "WarnBeforeOpenRO",
+            ] {
+                assert_eq!(db.get_i64("Editor", name, -1), -1, "{name}");
+                assert_eq!(db.get_string("Editor", name), None, "{name}");
+            }
+            let loaded = EditorSettings::load(&db);
+            assert!(loaded.use_external_editor);
+            assert_eq!(loaded.external_editor_name, "vim");
+            assert_eq!(loaded.expand_tabs, 2);
+            assert!(loaded.persistent_blocks);
+            assert!(!loaded.del_removes_blocks);
+            assert!(
+                loaded.auto_indent,
+                "AutoIndent true round-trips through open_at"
+            );
+            assert_eq!(loaded.tab_size, 2);
+            assert!(loaded.show_white_space);
+            assert!(!loaded.cursor_beyond_eol);
+            assert!(loaded.search_sel_found);
+            assert!(loaded.search_cursor_at_end);
+            assert!(loaded.show_scroll_bar);
+            assert!(loaded.show_line_numbers);
+            assert!(!loaded.save_pos);
+            assert!(!loaded.save_short_pos);
+            assert!(!loaded.edit_opened_for_write);
+            assert_eq!(loaded.read_only_lock, 3);
+            assert!(!loaded.auto_detect_code_page);
+            assert_eq!(loaded.default_code_page, 1252);
+
+            let plain = scratch.0.join("plain.txt");
+            crate::platform::fs::write_bytes(&plain, b"  hello").unwrap();
+            let mut indented = crate::editor::Editor::open(&plain, loaded.tab_size as usize, false, true)
+                .unwrap();
+            indented.on_key(crate::keys::Key::plain(crate::keys::BaseKey::End), 20);
+            indented.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter), 20);
+            assert_eq!(indented.lines[0], "  hello");
+            assert_eq!(
+                indented.lines[1], "  ",
+                "AutoIndent true copies leading spaces onto the new line"
+            );
+            assert_eq!(indented.col, 2);
+            assert_eq!(indented.row, 1);
+            let mut mid = crate::editor::Editor::open(&plain, 2, false, true).unwrap();
+            for _ in 0..3 {
+                mid.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right), 20);
+            }
+            mid.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter), 20);
+            assert_eq!(mid.lines[0], "  h");
+            assert_eq!(mid.lines[1], "  ello");
+            assert_eq!(mid.col, 2);
+            let mut off = crate::editor::Editor::open(&plain, 2, false, false).unwrap();
+            off.on_key(crate::keys::Key::plain(crate::keys::BaseKey::End), 20);
+            off.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter), 20);
+            assert_eq!(off.lines, vec!["  hello".to_string(), String::new()]);
+            assert_eq!(off.col, 0, "AutoIndent false does not copy leading spaces");
+
+            let tabbed = scratch.0.join("tabbed.txt");
+            crate::platform::fs::write_bytes(&tabbed, b"\t  x").unwrap();
+            let mut copied = crate::editor::Editor::open(&tabbed, 2, false, true).unwrap();
+            assert_eq!(
+                copied.lines,
+                vec!["\t  x".to_string()],
+                "a tab already in the file is not expanded"
+            );
+            copied.on_key(crate::keys::Key::plain(crate::keys::BaseKey::End), 20);
+            copied.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter), 20);
+            assert_eq!(copied.lines[0], "\t  x");
+            assert_eq!(copied.lines[1], "\t  ");
+            assert_eq!(copied.col, 3);
+
+            let fresh = scratch.0.join("new-tab.txt");
+            let mut typed = crate::editor::Editor::open(&fresh, 2, false, false).unwrap();
+            let tab_key = crate::keys::Key::plain(crate::keys::BaseKey::Tab);
+            typed.on_key(tab_key, 20);
+            assert_eq!(
+                typed.lines,
+                vec!["  ".to_string()],
+                "TabSize 2 inserts two spaces"
+            );
+            assert_eq!(typed.col, 2);
+            typed.on_key(tab_key, 20);
+            assert_eq!(typed.lines[0], "    ");
+            let mut eight = crate::editor::Editor::open(&scratch.0.join("tab8.txt"), 8, false, false)
+                .unwrap();
+            eight.on_key(tab_key, 20);
+            assert_eq!(eight.lines[0], "        ");
+
+            let bak_dir = scratch.0.join("saved");
+            crate::platform::fs::create_dir(&bak_dir).unwrap();
+            let kept = bak_dir.join("keep.txt");
+            crate::platform::fs::write_bytes(&kept, b"old").unwrap();
+            let mut backed = crate::editor::Editor::open(&kept, 2, true, false).unwrap();
+            assert!(backed.backup);
+            backed.on_key(crate::keys::Key::char('Z'), 20);
+            backed.save().unwrap();
+            assert_eq!(
+                crate::platform::fs::read_bytes(&bak_dir.join("keep.txt.bak")).unwrap(),
+                b"old"
+            );
+            assert_eq!(crate::platform::fs::read_bytes(&kept).unwrap(), b"Zold");
+
+            let nul = scratch.0.join("nul.bin");
+            crate::platform::fs::write_bytes(&nul, &[b'a', 0, b'b']).unwrap();
+            let err = crate::editor::Editor::open(&nul, 2, true, true).unwrap_err();
+            assert_eq!(err, "binary file — use the viewer hex mode");
+            let only_nul = scratch.0.join("zero.bin");
+            crate::platform::fs::write_bytes(&only_nul, &[0]).unwrap();
+            assert_eq!(
+                crate::editor::Editor::open(&only_nul, 8, false, false).unwrap_err(),
+                "binary file — use the viewer hex mode"
+            );
+            let big_path = scratch.0.join("big.txt");
+            let big = vec![b'a'; 16 * 1024 * 1024 + 1];
+            crate::platform::fs::write_bytes(&big_path, &big).unwrap();
+            assert_eq!(
+                crate::editor::Editor::open(&big_path, 2, false, true).unwrap_err(),
+                "file is too large for the internal editor"
+            );
+
+            let mut cfg = Config::default();
+            assert!(!cfg.editor_backup);
+            assert_eq!(cfg.editor_tab, 8);
+            cfg.editor_backup = true;
+            cfg.editor_tab = 4;
+            cfg.editor.tab_size = 99;
+            cfg.editor.auto_indent = false;
+            cfg.read_editor(&db);
+            assert!(cfg.editor_backup, "Editor rows do not change editor_backup");
+            assert_eq!(cfg.editor_tab, 4, "Editor rows do not change editor_tab");
+            assert_eq!(cfg.editor.tab_size, 2);
+            assert!(cfg.editor.auto_indent);
+            assert_eq!(cfg.editor.read_only_lock, 3);
+            cfg.editor.tab_size = 6;
+            cfg.editor.auto_indent = false;
+            cfg.editor_backup = false;
+            cfg.write_editor(&db).unwrap();
+            assert!(!cfg.editor_backup);
+            assert_eq!(db.get_i64("Editor", "CreateBackups", -1), 1);
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(EditorSettings::load(&db).tab_size, 6);
+            assert!(!EditorSettings::load(&db).auto_indent);
+            assert_eq!(db.get_i64("Editor", "CreateBackups", -1), 1);
+            assert_eq!(db.get_string("Editor", "WordDiv").as_deref(), Some(" ,;"));
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.editor_backup = true;
+            shown.editor_tab = 4;
+            shown.editor.tab_size = 2;
+            shown.editor.auto_indent = true;
+            shown.editor.external_editor_name = "vim".into();
+            shown.editor.expand_tabs = 1;
+            shown.editor.default_code_page = 1252;
+            shown.editor.read_only_lock = 2;
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(booted.editor_backup);
+            assert_eq!(booted.editor_tab, 4);
+            assert_eq!(booted.editor.tab_size, 2);
+            assert!(booted.editor.auto_indent);
+            assert_eq!(booted.editor.external_editor_name, "vim");
+            assert_eq!(booted.editor.expand_tabs, 1);
+            assert_eq!(booted.editor.default_code_page, 1252);
+            assert_eq!(booted.editor.read_only_lock, 2);
+            let doc = db.get_string(SCAFFOLD_KEY, DOCUMENT_NAME).unwrap();
+            assert!(doc.contains("editor_backup"));
+            assert!(doc.contains("editor_tab"));
+            assert!(!doc.contains("auto_indent"));
+            assert!(!doc.contains("external_editor_name"));
+            assert!(!doc.contains("expand_tabs"));
+            assert!(!doc.contains("read_only_lock"));
+            assert!(!doc.contains("cursor_beyond_eol"));
+            assert!(!doc.contains("\"TabSize\""));
+            assert!(!doc.contains("AutoIndent"));
+            assert!(!doc.contains("ExpandTabs"));
+            assert!(!doc.contains("CreateBackups"));
+            assert_eq!(db.get_i64("Editor", "TabSize", -1), 2);
+            assert_eq!(db.get_i64("Editor", "AutoIndent", -1), 1);
+            assert_eq!(db.get_i64("Editor", "ExpandTabs", -1), 1);
+            assert_eq!(db.get_i64("Editor", "ReadOnlyLock", -1), 2);
+            assert_eq!(db.get_i64("Editor", "CreateBackups", -1), 1);
+            assert_eq!(db.get_string("Editor", "WordDiv").as_deref(), Some(" ,;"));
+        }
+
+        let mut clamp = EditorSettings::default();
+        clamp.apply_form(&texts("x", "0", "-1"), &[], &[]);
+        assert_eq!(clamp.tab_size, 8, "TabSize 0 becomes 8");
+        assert_eq!(clamp.external_editor_name, "x");
+        assert!(!clamp.auto_indent);
+        clamp.apply_form(&texts("x", "513", "-1"), &[], &[]);
+        assert_eq!(clamp.tab_size, 8, "TabSize 513 becomes 8");
+        clamp.apply_form(&texts("x", "-4", "-1"), &[], &[]);
+        assert_eq!(clamp.tab_size, 8);
+        clamp.apply_form(&texts("x", "16", "-1"), &[], &[]);
+        assert_eq!(clamp.tab_size, 16, "the old 1..=16 clamp is gone");
+        clamp.apply_form(&texts("x", "512", "-1"), &[], &[]);
+        assert_eq!(clamp.tab_size, 512);
+        clamp.apply_form(&texts("x", "1", "-1"), &[], &[]);
+        assert_eq!(clamp.tab_size, 1);
+        clamp.apply_form(&texts("x", "nope", "cp"), &[], &[]);
+        assert_eq!(clamp.tab_size, 1, "a non-decimal TabSize keeps the current value");
+        assert_eq!(clamp.default_code_page, -1);
+        clamp.apply_form(&texts("", " 2 ", "1252"), &[], &[1]);
+        assert_eq!(clamp.tab_size, 2);
+        assert_eq!(clamp.default_code_page, 1252);
+        assert_eq!(clamp.external_editor_name, "");
+        assert_eq!(clamp.expand_tabs, 1);
+        clamp.auto_indent = true;
+        clamp.read_only_lock = 32 | 2;
+        clamp.apply_form(&[], &[], &[]);
+        assert_eq!(clamp.tab_size, 2, "a missing edit keeps the current value");
+        assert!(clamp.auto_indent, "a missing check keeps AutoIndent");
+        assert_eq!(clamp.expand_tabs, 1, "a missing combo keeps ExpandTabs");
+        assert_eq!(clamp.read_only_lock, 34);
+        let mut only_lock = [false; 16];
+        only_lock[13] = true;
+        clamp.apply_form(&texts("", "2", "1252"), &only_lock, &[0]);
+        assert_eq!(
+            clamp.read_only_lock, 32 | 1,
+            "the two checks change only bits 0 and 1"
+        );
+        assert!(!clamp.auto_indent);
+        assert_eq!(clamp.expand_tabs, 0);
+        clamp.apply_form(&texts("vim", "2", "-1"), &only_lock, &[7]);
+        assert_eq!(clamp.expand_tabs, 7, "an ExpandTabs value is stored as given");
+
+        let empty = ConfigDb::open_at(&scratch.0.join("empty.db")).unwrap();
+        let loaded = load_with(Some(&empty), &scratch.0.join("missing.json"));
+        assert_eq!(loaded.editor.tab_size, 8);
+        assert!(!loaded.editor.auto_indent);
+        assert!(loaded.editor.cursor_beyond_eol);
+        assert!(loaded.editor.del_removes_blocks);
+        assert!(loaded.editor.save_pos);
+        assert!(loaded.editor.edit_opened_for_write);
+        assert_eq!(loaded.editor.default_code_page, -1);
+        assert_eq!(loaded.editor.read_only_lock, 0);
+        assert_eq!(loaded.editor.expand_tabs, 0);
+        assert!(!loaded.editor_backup);
+        assert_eq!(loaded.editor_tab, 8);
+        assert_eq!(empty.get_i64("Editor", "TabSize", -1), -1);
+        assert_eq!(empty.get_i64("Editor", "AutoIndent", -1), -1);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(!app.config.editor_backup);
+        assert_eq!(app.config.editor_tab, 8);
+        crate::actions::run_menu(&mut app, "opt.editor");
+        assert!(
+            app.modal.iter().all(|modal| !matches!(
+                modal,
+                crate::widgets::Modal::Ask(ask) if ask.id == "info"
+            )),
+            "opt.editor must not push an info message"
+        );
+        let form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.editor must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.editor");
+        assert_eq!(form.title, crate::lang::msg("MEditConfigTitle"));
+        assert_eq!(form.title, "Editor");
+        assert_eq!(form.button, 0);
+        assert_eq!(form.buttons.len(), 2);
+        assert_eq!(form.buttons[0].label, "&Ok");
+        assert_eq!(form.buttons[1].label, "&Cancel");
+        assert_eq!(
+            form.edits(),
+            vec![String::new(), "8".to_string(), "-1".to_string()]
+        );
+        assert_eq!(form.combos(), vec![0]);
+        assert_eq!(
+            form.checks(),
+            vec![
+                false, false, true, false, false, true, false, false, false, false, true, true,
+                true, false, false, true
+            ]
+        );
+        assert!(!form.checks()[3], "checks[3] is AutoIndent");
+        assert!(!form.checks()[13], "checks[13] is ReadOnlyLock bit 0");
+        assert!(!form.checks()[14], "checks[14] is ReadOnlyLock bit 1");
+        assert!(form.fields.iter().all(|field| {
+            let label = match field {
+                crate::widgets::Field::Check { label, .. }
+                | crate::widgets::Field::Label(label)
+                | crate::widgets::Field::Combo { label, .. } => label.as_str(),
+                crate::widgets::Field::Edit { .. } => "",
+            };
+            !label.to_ascii_lowercase().contains("backup") && !label.contains(".bak")
+        }));
+        let kinds: Vec<&str> = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigEditorF4") && !*value =>
+                {
+                    "check-external"
+                }
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MEditConfigEditorCommand") =>
+                {
+                    "label-command"
+                }
+                crate::widgets::Field::Edit { value, .. } if value.is_empty() => "edit-command",
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MEditConfigInternal") =>
+                {
+                    "label-internal"
+                }
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MEditConfigExpandTabsTitle") =>
+                {
+                    "label-expand"
+                }
+                crate::widgets::Field::Combo { label, value, items }
+                    if label.is_empty()
+                        && *value == 0
+                        && items.len() == 3
+                        && items[0].0 == 0
+                        && items[1].0 == 2
+                        && items[2].0 == 1
+                        && items[0].1 == "Do not expand tabs"
+                        && items[1].1 == "Expand newly entered tabs to spaces"
+                        && items[2].1 == "Expand all tabs to spaces" =>
+                {
+                    "combo-expand"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigPersistentBlocks") && !*value =>
+                {
+                    "check-persistent"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigDelRemovesBlocks") && *value =>
+                {
+                    "check-del"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigAutoIndent") && !*value =>
+                {
+                    "check-auto"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "8" => "edit-tab",
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MEditConfigTabSize") =>
+                {
+                    "label-tab"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditShowWhiteSpace") && !*value =>
+                {
+                    "check-space"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditCursorBeyondEnd") && *value =>
+                {
+                    "check-beyond"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigSelFound") && !*value =>
+                {
+                    "check-found"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigCursorAtEnd") && !*value =>
+                {
+                    "check-end"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigScrollbar") && !*value =>
+                {
+                    "check-scroll"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigLineNumbers") && !*value =>
+                {
+                    "check-numbers"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigSavePos") && *value =>
+                {
+                    "check-save-pos"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditConfigSaveShortPos") && *value =>
+                {
+                    "check-save-short"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditShareWrite") && *value =>
+                {
+                    "check-share"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditLockROFileModification") && !*value =>
+                {
+                    "check-lock"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditWarningBeforeOpenROFile") && !*value =>
+                {
+                    "check-warn"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MEditAutoDetectCodePage") && *value =>
+                {
+                    "check-detect"
+                }
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MEditConfigDefaultCodePage") =>
+                {
+                    "label-cp"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "-1" => "edit-cp",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "check-external",
+                "label-command",
+                "edit-command",
+                "label-internal",
+                "label-expand",
+                "combo-expand",
+                "check-persistent",
+                "check-del",
+                "check-auto",
+                "edit-tab",
+                "label-tab",
+                "check-space",
+                "check-beyond",
+                "check-found",
+                "check-end",
+                "check-scroll",
+                "check-numbers",
+                "check-save-pos",
+                "check-save-short",
+                "check-share",
+                "check-lock",
+                "check-warn",
+                "check-detect",
+                "label-cp",
+                "edit-cp",
+            ]
+        );
+
+        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Editor"), "{text}");
+        assert!(text.contains("external editor"), "{text}");
+        assert!(text.contains("Editor command"), "{text}");
+        assert!(text.contains("Internal editor"), "{text}");
+        assert!(text.contains("Expand"), "{text}");
+        assert!(text.contains("Do not expand tabs"), "{text}");
+        assert!(text.contains("Persistent blocks"), "{text}");
+        assert!(text.contains("Del removes blocks"), "{text}");
+        assert!(text.contains("indent"), "{text}");
+        assert!(text.contains("Tab si&ze"), "{text}");
+        assert!(text.contains("white space"), "{text}");
+        assert!(text.contains("Cursor beyond"), "{text}");
+        assert!(text.contains("lect found"), "{text}");
+        assert!(text.contains("rsor at the end"), "{text}");
+        assert!(text.contains("scrollbar"), "{text}");
+        assert!(text.contains("line numbers"), "{text}");
+        assert!(text.contains("Save file position"), "{text}");
+        assert!(text.contains("bookmarks"), "{text}");
+        assert!(text.contains("opened for writing"), "{text}");
+        assert!(text.contains("read-only"), "{text}");
+        assert!(text.contains("Autodetect code page"), "{text}");
+        assert!(text.contains("Default code pa&ge:"), "{text}");
+        assert!(text.contains("-1"), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("backup"), "{text}");
+        assert!(!text.contains(".bak"), "{text}");
+
+        let mut cycling = form;
+        let tab_key = crate::keys::Key::plain(crate::keys::BaseKey::Tab);
+        let right = crate::keys::Key::plain(crate::keys::BaseKey::Right);
+        cycling.on_key(tab_key);
+        cycling.on_key(tab_key);
+        cycling.on_key(right);
+        assert_eq!(
+            cycling.combos(),
+            vec![2],
+            "Right from Do not expand tabs selects Expand newly entered tabs, value 2"
+        );
+        cycling.on_key(right);
+        assert_eq!(cycling.combos(), vec![1]);
+        cycling.on_key(right);
+        assert_eq!(cycling.combos(), vec![0]);
+
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+        );
+        assert!(app.modal.is_empty(), "Esc closes the dialog");
+        assert_eq!(app.config.editor.tab_size, 8);
+        assert!(!app.config.editor.auto_indent);
+        assert!(!app.config.editor_backup, "Esc writes nothing");
+        assert_eq!(app.config.editor_tab, 8);
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.editor".into(),
+                texts: texts("changed", "2", "1252"),
+                checks: vec![
+                    true, true, false, true, true, false, true, true, true, true, false, false,
+                    false, true, true, false,
+                ],
+                combos: vec![2],
+                button: 1,
+            },
+        );
+        assert!(!app.config.editor.use_external_editor);
+        assert_eq!(app.config.editor.external_editor_name, "");
+        assert_eq!(app.config.editor.tab_size, 8);
+        assert!(!app.config.editor.auto_indent);
+        assert_eq!(app.config.editor.expand_tabs, 0);
+        assert_eq!(app.config.editor.read_only_lock, 0);
+        assert!(!app.config.editor_backup, "Cancel writes nothing");
+        assert_eq!(app.config.editor_tab, 8);
+
+        app.config.editor.use_external_editor = true;
+        app.config.editor.external_editor_name = "vim".into();
+        app.config.editor.tab_size = 2;
+        app.config.editor.auto_indent = true;
+        app.config.editor.expand_tabs = 2;
+        app.config.editor.default_code_page = 1252;
+        app.config.editor.read_only_lock = 1;
+        app.config.editor_backup = true;
+        app.config.editor_tab = 7;
+        crate::actions::run_menu(&mut app, "opt.editor");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.editor must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.id, "opt.editor");
+        assert_eq!(
+            shown.edits(),
+            vec!["vim".to_string(), "2".to_string(), "1252".to_string()]
+        );
+        assert_eq!(shown.combos(), vec![2]);
+        assert!(shown.checks()[0], "checks[0] is UseExternalEditor");
+        assert!(shown.checks()[3], "checks[3] is AutoIndent");
+        assert!(shown.checks()[13]);
+        assert!(!shown.checks()[14], "bit 1 of ReadOnlyLock 1 is clear");
+        assert!(app.config.editor_backup);
+
+        let note = scratch.0.join("note.txt");
+        crate::platform::fs::write_bytes(&note, b"\thi").unwrap();
+        crate::actions::edit_path(&mut app, &note);
+        assert!(app.shell.is_none(), "do not spawn an external editor");
+        let edited = match app.screens.last_mut() {
+            Some(crate::state::Screen::Editor(edited)) => edited,
+            other => panic!("edit_path must open the internal editor, got {other:?}"),
+        };
+        assert_eq!(edited.tab, 2, "the editor uses TabSize, not editor_tab");
+        assert!(edited.auto_indent);
+        assert!(edited.backup, "editor_backup is still passed to Editor::open");
+        assert_eq!(edited.lines, vec!["\thi".to_string()]);
+        edited.on_key(crate::keys::Key::plain(crate::keys::BaseKey::End), 20);
+        edited.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter), 20);
+        assert_eq!(edited.lines[1], "\t");
+        edited.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab), 20);
+        assert_eq!(edited.lines[1], "\t  ");
+        assert_eq!(app.config.editor_tab, 7);
+    }
+
+    const EDITOR_STORED: &[&str] = &[
+        "UseExternalEditor",
+        "ExternalEditorName",
+        "ExpandTabs",
+        "PersistentBlocks",
+        "DelRemovesBlocks",
+        "AutoIndent",
+        "TabSize",
+        "ShowWhiteSpace",
+        "EditorCursorBeyondEOL",
+        "SearchSelFound",
+        "SearchCursorAtEnd",
+        "ShowScrollBar",
+        "ShowLineNumbers",
+        "SaveEditorPos",
+        "SaveEditorShortPos",
+        "EditOpenedForWrite",
+        "ReadOnlyLock",
+        "AutoDetectCodePage",
+        "DefaultCodePage",
+    ];
+
+    const EDITOR_EXCLUDED: &[&str] = &[
+        "AddUnicodeBOM",
+        "AllowEmptySpaceAfterEof",
+        "BSLikeDel",
+        "CharCodeBase",
+        "CreateBackups",
+        "CursorBeyondEOL",
+        "ExternalEditor",
+        "F8CPs",
+        "FileSizeLimit",
+        "KeepEditorEOL",
+        "NewFileUnixEOL",
+        "SavePos",
+        "SaveSafely",
+        "SaveShortPos",
+        "SearchAllUseAltFileNameFormat",
+        "ShowKeyBar",
+        "ShowScrollbar",
+        "ShowTitleBar",
+        "UndoDataSize",
+        "WordDiv",
+    ];
 
     fn described(dir: &std::path::Path, opt: &crate::filelist::ListOpt) -> Option<String> {
         let list = crate::filelist::FileList::open(
