@@ -296,6 +296,8 @@ impl App {
         self.config.dirs_first = self.left.files.opt.dirs_first;
         self.config.select_on_top = self.left.files.opt.selected_first;
         self.config.sort_groups = self.left.files.opt.group_sort;
+        self.config.left_sort_flags = (self.left.files.opt.dirs_first, self.left.files.opt.selected_first, self.left.files.opt.group_sort);
+        self.config.right_sort_flags = (self.right.files.opt.dirs_first, self.right.files.opt.selected_first, self.right.files.opt.group_sort);
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -468,26 +470,16 @@ impl App {
     }
 
     pub fn set_sort(&mut self, sort: SortBy) {
+        let allow = self.config.panel.reverse_sort;
         let side = self.active_side_mut();
-        if side.files.opt.sort == sort {
-            side.files.opt.reverse = !side.files.opt.reverse;
-        } else {
-            side.files.opt.sort = sort;
-            side.files.opt.reverse = false;
-        }
-        side.files.rebuild_view();
+        side.files.opt.allow_reverse_sort = allow;
+        side.files.set_sort_mode(sort, false);
     }
 
     pub fn apply_shared_flags(&mut self) {
-        let dirs = self.config.dirs_first;
-        let sel = self.config.select_on_top;
-        let grp = self.config.sort_groups;
         let desc = self.config.read_descriptions;
         let names = self.config.diz.list_names.clone();
         for side in [&mut self.left, &mut self.right] {
-            side.files.opt.dirs_first = dirs;
-            side.files.opt.selected_first = sel;
-            side.files.opt.group_sort = grp;
             side.files.opt.read_descriptions = desc;
             side.files.opt.description_names = names.clone();
             side.files.rebuild_view();
@@ -529,9 +521,12 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         } else {
             config.right_reverse
         },
-        dirs_first: config.dirs_first,
-        selected_first: config.select_on_top,
-        group_sort: config.sort_groups,
+        dirs_first: if left { config.left_sort_flags.0 } else { config.right_sort_flags.0 },
+        selected_first: if left { config.left_sort_flags.1 } else { config.right_sort_flags.1 },
+        group_sort: if left { config.left_sort_flags.2 } else { config.right_sort_flags.2 },
+        sort_layers: config.sort_layers.clone(),
+        allow_reverse_sort: config.panel.reverse_sort,
+        sort_group_rules: config.sort_group_rules.clone(),
         show_hidden: if left {
             config.left_hidden
         } else {

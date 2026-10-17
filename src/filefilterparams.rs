@@ -111,7 +111,7 @@ impl<'a> FilterFile<'a> {
             created: info.created,
             modified: info.written,
             opened: info.accessed,
-            changed: None,
+            changed: info.changed,
             attributes: attribute_bits(&info.attributes),
             hard_links: info.attributes.nlink,
         }
