@@ -123,16 +123,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.complete" => autocomplete_settings(app),
         "opt.info" => info_panel_settings(app),
         "opt.masks" => mask_groups_menu(app),
-        "opt.confirm" => flags(
-            app,
-            "opt.confirm",
-            "Confirmations",
-            vec![
-                ("&Quit", app.config.confirm_quit),
-                ("&Delete", app.config.confirm_delete),
-                ("&Overwrite", app.config.confirm_overwrite),
-            ],
-        ),
+        "opt.confirm" => confirmations_settings(app),
         "opt.modes" => app.modal.push(Modal::List(menus::mode_menu())),
         "opt.desc" => flags(
             app,
@@ -1268,9 +1259,10 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
         }
         "opt.masks.find" => apply_mask_filter(app, texts.first().map(String::as_str).unwrap_or("")),
         "opt.confirm" => {
-            app.config.confirm_quit = checks.first().copied().unwrap_or(true);
-            app.config.confirm_delete = checks.get(1).copied().unwrap_or(true);
-            app.config.confirm_overwrite = checks.get(2).copied().unwrap_or(true);
+            app.config.apply_confirmations(checks);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_confirmations(&db);
+            }
         }
         "opt.desc" => {
             app.config.read_descriptions = checks.first().copied().unwrap_or(true);
@@ -2434,6 +2426,51 @@ fn plugins_manager_settings(app: &mut App) {
             check("MPluginsManagerSFL", plug.set_find_list),
             check("MPluginsManagerPF", plug.prefix),
         ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn confirmations_settings(app: &mut App) {
+    let confirm = &app.config.confirmations;
+    let rows = [
+        ("MSetConfirmCopy", confirm.copy),
+        ("MSetConfirmMove", confirm.move_files),
+        ("MSetConfirmRO", confirm.ro),
+        ("MSetConfirmDrag", confirm.drag),
+        ("MSetConfirmDelete", confirm.delete),
+        ("MSetConfirmDeleteFolders", confirm.delete_folder),
+        ("MSetConfirmEsc", confirm.esc),
+        ("MSetConfirmRemoveConnection", confirm.remove_connection),
+        ("MSetConfirmRemoveSUBST", confirm.remove_subst),
+        ("MSetConfirmDetachVHD", confirm.detach_vhd),
+        ("MSetConfirmRemoveHotPlug", confirm.remove_hot_plug),
+        ("MSetConfirmAllowReedit", confirm.allow_reedit),
+        ("MSetConfirmHistoryClear", confirm.history_clear),
+        ("MSetConfirmExit", confirm.exit),
+    ];
+    let fields = rows
+        .into_iter()
+        .map(|(id, value)| Field::Check {
+            label: crate::lang::msg(id),
+            value,
+            disabled: false,
+        })
+        .collect();
+    app.modal.push(Modal::Form(Form {
+        id: "opt.confirm".into(),
+        title: crate::lang::msg("MSetConfirmTitle"),
+        warn: false,
+        width: 56,
+        fields,
         buttons: vec![
             Button {
                 label: "&Ok".into(),

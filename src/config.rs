@@ -71,6 +71,9 @@ pub struct Config {
     /// Far `Panel.Info` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub info_panel: InfoPanelSettings,
+    /// Far `Confirmations` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub confirmations: ConfirmationSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -146,6 +149,8 @@ pub(crate) const PANEL_TREE_KEY: &str = "Panel.Tree";
 pub(crate) const LANGUAGE_KEY: &str = "Language";
 /// Far `NKeyPluginConfirmations` (`PluginConfirmations`).
 pub(crate) const PLUGIN_CONFIRMATIONS_KEY: &str = "PluginConfirmations";
+/// Far `NKeyConfirmations` (`Confirmations`).
+pub(crate) const CONFIRMATIONS_KEY: &str = "Confirmations";
 /// Far `NKeyDialog` (`Dialog`).
 pub(crate) const DIALOG_KEY: &str = "Dialog";
 /// A checked dialog mouse box. Far stores `0xFFFF`, not `1`.
@@ -1090,6 +1095,111 @@ impl InfoPanelSettings {
     }
 }
 
+/// Far `Confirmations` rows behind Options → Confirmations.
+/// Bools are 0 or 1. Every box defaults to true. `move_files` is stored as `Move`.
+#[derive(Clone, Debug)]
+pub struct ConfirmationSettings {
+    pub copy: bool,
+    pub move_files: bool,
+    pub ro: bool,
+    pub drag: bool,
+    pub delete: bool,
+    pub delete_folder: bool,
+    pub esc: bool,
+    pub remove_connection: bool,
+    pub remove_subst: bool,
+    pub detach_vhd: bool,
+    pub remove_hot_plug: bool,
+    pub allow_reedit: bool,
+    pub history_clear: bool,
+    pub exit: bool,
+}
+
+impl Default for ConfirmationSettings {
+    fn default() -> Self {
+        Self {
+            copy: true,
+            move_files: true,
+            ro: true,
+            drag: true,
+            delete: true,
+            delete_folder: true,
+            esc: true,
+            remove_connection: true,
+            remove_subst: true,
+            detach_vhd: true,
+            remove_hot_plug: true,
+            allow_reedit: true,
+            history_clear: true,
+            exit: true,
+        }
+    }
+}
+
+impl ConfirmationSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        let on = |name: &str| db.get_bool(CONFIRMATIONS_KEY, name, true);
+        Self {
+            copy: on("Copy"),
+            move_files: on("Move"),
+            ro: on("RO"),
+            drag: on("Drag"),
+            delete: on("Delete"),
+            delete_folder: on("DeleteFolder"),
+            esc: on("Esc"),
+            remove_connection: on("RemoveConnection"),
+            remove_subst: on("RemoveSUBST"),
+            detach_vhd: on("DetachVHD"),
+            remove_hot_plug: on("RemoveHotPlug"),
+            allow_reedit: on("AllowReedit"),
+            history_clear: on("HistoryClear"),
+            exit: on("Exit"),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(CONFIRMATIONS_KEY, "Copy", self.copy)?;
+        db.set_bool(CONFIRMATIONS_KEY, "Move", self.move_files)?;
+        db.set_bool(CONFIRMATIONS_KEY, "RO", self.ro)?;
+        db.set_bool(CONFIRMATIONS_KEY, "Drag", self.drag)?;
+        db.set_bool(CONFIRMATIONS_KEY, "Delete", self.delete)?;
+        db.set_bool(CONFIRMATIONS_KEY, "DeleteFolder", self.delete_folder)?;
+        db.set_bool(CONFIRMATIONS_KEY, "Esc", self.esc)?;
+        db.set_bool(
+            CONFIRMATIONS_KEY,
+            "RemoveConnection",
+            self.remove_connection,
+        )?;
+        db.set_bool(CONFIRMATIONS_KEY, "RemoveSUBST", self.remove_subst)?;
+        db.set_bool(CONFIRMATIONS_KEY, "DetachVHD", self.detach_vhd)?;
+        db.set_bool(CONFIRMATIONS_KEY, "RemoveHotPlug", self.remove_hot_plug)?;
+        db.set_bool(CONFIRMATIONS_KEY, "AllowReedit", self.allow_reedit)?;
+        db.set_bool(CONFIRMATIONS_KEY, "HistoryClear", self.history_clear)?;
+        db.set_bool(CONFIRMATIONS_KEY, "Exit", self.exit)?;
+        Ok(())
+    }
+
+    /// Checks follow dialog order. Index 2 is `RO`, not overwrite.
+    /// Index 4 is `Delete`. Index 13 is `Exit`. A missing check keeps its current value.
+    pub(crate) fn apply_form(&mut self, checks: &[bool]) {
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.copy = pick(0, self.copy);
+        self.move_files = pick(1, self.move_files);
+        self.ro = pick(2, self.ro);
+        self.drag = pick(3, self.drag);
+        self.delete = pick(4, self.delete);
+        self.delete_folder = pick(5, self.delete_folder);
+        self.esc = pick(6, self.esc);
+        self.remove_connection = pick(7, self.remove_connection);
+        self.remove_subst = pick(8, self.remove_subst);
+        self.detach_vhd = pick(9, self.detach_vhd);
+        self.remove_hot_plug = pick(10, self.remove_hot_plug);
+        self.allow_reedit = pick(11, self.allow_reedit);
+        self.history_clear = pick(12, self.history_clear);
+        self.exit = pick(13, self.exit);
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -1139,6 +1249,7 @@ impl Default for Config {
             cmdline: CmdlineSettings::default(),
             autocomplete: AutoCompleteSettings::default(),
             info_panel: InfoPanelSettings::default(),
+            confirmations: ConfirmationSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1204,6 +1315,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_cmdline(db);
         cfg.read_autocomplete(db);
         cfg.read_info_panel(db);
+        cfg.read_confirmations(db);
         ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
@@ -1213,6 +1325,8 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.interface.clock = cfg.show_clock;
         cfg.interface.key_bar = cfg.show_keybar;
         cfg.interface.mouse = cfg.use_mouse;
+        cfg.confirmations.delete = cfg.confirm_delete;
+        cfg.confirmations.exit = cfg.confirm_quit;
     }
     cfg
 }
@@ -1272,6 +1386,7 @@ fn save_with(
         cfg.write_cmdline(db).map_err(|err| err.to_string())?;
         cfg.write_autocomplete(db).map_err(|err| err.to_string())?;
         cfg.write_info_panel(db).map_err(|err| err.to_string())?;
+        cfg.write_confirmations(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1430,6 +1545,28 @@ impl Config {
         self.info_panel.save(db)
     }
 
+    /// `Delete` and `Exit` replace `confirm_delete` and `confirm_quit`.
+    /// A missing row is true, including when the JSON document said false.
+    pub(crate) fn read_confirmations(&mut self, db: &crate::configdb::ConfigDb) {
+        self.confirmations = ConfirmationSettings::load(db);
+        self.confirm_delete = self.confirmations.delete;
+        self.confirm_quit = self.confirmations.exit;
+    }
+
+    pub(crate) fn write_confirmations(
+        &self,
+        db: &crate::configdb::ConfigDb,
+    ) -> std::io::Result<()> {
+        self.confirmations.save(db)
+    }
+
+    /// Dialog OK. `checks[2]` is `RO` and does not change `confirm_overwrite`.
+    pub(crate) fn apply_confirmations(&mut self, checks: &[bool]) {
+        self.confirmations.apply_form(checks);
+        self.confirm_delete = self.confirmations.delete;
+        self.confirm_quit = self.confirmations.exit;
+    }
+
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
         if value.trim().is_empty() {
             return;
@@ -1486,9 +1623,9 @@ mod tests {
 
     use super::{
         delete_mask_group, insert_mask_group, load_with, restore_mask_groups, save_with,
-        AutoCompleteSettings, CmdlineSettings, Config, DialogSettings, InfoPanelSettings,
-        InterfaceSettings, LanguageSettings, PanelSettings, PluginsManagerSettings, SystemSettings,
-        TreeSettings, VMenuSettings,
+        AutoCompleteSettings, CmdlineSettings, Config, ConfirmationSettings, DialogSettings,
+        InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
+        PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
         ConfigDb, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
@@ -4540,6 +4677,397 @@ mod tests {
             matches!(app.modal.first(), Some(crate::widgets::Modal::List(menu)) if menu.items.iter().any(|item| item.id == "mine")),
             "Cancel deletes nothing"
         );
+    }
+
+    #[test]
+    fn confirmations() {
+        const NAMES: [&str; 14] = [
+            "Copy",
+            "Move",
+            "RO",
+            "Drag",
+            "Delete",
+            "DeleteFolder",
+            "Esc",
+            "RemoveConnection",
+            "RemoveSUBST",
+            "DetachVHD",
+            "RemoveHotPlug",
+            "AllowReedit",
+            "HistoryClear",
+            "Exit",
+        ];
+        const IDS: [&str; 14] = [
+            "MSetConfirmCopy",
+            "MSetConfirmMove",
+            "MSetConfirmRO",
+            "MSetConfirmDrag",
+            "MSetConfirmDelete",
+            "MSetConfirmDeleteFolders",
+            "MSetConfirmEsc",
+            "MSetConfirmRemoveConnection",
+            "MSetConfirmRemoveSUBST",
+            "MSetConfirmDetachVHD",
+            "MSetConfirmRemoveHotPlug",
+            "MSetConfirmAllowReedit",
+            "MSetConfirmHistoryClear",
+            "MSetConfirmExit",
+        ];
+        // Dialog order. Index 2 is RO. Index 4 is Delete. Index 9 is DetachVHD. Index 13 is Exit.
+        let chosen = [
+            true, false, false, true, false, true, false, true, false, false, true, false, true,
+            false,
+        ];
+
+        let scratch = Scratch::new("confirm");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = ConfirmationSettings::load(&db);
+            assert_eq!(confirmation_bits(&defaults), [true; 14]);
+            for name in NAMES {
+                assert_eq!(db.get_i64("Confirmations", name, -1), -1, "{name}");
+                assert_eq!(db.get_string("Confirmations", name), None, "{name}");
+            }
+            assert_eq!(
+                db.get_i64("Confirmations", "EscTwiceToInterrupt", -1),
+                -1,
+                "EscTwiceToInterrupt is not one of the 14 boxes"
+            );
+
+            let mut settings = defaults;
+            settings.apply_form(&chosen);
+            assert_eq!(confirmation_bits(&settings), chosen);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            for (name, on) in NAMES.iter().zip(chosen) {
+                assert_eq!(
+                    db.get_i64("Confirmations", name, -1),
+                    if on { 1 } else { 0 },
+                    "{name} is an integer"
+                );
+                assert_eq!(db.get_string("Confirmations", name), None, "{name}");
+                assert_eq!(
+                    db.get_bool("Confirmations", name, !on),
+                    on,
+                    "{name} round-trips"
+                );
+            }
+            assert!(
+                !db.get_bool("Confirmations", "DetachVHD", true),
+                "DetachVHD false survives reopen"
+            );
+            assert_eq!(db.get_i64("Confirmations", "DetachVHD", -1), 0);
+            assert_eq!(db.get_i64("Confirmations", "EscTwiceToInterrupt", -1), -1);
+            let loaded = ConfirmationSettings::load(&db);
+            assert_eq!(confirmation_bits(&loaded), chosen);
+            assert!(!loaded.detach_vhd);
+            assert!(!loaded.remove_subst);
+            assert!(loaded.remove_hot_plug);
+            assert!(!loaded.exit);
+            assert!(!loaded.delete);
+            assert!(!loaded.ro);
+
+            let mut cfg = Config::default();
+            cfg.confirm_quit = true;
+            cfg.confirm_delete = true;
+            cfg.confirm_overwrite = true;
+            cfg.read_confirmations(&db);
+            assert!(!cfg.confirm_quit, "Exit false copies onto confirm_quit");
+            assert!(
+                !cfg.confirm_delete,
+                "Delete false copies onto confirm_delete"
+            );
+            assert!(
+                cfg.confirm_overwrite,
+                "overwrite is not a Confirmations row"
+            );
+            assert_eq!(confirmation_bits(&cfg.confirmations), chosen);
+
+            cfg.confirmations.detach_vhd = true;
+            cfg.confirmations.exit = true;
+            cfg.confirmations.delete = true;
+            cfg.write_confirmations(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert!(db.get_bool("Confirmations", "DetachVHD", false));
+            assert!(db.get_bool("Confirmations", "Exit", false));
+            assert!(db.get_bool("Confirmations", "Delete", false));
+            assert!(!db.get_bool("Confirmations", "Move", true));
+            let mut restored = ConfirmationSettings::load(&db);
+            restored.detach_vhd = false;
+            restored.exit = false;
+            restored.delete = false;
+            restored.save(&db).unwrap();
+        }
+
+        let json_path = scratch.0.join("boot.json");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let mut shown = Config::default();
+            shown.confirm_quit = true;
+            shown.confirm_delete = true;
+            shown.confirm_overwrite = false;
+            shown.confirmations = ConfirmationSettings::load(&db);
+            assert!(!shown.confirmations.exit);
+            assert!(!shown.confirmations.detach_vhd);
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(!booted.confirm_quit, "stored Exit false replaces JSON true");
+            assert!(!booted.confirm_delete);
+            assert!(!booted.confirm_overwrite);
+            assert!(!booted.confirmations.detach_vhd);
+            assert!(!booted.confirmations.exit);
+        }
+
+        let missing = ConfigDb::open_at(&scratch.0.join("missing.db")).unwrap();
+        let missing_json = scratch.0.join("missing.json");
+        let mut json_false = Config::default();
+        json_false.confirm_quit = false;
+        json_false.confirm_delete = false;
+        json_false.confirm_overwrite = false;
+        save_with(None, &missing_json, &json_false).unwrap();
+        let replaced = load_with(Some(&missing), &missing_json);
+        assert!(
+            replaced.confirm_quit,
+            "a missing Exit row is true and replaces JSON false"
+        );
+        assert!(
+            replaced.confirm_delete,
+            "a missing Delete row is true and replaces JSON false"
+        );
+        assert!(
+            !replaced.confirm_overwrite,
+            "overwrite stays on the JSON document"
+        );
+        assert!(replaced.confirmations.exit);
+        assert!(replaced.confirmations.delete);
+        assert!(replaced.confirmations.detach_vhd);
+        assert_eq!(missing.get_i64("Confirmations", "Exit", -1), -1);
+        assert_eq!(missing.get_i64("Confirmations", "Delete", -1), -1);
+        assert_eq!(
+            missing.get_i64("Confirmations", "EscTwiceToInterrupt", -1),
+            -1
+        );
+
+        let json_only = scratch.0.join("json-only.json");
+        save_with(None, &json_only, &json_false).unwrap();
+        let kept = load_with(None, &json_only);
+        assert!(!kept.confirm_quit);
+        assert!(!kept.confirm_delete);
+        assert!(!kept.confirm_overwrite);
+        assert!(
+            !kept.confirmations.exit,
+            "without far.db the Exit box follows confirm_quit"
+        );
+        assert!(!kept.confirmations.delete);
+        assert!(kept.confirmations.copy);
+        assert!(kept.confirmations.detach_vhd);
+
+        let mut partial = ConfirmationSettings::default();
+        partial.exit = false;
+        partial.detach_vhd = false;
+        partial.apply_form(&[false]);
+        assert!(!partial.copy);
+        assert!(partial.move_files);
+        assert!(partial.ro);
+        assert!(!partial.detach_vhd);
+        assert!(!partial.exit);
+
+        let mut mapped = Config::default();
+        mapped.confirm_overwrite = true;
+        mapped.confirm_quit = true;
+        mapped.confirm_delete = true;
+        mapped.apply_confirmations(&chosen);
+        assert_eq!(confirmation_bits(&mapped.confirmations), chosen);
+        assert!(!mapped.confirm_quit, "Exit copies onto confirm_quit");
+        assert!(!mapped.confirm_delete, "Delete copies onto confirm_delete");
+        assert!(
+            mapped.confirm_overwrite,
+            "checks[2] is RO and must not clear confirm_overwrite"
+        );
+        assert!(!mapped.confirmations.ro);
+
+        for op in [
+            crate::platform::detach_vhd(),
+            crate::platform::remove_subst(),
+            crate::platform::remove_hotplug(),
+        ] {
+            let err = op.expect_err("Linux cannot perform this confirmation operation");
+            assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        }
+
+        let mut asking = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(asking.config.confirm_quit);
+        asking.config.auto_save = false;
+        crate::actions::quit_ask(&mut asking);
+        assert!(!asking.quit, "Exit true asks before quitting");
+        match asking.modal.last() {
+            Some(crate::widgets::Modal::Ask(ask)) => assert_eq!(ask.id, "quit"),
+            other => panic!("Exit true must push a quit confirm, got {other:?}"),
+        }
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.confirmations = ConfirmationSettings::load(&ConfigDb::open_at(&path).unwrap());
+        app.config.confirm_quit = app.config.confirmations.exit;
+        app.config.confirm_delete = app.config.confirmations.delete;
+        app.config.auto_save = false;
+        assert!(!app.config.confirm_quit);
+        crate::actions::quit_ask(&mut app);
+        assert!(app.quit, "Exit false quits without a confirm");
+        assert!(
+            app.modal.is_empty(),
+            "Exit false does not push a confirm, got {:?}",
+            app.modal
+        );
+
+        app.quit = false;
+        app.config.confirm_quit = true;
+        app.config.confirm_delete = true;
+        app.config.confirm_overwrite = true;
+        crate::actions::run_menu(&mut app, "opt.confirm");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
+            "opt.confirm must not push an info message"
+        );
+        let mut form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.confirm must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.confirm");
+        assert_eq!(form.title, crate::lang::msg("MSetConfirmTitle"));
+        assert_eq!(form.title, "Confirmations");
+        assert!(form.edits().is_empty());
+        assert!(form.combos().is_empty());
+        assert_eq!(form.fields.len(), 14);
+        assert_eq!(form.checks(), chosen);
+        let labels: Vec<String> = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Check { label, .. } => label.clone(),
+                other => panic!("confirmations fields are checks, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            IDS.map(crate::lang::msg).to_vec(),
+            "the form is the 14 Far boxes"
+        );
+        assert_eq!(labels[2], "&Overwrite and delete R/O files");
+        assert_eq!(labels[9], "Detach &virtual disk");
+        assert_eq!(labels[13], "E&xit");
+        for old in ["&Quit", "&Delete", "&Overwrite"] {
+            assert!(
+                labels.iter().all(|label| label != old),
+                "confirmations is not the {old} box"
+            );
+        }
+        assert_eq!(crate::lang::msg("MSetConfirmCopy"), "&Copy");
+        assert_eq!(crate::lang::msg("MSetConfirmMove"), "&Move");
+        assert_eq!(crate::lang::msg("MSetConfirmDelete"), "De&lete");
+        assert_eq!(
+            crate::lang::msg("MSetConfirmDeleteFolders"),
+            "Delete non-empty &folders"
+        );
+        assert_eq!(
+            crate::lang::msg("MSetConfirmRemoveSUBST"),
+            "Delete &SUBST-disk"
+        );
+        assert_eq!(
+            crate::lang::msg("MSetConfirmRemoveHotPlug"),
+            "Hot&Plug-device removal"
+        );
+
+        let area = ratatui::layout::Rect::new(0, 0, 120, 40);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Confirmations"), "{text}");
+        assert!(text.contains("Overwrite and delete R/O files"), "{text}");
+        assert!(text.contains("Detach virtual disk"), "{text}");
+        assert!(text.contains("SUBST-disk"), "{text}");
+        assert!(text.contains("HotPlug-device removal"), "{text}");
+        assert!(text.contains("Clear history list"), "{text}");
+
+        let cancel = form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc));
+        assert!(matches!(cancel, crate::widgets::WidgetOut::Cancel));
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+        );
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Form(form) if form.id == "opt.confirm")),
+            "Esc closes the form"
+        );
+        assert!(app.config.confirm_overwrite, "Esc writes nothing");
+        assert!(app.config.confirm_quit, "Esc writes nothing");
+        assert!(!app.config.confirmations.exit, "Esc writes nothing");
+        assert!(!app.config.confirmations.detach_vhd, "Esc writes nothing");
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.confirm".into(),
+                texts: Vec::new(),
+                checks: vec![false; 14],
+                combos: Vec::new(),
+                button: 1,
+            },
+        );
+        assert!(app.config.confirm_overwrite, "Cancel writes nothing");
+        assert!(app.config.confirm_quit, "Cancel writes nothing");
+        assert!(app.config.confirm_delete, "Cancel writes nothing");
+        assert!(!app.config.confirmations.ro, "Cancel writes nothing");
+        assert!(!app.config.confirmations.exit, "Cancel writes nothing");
+        assert!(
+            !app.config.confirmations.detach_vhd,
+            "Cancel writes nothing"
+        );
+
+        app.config.confirmations = ConfirmationSettings::default();
+        crate::actions::run_menu(&mut app, "opt.confirm");
+        let shown = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form,
+            other => panic!("opt.confirm must push a form, got {other:?}"),
+        };
+        assert_eq!(shown.id, "opt.confirm");
+        assert_eq!(shown.title, "Confirmations");
+        assert_eq!(shown.checks(), vec![true; 14]);
+        assert_ne!(
+            shown.checks(),
+            vec![
+                app.config.confirm_quit,
+                app.config.confirm_delete,
+                app.config.confirm_overwrite
+            ]
+        );
+    }
+
+    fn confirmation_bits(settings: &ConfirmationSettings) -> [bool; 14] {
+        [
+            settings.copy,
+            settings.move_files,
+            settings.ro,
+            settings.drag,
+            settings.delete,
+            settings.delete_folder,
+            settings.esc,
+            settings.remove_connection,
+            settings.remove_subst,
+            settings.detach_vhd,
+            settings.remove_hot_plug,
+            settings.allow_reedit,
+            settings.history_clear,
+            settings.exit,
+        ]
     }
 
     fn computer_name_items() -> Vec<(i64, String)> {

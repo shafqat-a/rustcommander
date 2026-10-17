@@ -61,6 +61,30 @@ pub fn apply_oem_plugins() -> std::io::Result<()> {
     ))
 }
 
+/// Detach a virtual disk. Linux cannot do it.
+pub fn detach_vhd() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "virtual disk detach is not available",
+    ))
+}
+
+/// Remove a SUBST drive. Linux cannot do it.
+pub fn remove_subst() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "SUBST removal is not available",
+    ))
+}
+
+/// Remove a hotplug device. Linux cannot do it.
+pub fn remove_hotplug() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "hotplug removal is not available",
+    ))
+}
+
 /// Info-panel battery line. Linux returns nothing rather than a made-up status.
 pub fn power_status() -> Option<String> {
     None
