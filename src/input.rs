@@ -336,6 +336,7 @@ fn switch_view_file(app: &mut App, next: bool) {
 
 fn panel_key(app: &mut App, key: Key) {
     let page = panel_page(app);
+    if !key.shift { app.active_side_mut().files.end_shift_selection(); }
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
         (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
@@ -555,6 +556,19 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Up) => move_panel(app, -1, page),
         (false, false, false, BaseKey::Down) => move_panel(app, 1, page),
+        (false, false, true, BaseKey::Up) => app.active_side_mut().files.move_selection(-1),
+        (false, false, true, BaseKey::Down) => app.active_side_mut().files.move_selection(1),
+        (false, false, true, BaseKey::Home) => {
+            let steps = app.active_side().files.cursor;
+            app.active_side_mut().files.move_selection_range(-1, steps, true);
+        }
+        (false, false, true, BaseKey::End) => {
+            let files = &app.active_side().files;
+            let steps = files.len_view().saturating_sub(files.cursor + 1);
+            app.active_side_mut().files.move_selection_range(1, steps, true);
+        }
+        (false, false, true, BaseKey::PageUp) => app.active_side_mut().files.move_selection_range(-1, page.saturating_sub(1), false),
+        (false, false, true, BaseKey::PageDown) => app.active_side_mut().files.move_selection_range(1, page.saturating_sub(1), false),
         (false, false, false, BaseKey::PageUp) => move_panel(app, -(page as isize).max(1), page),
         (false, false, false, BaseKey::PageDown) => move_panel(app, page.max(1) as isize, page),
         (false, false, false, BaseKey::Home) => {
@@ -597,12 +611,29 @@ fn panel_key(app: &mut App, key: Key) {
                 app.cmdline.right();
             }
         }
-        (false, false, false, BaseKey::Insert) => {
+        (false, false, false, BaseKey::Insert | BaseKey::Numpad0) => app.active_side_mut().files.insert_selection(),
+        (false, false, true, BaseKey::Char('+')) if app.cmdline.is_empty() => {
             let folders = app.config.select_folders;
+            app.active_side_mut().files.select_all(folders);
+        }
+        (false, false, true, BaseKey::Char('-')) if app.cmdline.is_empty() => {
             let files = &mut app.active_side_mut().files;
-            if files.toggle_select(folders) {
-                files.move_by(1);
-            }
+            files.save_selection();
+            files.clear_selection();
+        }
+        (true, false, false, BaseKey::Char('+') | BaseKey::Char('-')) if app.cmdline.is_empty() => {
+            let folders = app.config.select_folders;
+            app.active_side_mut().files.select_current_extension(key.base == BaseKey::Char('+'), folders);
+        }
+        (false, true, false, BaseKey::Char('+') | BaseKey::Char('-')) if app.cmdline.is_empty() => {
+            let folders = app.config.select_folders;
+            app.active_side_mut().files.select_current_basename(key.base == BaseKey::Char('+'), folders);
+        }
+        (true, false, false, BaseKey::Char('*')) if app.cmdline.is_empty() => {
+            app.active_side_mut().files.invert_selection_mode(true, true);
+        }
+        (false, true, false, BaseKey::Char('*')) if app.cmdline.is_empty() => {
+            app.active_side_mut().files.invert_selection_mode(false, false);
         }
         (false, false, false, BaseKey::Delete) if app.cmdline.is_empty() => {
             if app.active_side().view == PanelView::Procs {

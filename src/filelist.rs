@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use crate::archive;
 use crate::config::{default_sort_layers, SortBy, SortLayer, SortOrder};
-use crate::filemasks::Mask;
+use crate::filemasks::{FileMasks, Mask};
 use crate::filefilterparams::{FileFilterParams, FilterFile, FilterDates, DateType, DEFAULT_SORT_GROUP};
 use crate::platform::fs::{self, FileInfo};
 use crate::platform::security;
@@ -179,6 +179,7 @@ pub fn mode_from_digit(d: u8) -> u8 {
 pub struct Entry {
     pub info: FileInfo,
     pub selected: bool,
+    pub prev_selected: bool,
     pub description: String,
     pub is_up: bool,
     /// Path inside an archive, when this row comes from one.
@@ -254,6 +255,7 @@ pub struct FileList {
     pub mode: u8,
     pub opt: ListOpt,
     pub error: Option<String>,
+    shift_selection: Option<bool>,
 }
 
 impl FileList {
@@ -268,13 +270,14 @@ impl FileList {
             mode,
             opt,
             error: None,
+            shift_selection: None,
         };
         list.reload(None);
         list
     }
 
     pub fn reload(&mut self, keep_name: Option<&str>) {
-        let mut previous: HashMap<_, VecDeque<bool>> = HashMap::new();
+        let mut previous: HashMap<_, VecDeque<(bool, bool)>> = HashMap::new();
         for entry in self.entries.iter().filter(|e| !e.is_up) {
             previous
                 .entry((
@@ -284,7 +287,7 @@ impl FileList {
                     entry.inner.clone(),
                 ))
                 .or_default()
-                .push_back(entry.selected);
+                .push_back((entry.selected, entry.prev_selected));
         }
         let current = keep_name
             .map(|s| s.to_string())
@@ -300,7 +303,7 @@ impl FileList {
             }
         }
         for ent in &mut self.entries {
-            if let Some(selected) = previous
+            if let Some((selected, prev_selected)) = previous
                 .get_mut(&(
                     ent.info.name.clone(),
                     ent.source,
@@ -310,6 +313,7 @@ impl FileList {
                 .and_then(VecDeque::pop_front)
             {
                 ent.selected = selected;
+                ent.prev_selected = prev_selected;
             }
         }
         // The old view indexes the old entries; rebuild from an empty view after reload.
@@ -433,6 +437,36 @@ impl FileList {
         self.cursor = c as usize;
     }
 
+    pub fn end_shift_selection(&mut self) {
+        self.shift_selection = None;
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        self.move_selection_range(delta, 1, false);
+    }
+
+    pub fn move_selection_range(&mut self, delta: isize, steps: usize, include_final: bool) {
+        let Some(&index) = self.view.get(self.cursor) else { return; };
+        if self.shift_selection.is_none() {
+            let reference = if self.entries[index].is_up {
+                self.view.get(self.cursor + 1).copied().unwrap_or(index)
+            } else { index };
+            self.shift_selection = Some(!self.entries[reference].selected);
+        }
+        let value = self.shift_selection.unwrap_or(false);
+        for _ in 0..steps {
+            let Some(&index) = self.view.get(self.cursor) else { break; };
+            if !self.entries[index].is_up { self.entries[index].selected = value; }
+            self.move_by(delta);
+        }
+        if include_final {
+            if let Some(&index) = self.view.get(self.cursor) {
+                if !self.entries[index].is_up { self.entries[index].selected = value; }
+            }
+        }
+        if self.opt.selected_first { self.rebuild_view(); }
+    }
+
     pub fn ensure_visible(&mut self, rows: usize) {
         if rows == 0 {
             return;
@@ -449,14 +483,11 @@ impl FileList {
         self.move_by(if down { step } else { -step });
     }
 
-    pub fn toggle_select(&mut self, select_folders: bool) -> bool {
+    pub fn toggle_select(&mut self, _select_folders: bool) -> bool {
         let Some(ent) = self.current_mut() else {
             return false;
         };
         if ent.is_up {
-            return false;
-        }
-        if ent.info.is_dir && !select_folders {
             return false;
         }
         ent.selected = !ent.selected;
@@ -464,16 +495,94 @@ impl FileList {
         true
     }
 
-    pub fn select_mask(&mut self, spec: &str, select: bool, select_folders: bool) {
-        let mask = Mask::new(spec);
+    pub fn insert_selection(&mut self) {
+        let old = self.cursor;
+        let at_end = old + 1 == self.view.len();
+        let next = self.view.get(old + 1).copied();
+        self.toggle_select(true);
+        // Far moves in the old order, then sorts selected items to the front.
+        // At the last row it restores the end position after that sort.
+        if self.opt.selected_first && at_end && old > 0 && self.current().is_some_and(|e| e.selected) {
+            self.cursor = self.view.len() - 1;
+        } else if let Some(next) = next {
+            if let Some(position) = self.view.iter().position(|&i| i == next) { self.cursor = position; }
+        }
+    }
+
+    pub fn select_all(&mut self, select_folders: bool) {
+        self.save_selection();
+        for ent in &mut self.entries {
+            if !ent.is_up && (!ent.info.is_dir || select_folders) { ent.selected = true; }
+        }
+        if self.opt.selected_first { self.rebuild_view(); }
+    }
+
+    pub fn select_current_extension(&mut self, select: bool, select_folders: bool) {
+        let Some(current) = self.current() else { return; };
+        let extension = selection_parts(&current.info.name).1.map(str::to_string);
+        self.apply_selection(select, select_folders, |ent| {
+            match (selection_parts(&ent.info.name).1, extension.as_deref()) {
+                (None, None) => true,
+                (Some(ext), Some(want)) => same_selection_part(ext, want),
+                _ => false,
+            }
+        });
+    }
+
+    pub fn select_current_basename(&mut self, select: bool, select_folders: bool) {
+        let Some(current) = self.current() else { return; };
+        let stem = selection_parts(&current.info.name).0.to_string();
+        self.apply_selection(select, select_folders, |ent| same_selection_part(selection_parts(&ent.info.name).0, &stem));
+    }
+
+    pub fn save_selection(&mut self) {
+        for ent in &mut self.entries { ent.prev_selected = ent.selected; }
+    }
+
+    pub fn restore_previous_selection(&mut self) {
+        for ent in &mut self.entries {
+            if !ent.is_up { std::mem::swap(&mut ent.selected, &mut ent.prev_selected); }
+        }
+        if self.opt.selected_first { self.rebuild_view(); }
+    }
+
+    pub fn clear_selection(&mut self) {
+        for ent in &mut self.entries { ent.selected = false; }
+        if self.opt.selected_first { self.rebuild_view(); }
+    }
+
+    pub fn real_selected_count(&self) -> usize {
+        self.entries.iter().filter(|e| !e.is_up && e.selected).count()
+    }
+
+    pub fn selected_count(&self) -> usize {
+        let count = self.real_selected_count();
+        if count == 0 { usize::from(self.current().is_some_and(|e| !e.is_up)) } else { count }
+    }
+
+    pub fn is_selected_name(&self, name: &str) -> bool {
+        self.entries.iter().any(|e| !e.is_up && e.info.name == name &&
+            (e.selected || (self.real_selected_count() == 0 && self.current().is_some_and(|c| std::ptr::eq(c, e)))))
+    }
+
+    pub fn select_mask(&mut self, spec: &str, select: bool, select_folders: bool) -> bool {
+        if !valid_selection_mask(spec) { return false; }
+        let mut mask = FileMasks::new();
+        if !mask.set(spec) { return false; }
+        self.apply_selection(select, select_folders, |ent| mask.matches(&ent.info.name, ent.info.is_dir));
+        true
+    }
+
+    fn apply_selection(&mut self, select: bool, select_folders: bool, matches: impl Fn(&Entry) -> bool) {
+        self.save_selection();
         for ent in &mut self.entries {
             if ent.is_up {
                 continue;
             }
-            if ent.info.is_dir && !select_folders {
+            if ent.info.is_dir && !select_folders && select {
                 continue;
             }
-            if mask.matches(&ent.info.name, ent.info.is_dir) {
+            if matches(ent) {
                 ent.selected = select;
             }
         }
@@ -481,8 +590,13 @@ impl FileList {
     }
 
     pub fn invert_selection(&mut self, select_folders: bool) {
+        self.invert_selection_mode(select_folders, false);
+    }
+
+    pub fn invert_selection_mode(&mut self, select_folders: bool, all_dirs: bool) {
+        self.save_selection();
         for ent in &mut self.entries {
-            if ent.is_up || (ent.info.is_dir && !select_folders) {
+            if ent.is_up || (ent.info.is_dir && !select_folders && !all_dirs && !ent.selected) {
                 continue;
             }
             ent.selected = !ent.selected;
@@ -496,13 +610,6 @@ impl FileList {
             .filter(|e| e.selected)
             .map(|e| e.info.name.clone())
             .collect()
-    }
-
-    pub fn restore_selection(&mut self, names: &[String]) {
-        for ent in &mut self.entries {
-            ent.selected = names.iter().any(|n| n == &ent.info.name);
-        }
-        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn targets(&self) -> Vec<Entry> {
@@ -640,6 +747,33 @@ impl FileList {
     }
 }
 
+fn valid_selection_mask(spec: &str) -> bool {
+    if spec.trim().is_empty() { return false; }
+    let mut bracket = false;
+    let mut quote = false;
+    for ch in spec.chars() {
+        match ch {
+            '"' => quote = !quote,
+            '[' if !bracket => bracket = true,
+            ']' if bracket => bracket = false,
+            ']' => return false,
+            _ => {}
+        }
+    }
+    !bracket && !quote
+}
+
+fn selection_parts(name: &str) -> (&str, Option<&str>) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], Some(&name[i + 1..])),
+        _ => (name, None),
+    }
+}
+
+fn same_selection_part(a: &str, b: &str) -> bool {
+    if fs::names_case_sensitive() { a == b } else { a.eq_ignore_ascii_case(b) }
+}
+
 fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
     match place {
@@ -666,6 +800,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                 entries.push(Entry {
                     info,
                     selected: false,
+                    prev_selected: false,
                     description,
                     is_up: false,
                     inner: None,
@@ -696,6 +831,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                     Ok(info) => entries.push(Entry {
                         info,
                         selected: false,
+                        prev_selected: false,
                         description: crate::platform::path::display(item),
                         is_up: false,
                         inner: None,
@@ -771,6 +907,7 @@ fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &
             link_target: None,
         },
         selected: false,
+        prev_selected: false,
         description: String::new(),
         is_up: false,
         inner,
@@ -803,6 +940,7 @@ fn up_entry() -> Entry {
             link_target: None,
         },
         selected: false,
+        prev_selected: false,
         description: String::new(),
         is_up: true,
         inner: None,
@@ -1003,6 +1141,219 @@ pub fn save_description(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_save_restore_swaps_per_panel_and_never_selects_parent() {
+        let mut left = FileList::open(Place::Temp { title: "left".into(), items: vec![] }, ListOpt::default(), 3);
+        left.entries = vec![up_entry(), dummy("a.txt", false, 1), dummy("dir", true, 0)];
+        left.rebuild_view();
+        left.position_on("..");
+        assert!(!left.toggle_select(false));
+        left.insert_selection();
+        assert_eq!(left.current().unwrap().info.name, "dir");
+        left.position_on("dir");
+        assert!(left.toggle_select(false));
+        assert_eq!(left.real_selected_count(), 1);
+        left.select_mask("*.txt", true, false);
+        assert_eq!(left.real_selected_count(), 2);
+        left.restore_previous_selection();
+        assert_eq!(left.selected_snapshot(), ["dir"]);
+        left.restore_previous_selection();
+        assert_eq!(left.real_selected_count(), 2);
+        let right = FileList::open(Place::Temp { title: "right".into(), items: vec![] }, ListOpt::default(), 3);
+        assert_eq!(right.real_selected_count(), 0);
+        assert!(!left.entries[0].selected);
+    }
+
+    #[test]
+    fn selection_modes_obey_directory_policy_and_invalid_mask_does_not_save() {
+        let mut list = FileList::open(Place::Temp { title: "modes".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![up_entry(), dummy("a.txt", false, 1), dummy("b.txt", false, 2), dummy("dir", true, 0)];
+        list.rebuild_view();
+        assert!(!list.select_mask("[broken", true, false));
+        assert_eq!(list.real_selected_count(), 0);
+        list.select_mask("*.txt", true, false);
+        assert_eq!(list.real_selected_count(), 2);
+        list.invert_selection(false);
+        assert_eq!(list.real_selected_count(), 0);
+        list.invert_selection(true);
+        assert_eq!(list.real_selected_count(), 3);
+        list.clear_selection();
+        assert_eq!(list.real_selected_count(), 0);
+        assert_eq!(list.selected_count(), 0);
+        list.position_on("dir");
+        assert_eq!(list.selected_count(), 1);
+        assert!(list.is_selected_name("dir"));
+        assert!(!list.is_selected_name("a.txt"));
+        list.position_on("..");
+        assert!(!list.is_selected_name(".."));
+        assert_eq!(list.selected_count(), 0);
+        list.position_on("dir");
+        list.toggle_select(false);
+        list.select_mask("*", false, false);
+        assert_eq!(list.real_selected_count(), 0);
+    }
+
+    #[test]
+    fn select_files_extension_and_basename_keys_match_current_name() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("selection_names");
+        for name in ["a.txt", "a.log", "b.txt", "other"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("a.txt");
+        let chord = |c, ctrl, alt| Key { base: BaseKey::Char(c), ctrl, alt, shift: false };
+        crate::input::on_input(&mut app, Input::Key(chord('+', true, false)));
+        let mut selected = app.left.files.selected_snapshot();
+        selected.sort();
+        assert_eq!(selected, ["a.txt", "b.txt"]);
+        crate::input::on_input(&mut app, Input::Key(chord('-', true, false)));
+        assert_eq!(app.left.files.real_selected_count(), 0);
+        crate::input::on_input(&mut app, Input::Key(chord('+', false, true)));
+        let mut selected = app.left.files.selected_snapshot();
+        selected.sort();
+        assert_eq!(selected, ["a.log", "a.txt"]);
+        crate::input::on_input(&mut app, Input::Key(chord('-', false, true)));
+        assert_eq!(app.left.files.real_selected_count(), 0);
+    }
+
+    #[test]
+    fn restore_selection_survives_reload_and_sort() {
+        let scratch = Scratch::new("selection_reload");
+        for name in ["a", "b"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        list.select_mask("a", true, false);
+        list.select_mask("b", true, false);
+        list.reload(None);
+        list.change_sort_order(true);
+        list.restore_previous_selection();
+        assert_eq!(list.selected_snapshot(), ["a"]);
+        list.restore_previous_selection();
+        assert_eq!(list.real_selected_count(), 2);
+    }
+
+    #[test]
+    fn insert_selected_first_at_last_row_keeps_cursor_at_end() {
+        let mut list = FileList::open(Place::Temp { title: "insert".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a", false, 1), dummy("z", false, 2)];
+        list.rebuild_view();
+        list.set_selected_first_mode(true);
+        list.position_on("z");
+        list.insert_selection();
+        assert_eq!(list.current().unwrap().info.name, "a");
+        assert_eq!(list.cursor, list.view.len() - 1);
+        assert_eq!(list.real_selected_count(), 1);
+    }
+
+    #[test]
+    fn insert_selected_first_moves_to_next_old_row() {
+        let mut list = FileList::open(Place::Temp { title: "insert".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a", false, 1), dummy("b", false, 2), dummy("c", false, 3)];
+        list.rebuild_view();
+        list.set_selected_first_mode(true);
+        list.position_on("a");
+        list.insert_selection();
+        assert_eq!(list.current().unwrap().info.name, "b");
+        assert_eq!(list.real_selected_count(), 1);
+    }
+
+    #[test]
+    fn process_key_numpad_insert_and_cancel_mask_keep_state() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("selection_cancel");
+        fs::write_bytes(&scratch.0.join("a.txt"), b"x").unwrap();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("a.txt");
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Numpad0)));
+        assert_eq!(app.left.files.real_selected_count(), 1);
+        crate::input::on_input(&mut app, Input::Key(Key::char('-')));
+        assert_eq!(app.modal.len(), 1);
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Esc)));
+        assert_eq!(app.modal.len(), 0);
+        assert_eq!(app.left.files.real_selected_count(), 1);
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('m'), ctrl: true, alt: false, shift: false }));
+        assert_eq!(app.left.files.real_selected_count(), 0);
+    }
+
+    #[test]
+    fn move_selection_shift_arrow_selects_range_with_parent_excluded() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("selection_range");
+        for name in ["a", "b", "c"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("a");
+        let shift_down = Key { base: BaseKey::Down, ctrl: false, alt: false, shift: true };
+        crate::input::on_input(&mut app, Input::Key(shift_down));
+        crate::input::on_input(&mut app, Input::Key(shift_down));
+        assert_eq!(app.left.files.real_selected_count(), 2);
+        assert_eq!(app.left.files.current().unwrap().info.name, "c");
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Up)));
+        crate::input::on_input(&mut app, Input::Key(shift_down));
+        assert_eq!(app.left.files.real_selected_count(), 1);
+        app.left.files.position_on("..");
+        crate::input::on_input(&mut app, Input::Key(shift_down));
+        assert!(!app.left.files.entries.iter().find(|e| e.is_up).unwrap().selected);
+    }
+
+    #[test]
+    fn process_key_shift_end_selects_through_last_row() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("selection_shift_end");
+        for name in ["a", "b", "c"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("a");
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::End, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.real_selected_count(), 3);
+        assert_eq!(app.left.files.current().unwrap().info.name, "c");
+    }
+
+    #[test]
+    fn process_key_selection_variants_use_active_panel_and_restore_swaps() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::{App, SideId};
+        let scratch = Scratch::new("selection_keys");
+        for name in ["a.txt", "b.txt", "c.log"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        fs::create_dir(&scratch.0.join("dir")).unwrap();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("dir");
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Insert)));
+        assert!(app.left.files.entries.iter().find(|e| e.info.name == "dir").unwrap().selected);
+        assert_eq!(app.right.files.real_selected_count(), 0);
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('+'), ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.real_selected_count(), 4);
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('-'), ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.real_selected_count(), 0);
+        for _ in 0..2 { crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('m'), ctrl: true, alt: false, shift: false })); }
+        assert_eq!(app.left.files.real_selected_count(), 0);
+        app.active = SideId::Right;
+        app.right.files.position_on("a.txt");
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('+'), ctrl: true, alt: false, shift: false }));
+        assert_eq!(app.right.files.real_selected_count(), 2);
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('*'), ctrl: true, alt: false, shift: false }));
+        assert_eq!(app.right.files.real_selected_count(), 2);
+        assert!(app.right.files.entries.iter().find(|e| e.info.name == "dir").unwrap().selected);
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('*'), ctrl: false, alt: true, shift: false }));
+        assert_eq!(app.right.files.real_selected_count(), 2);
+        assert!(!app.right.files.entries.iter().find(|e| e.info.name == "dir").unwrap().selected);
+        assert_eq!(app.left.files.real_selected_count(), 0);
+    }
+
+    #[test]
+    fn select_files_basename_treats_brackets_in_current_name_literally() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("selection_brackets");
+        for name in ["a[1].txt", "a[1].log", "a1.txt", "a[2].txt"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("a[1].txt");
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('+'), ctrl: false, alt: true, shift: false }));
+        let mut selected = app.left.files.selected_snapshot();
+        selected.sort();
+        assert_eq!(selected, ["a[1].log", "a[1].txt"]);
+    }
 
     struct Scratch(PathBuf);
 

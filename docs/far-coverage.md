@@ -3161,7 +3161,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `msg`
 - [ ] `repeat`
 - [ ] `CallPlugin`
-- [ ] `FileList::Select`
+- [x] `FileList::Select`
 - [ ] `IsExecutable`
 - [ ] `FileList::ProcessEnter`
 - [ ] `QuoteSpace`
@@ -3190,7 +3190,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `folder_size_display_type`
 - [ ] `FileList::GetPlainString`
 - [ ] `FileList::GetSelCount`
-- [ ] `FileList::GetRealSelCount`
+- [x] `FileList::GetRealSelCount`
 - [ ] `FileList::GetSelName`
 - [ ] `FileList::ClearLastGetSelection`
 - [ ] `FileList::GetLastSelectedItem`
@@ -3209,9 +3209,9 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::CopyNames`
 - [ ] `FileList::RefreshTitle`
 - [ ] `FileList::GetFileCount`
-- [ ] `FileList::ClearSelection`
-- [ ] `FileList::SaveSelection`
-- [ ] `FileList::RestoreSelection`
+- [x] `FileList::ClearSelection`
+- [x] `FileList::SaveSelection`
+- [x] `FileList::RestoreSelection`
 - [ ] `FileList::GetFileName`
 - [ ] `FileList::GetFilteredExtensions`
 - [ ] `FileList::GetCurrentPos`
