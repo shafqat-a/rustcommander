@@ -187,6 +187,22 @@ pub(crate) const DESCRIPTIONS_KEY: &str = "Descriptions";
 pub(crate) const VIEWER_KEY: &str = "Viewer";
 /// Far `NKeyEditor` (`Editor`).
 pub(crate) const EDITOR_KEY: &str = "Editor";
+/// Options → Code pages, in menu order. `65001` is shown as UTF-8.
+/// Linux ANSI is also UTF-8, so it is not a second row. OEM is not listed.
+pub(crate) const CODE_PAGES: &[(i64, &str)] = &[
+    (65001, "UTF-8"),
+    (437, "437"),
+    (850, "850"),
+    (866, "866"),
+    (1251, "1251"),
+    (1252, "1252"),
+    (20866, "20866"),
+];
+
+fn code_page_listed(page: i64) -> bool {
+    CODE_PAGES.iter().any(|(id, _)| *id == page)
+}
+
 /// Far `EXPAND_NOTABS`. First `ExpandTabs` combo item. Not index 0 of a renumbered list.
 pub(crate) const EXPAND_NOTABS: i64 = 0;
 /// Far `EXPAND_NEWTABS`. Second combo item. The stored value is 2, not 1.
@@ -2038,6 +2054,44 @@ impl Config {
     /// Dialog rows only. This does not write `editor_backup`, `CreateBackups`, or `editor_tab`.
     pub(crate) fn write_editor(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
         self.editor.save(db)
+    }
+
+    /// Menu check. A page that is not in [`CODE_PAGES`] is not a row.
+    /// The viewer page wins when both stored pages are in the list.
+    pub(crate) fn selected_code_page(&self) -> Option<i64> {
+        let viewer = self.viewer.default_code_page;
+        if code_page_listed(viewer) {
+            return Some(viewer);
+        }
+        let editor = self.editor.default_code_page;
+        if code_page_listed(editor) {
+            Some(editor)
+        } else {
+            None
+        }
+    }
+
+    /// One listed page sets both `DefaultCodePage` fields. Text such as `UTF-8` is refused.
+    pub(crate) fn choose_code_page(&mut self, id: &str) -> bool {
+        let Ok(page) = id.parse::<i64>() else {
+            return false;
+        };
+        if !code_page_listed(page) {
+            return false;
+        }
+        self.viewer.default_code_page = page;
+        self.editor.default_code_page = page;
+        true
+    }
+
+    /// Writes only `DefaultCodePage` on `Viewer` and `Editor`. Other rows stay.
+    pub(crate) fn write_default_code_pages(
+        &self,
+        db: &crate::configdb::ConfigDb,
+    ) -> std::io::Result<()> {
+        db.set_i64(VIEWER_KEY, "DefaultCodePage", self.viewer.default_code_page)?;
+        db.set_i64(EDITOR_KEY, "DefaultCodePage", self.editor.default_code_page)?;
+        Ok(())
     }
 
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
@@ -8138,6 +8192,226 @@ mod tests {
         edited.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab), 20);
         assert_eq!(edited.lines[1], "\t  ");
         assert_eq!(app.config.editor_tab, 7);
+    }
+
+    #[test]
+    fn code_pages() {
+        let scratch = Scratch::new("codepage");
+        let db = ConfigDb::open_at(&scratch.0.join("far.db")).unwrap();
+        assert_eq!(ViewerSettings::load(&db).default_code_page, -1);
+        assert_eq!(EditorSettings::load(&db).default_code_page, -1);
+        assert_eq!(db.get_i64("Viewer", "DefaultCodePage", -2), -2);
+        assert_eq!(db.get_i64("Editor", "DefaultCodePage", -2), -2);
+        db.set_i64("Viewer", "TabSize", 4).unwrap();
+        db.set_i64("Editor", "TabSize", 2).unwrap();
+
+        let json_path = scratch.0.join("boot.json");
+        save_with(None, &json_path, &Config::default()).unwrap();
+        let booted = load_with(Some(&db), &json_path);
+        assert_eq!(booted.viewer.default_code_page, -1);
+        assert_eq!(booted.editor.default_code_page, -1);
+        assert_eq!(
+            db.get_i64("Viewer", "DefaultCodePage", -2),
+            -2,
+            "boot does not rewrite a missing DefaultCodePage to 65001"
+        );
+        assert_eq!(db.get_i64("Editor", "DefaultCodePage", -2), -2);
+
+        db.set_i64("Viewer", "DefaultCodePage", 99999).unwrap();
+        db.set_i64("Editor", "DefaultCodePage", 99999).unwrap();
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.viewer.default_code_page = 99999;
+        app.config.editor.default_code_page = 99999;
+        crate::actions::run_menu(&mut app, "opt.codepage");
+        let shown = code_page_text(&app);
+        assert!(
+            !shown.contains("In the viewer, F8 switches UTF-8 and Latin-1."),
+            "the options command must not say that F8 is the code-page feature: {shown}"
+        );
+        assert!(
+            !shown.contains("Latin-1"),
+            "the code-page menu is not the viewer F8 toggle: {shown}"
+        );
+        let menu = match app.modal.last_mut() {
+            Some(crate::widgets::Modal::List(menu)) => menu,
+            other => panic!("opt.codepage must push one menu, got {other:?}"),
+        };
+        assert_eq!(menu.id, "opt.codepage");
+        assert_eq!(menu.title, crate::lang::msg("MGetCodePageTitle"));
+        assert_eq!(menu.title, "Code pages");
+        let labels: Vec<&str> = menu.items.iter().map(|item| item.label.as_str()).collect();
+        let ids: Vec<&str> = menu.items.iter().map(|item| item.id.as_str()).collect();
+        assert!(
+            labels.iter().any(|label| *label == "UTF-8"),
+            "menu text must contain UTF-8, got {labels:?}"
+        );
+        assert_eq!(
+            labels.iter().filter(|label| **label == "UTF-8").count(),
+            1,
+            "UTF-8 is one row, not a second ANSI row: {labels:?}"
+        );
+        assert_eq!(
+            labels,
+            ["UTF-8", "437", "850", "866", "1251", "1252", "20866"]
+        );
+        assert_eq!(
+            ids,
+            ["65001", "437", "850", "866", "1251", "1252", "20866"]
+        );
+        assert!(
+            menu.items.iter().all(|item| !item.checked),
+            "99999 is not a menu row and is not checked"
+        );
+        assert_eq!(menu.cursor, 0);
+        assert!(ids.iter().all(|id| *id != "99999"));
+        let cancel = menu.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc));
+        assert!(matches!(cancel, crate::widgets::WidgetOut::Cancel));
+        assert_eq!(db.get_i64("Viewer", "DefaultCodePage", -2), 99999);
+        assert_eq!(db.get_i64("Editor", "DefaultCodePage", -2), 99999);
+
+        app.modal.clear();
+        app.config.viewer.default_code_page = 99999;
+        app.config.editor.default_code_page = 1252;
+        crate::actions::run_menu(&mut app, "opt.codepage");
+        {
+            let menu = match app.modal.last() {
+                Some(crate::widgets::Modal::List(menu)) => menu,
+                other => panic!("opt.codepage must push one menu, got {other:?}"),
+            };
+            let index = menu
+                .items
+                .iter()
+                .position(|item| item.id == "1252")
+                .expect("1252");
+            assert!(menu.items[index].checked);
+            assert_eq!(menu.cursor, index);
+            assert_eq!(menu.items.iter().filter(|item| item.checked).count(), 1);
+        }
+
+        app.modal.clear();
+        app.config.viewer.default_code_page = 866;
+        app.config.editor.default_code_page = 1252;
+        crate::actions::run_menu(&mut app, "opt.codepage");
+        {
+            let menu = match app.modal.last() {
+                Some(crate::widgets::Modal::List(menu)) => menu,
+                other => panic!("opt.codepage must push one menu, got {other:?}"),
+            };
+            let index = menu
+                .items
+                .iter()
+                .position(|item| item.id == "866")
+                .expect("866");
+            assert!(
+                menu.items[index].checked,
+                "the viewer page wins when both stored pages are in the list"
+            );
+            assert_eq!(menu.cursor, index);
+        }
+
+        app.modal.clear();
+        app.config.viewer.default_code_page = 1252;
+        app.config.editor.default_code_page = 1252;
+        crate::actions::run_menu(&mut app, "opt.codepage");
+        let item = {
+            let menu = match app.modal.last_mut() {
+                Some(crate::widgets::Modal::List(menu)) => menu,
+                other => panic!("opt.codepage must push one menu, got {other:?}"),
+            };
+            let index = menu
+                .items
+                .iter()
+                .position(|item| item.id == "1252")
+                .expect("1252");
+            assert!(menu.items[index].checked, "1252 starts checked");
+            assert_eq!(menu.cursor, index, "1252 starts as the cursor");
+            assert_eq!(menu.items.iter().filter(|item| item.checked).count(), 1);
+            let picked = menu.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter));
+            match picked {
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Pick { menu, item }) => {
+                    assert_eq!(menu, "opt.codepage");
+                    item
+                }
+                other => panic!("choosing a code page must pick its menu id, got {other:?}"),
+            }
+        };
+        assert_eq!(item, "1252");
+        assert!(app.config.choose_code_page(&item));
+        app.config.write_default_code_pages(&db).unwrap();
+        assert_eq!(app.config.viewer.default_code_page, 1252);
+        assert_eq!(app.config.editor.default_code_page, 1252);
+        assert_eq!(db.get_i64("Viewer", "DefaultCodePage", -2), 1252);
+        assert_eq!(db.get_i64("Editor", "DefaultCodePage", -2), 1252);
+        assert_eq!(db.get_string("Viewer", "DefaultCodePage"), None);
+        assert_eq!(db.get_string("Editor", "DefaultCodePage"), None);
+        assert_eq!(ViewerSettings::load(&db).default_code_page, 1252);
+        assert_eq!(EditorSettings::load(&db).default_code_page, 1252);
+        assert_eq!(db.get_i64("Viewer", "TabSize", -2), 4);
+        assert_eq!(db.get_i64("Editor", "TabSize", -2), 2);
+
+        assert!(!app.config.choose_code_page("UTF-8"));
+        assert_eq!(app.config.viewer.default_code_page, 1252);
+        assert_eq!(app.config.editor.default_code_page, 1252);
+        assert_eq!(db.get_i64("Viewer", "DefaultCodePage", -2), 1252);
+        assert_eq!(db.get_string("Viewer", "DefaultCodePage"), None);
+
+        app.modal.clear();
+        app.config.viewer.default_code_page = -1;
+        app.config.editor.default_code_page = -1;
+        crate::actions::run_menu(&mut app, "opt.codepage");
+        let utf8 = {
+            let menu = match app.modal.last_mut() {
+                Some(crate::widgets::Modal::List(menu)) => menu,
+                other => panic!("opt.codepage must push one menu, got {other:?}"),
+            };
+            assert!(menu.items.iter().all(|item| !item.checked));
+            assert_eq!(menu.cursor, 0);
+            let picked = menu.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter));
+            match picked {
+                crate::widgets::WidgetOut::Done(crate::widgets::Done::Pick { menu, item }) => {
+                    assert_eq!(menu, "opt.codepage");
+                    item
+                }
+                other => panic!("choosing UTF-8 must pick its menu id, got {other:?}"),
+            }
+        };
+        assert_eq!(utf8, "65001");
+        assert!(app.config.choose_code_page(&utf8));
+        app.config.write_default_code_pages(&db).unwrap();
+        assert_eq!(db.get_i64("Viewer", "DefaultCodePage", -2), 65001);
+        assert_eq!(db.get_i64("Editor", "DefaultCodePage", -2), 65001);
+        assert_eq!(db.get_string("Viewer", "DefaultCodePage"), None);
+        assert_eq!(db.get_string("Editor", "DefaultCodePage"), None);
+        assert_eq!(db.get_i64("Viewer", "TabSize", -2), 4);
+        assert_eq!(db.get_i64("Editor", "TabSize", -2), 2);
+    }
+
+    fn code_page_text(app: &crate::state::App) -> String {
+        let mut text = String::new();
+        for modal in &app.modal {
+            match modal {
+                crate::widgets::Modal::Ask(ask) => {
+                    text.push_str(&ask.title);
+                    text.push('\n');
+                    for line in &ask.lines {
+                        text.push_str(line);
+                        text.push('\n');
+                    }
+                }
+                crate::widgets::Modal::List(menu) => {
+                    text.push_str(&menu.title);
+                    text.push('\n');
+                    for item in &menu.items {
+                        text.push_str(&item.id);
+                        text.push(' ');
+                        text.push_str(&item.label);
+                        text.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+        text
     }
 
     const EDITOR_STORED: &[&str] = &[

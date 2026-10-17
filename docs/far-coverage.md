@@ -533,7 +533,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `codepages::GetCodePageCustomName`
 - [ ] `codepages::EditDialogProc`
 - [ ] `codepages::EditCodePageName`
-- [ ] `codepages::SelectCodePage`
+- [x] `codepages::SelectCodePage`
 - [ ] `VMenu2::create`
 - [ ] `Run`
 - [ ] `codepages::FillCodePagesList`

@@ -131,11 +131,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.folderinfo" => folder_info_settings(app),
         "opt.viewer" => viewer_settings(app),
         "opt.editor" => editor_settings(app),
-        "opt.codepage" => info(
-            app,
-            "Code pages",
-            "In the viewer, F8 switches UTF-8 and Latin-1.",
-        ),
+        "opt.codepage" => code_page_menu(app),
         "opt.colors" => color_menu(app),
         "opt.hilight" => hilight_menu(app),
         other => info(app, "Command", &format!("{other} is not available.")),
@@ -829,6 +825,13 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             if app.config.language.choose(item) {
                 if let Ok(db) = crate::configdb::ConfigDb::open() {
                     let _ = app.config.write_language(&db);
+                }
+            }
+        }
+        "opt.codepage" => {
+            if app.config.choose_code_page(item) {
+                if let Ok(db) = crate::configdb::ConfigDb::open() {
+                    let _ = app.config.write_default_code_pages(&db);
                 }
             }
         }
@@ -1873,6 +1876,27 @@ pub(crate) fn apply_panel_flags(app: &mut App) {
     app.right.files.opt.show_hidden = hidden;
     app.left.files.reload(None);
     app.right.files.reload(None);
+}
+
+fn code_page_menu(app: &mut App) {
+    let current = app.config.selected_code_page();
+    let items = config::CODE_PAGES
+        .iter()
+        .map(|(page, label)| {
+            VItem::item(&page.to_string(), label, "").check(current == Some(*page))
+        })
+        .collect();
+    let mut menu = VMenu::new(
+        "opt.codepage",
+        &crate::lang::msg("MGetCodePageTitle"),
+        items,
+    );
+    if let Some(page) = current {
+        if let Some(index) = config::CODE_PAGES.iter().position(|(id, _)| *id == page) {
+            menu.cursor = index;
+        }
+    }
+    app.modal.push(Modal::List(menu));
 }
 
 fn language_menu(app: &mut App) {
