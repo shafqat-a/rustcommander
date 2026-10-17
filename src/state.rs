@@ -527,6 +527,7 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         sort_layers: config.sort_layers.clone(),
         allow_reverse_sort: config.panel.reverse_sort,
         sort_group_rules: config.sort_group_rules.clone(),
+        sort_folder_ext: config.panel.sort_folder_ext,
         show_hidden: if left {
             config.left_hidden
         } else {
