@@ -87,18 +87,37 @@ impl Mask {
 }
 
 fn split_exclude(spec: &str) -> (&str, &str) {
-    match spec.split_once('|') {
-        Some((include, exclude)) => (include, exclude),
-        None => (spec, ""),
+    let mut quoted = false;
+    for (index, ch) in spec.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '|' if !quoted => return (&spec[..index], &spec[index + 1..]),
+            _ => {}
+        }
     }
+    (spec, "")
 }
 
 fn parse_list(spec: &str) -> Vec<Pattern> {
-    spec.split([',', ';', ' '])
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(Pattern::parse)
-        .collect()
+    let mut patterns = Vec::new();
+    let mut token = String::new();
+    let mut quoted = false;
+    for ch in spec.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            ',' | ';' | ' ' if !quoted => {
+                if !token.is_empty() {
+                    patterns.push(Pattern::parse(&token));
+                    token.clear();
+                }
+            }
+            _ => token.push(ch),
+        }
+    }
+    if !token.is_empty() {
+        patterns.push(Pattern::parse(&token));
+    }
+    patterns
 }
 
 impl Pattern {
@@ -306,6 +325,15 @@ mod tests {
         let m = Mask::new("*|*.bak");
         assert!(m.matches("a.txt", false));
         assert!(!m.matches("a.bak", false));
+    }
+
+    #[test]
+    fn quoted_tokens_keep_separators_and_pipe_literal() {
+        let m = Mask::new("\"a b.txt\",\"a,b.txt\";\"a;b.txt\";\"a|b.txt\"");
+        for name in ["a b.txt", "a,b.txt", "a;b.txt", "a|b.txt"] {
+            assert!(m.matches(name, false), "{name}");
+        }
+        assert!(!m.matches("a.txt", false));
     }
 
     #[test]

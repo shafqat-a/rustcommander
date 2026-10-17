@@ -31,6 +31,10 @@ pub fn on_input(app: &mut App, input: Input) {
 }
 
 fn on_key(app: &mut App, key: Key) {
+    if key.base == BaseKey::ModifierReleasedShift {
+        app.left.files.end_shift_selection();
+        app.right.files.end_shift_selection();
+    }
     match key.base {
         BaseKey::ModifierCtrl => app.group = KeyGroup::Ctrl,
         BaseKey::ModifierAlt => app.group = KeyGroup::Alt,

@@ -519,9 +519,9 @@ impl FileList {
 
     pub fn select_current_extension(&mut self, select: bool, select_folders: bool) {
         let Some(current) = self.current() else { return; };
-        let extension = selection_parts(&current.info.name).1.map(str::to_string);
+        let extension = selection_parts(&current.info.name).1.filter(|ext| !ext.is_empty()).map(str::to_string);
         self.apply_selection(select, select_folders, |ent| {
-            match (selection_parts(&ent.info.name).1, extension.as_deref()) {
+            match (selection_parts(&ent.info.name).1.filter(|ext| !ext.is_empty()), extension.as_deref()) {
                 (None, None) => true,
                 (Some(ext), Some(want)) => same_selection_part(ext, want),
                 _ => false,
@@ -765,7 +765,7 @@ fn valid_selection_mask(spec: &str) -> bool {
 
 fn selection_parts(name: &str) -> (&str, Option<&str>) {
     match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], Some(&name[i + 1..])),
+        Some(i) => (&name[..i], Some(&name[i + 1..])),
         _ => (name, None),
     }
 }
@@ -1353,6 +1353,60 @@ mod tests {
         let mut selected = app.left.files.selected_snapshot();
         selected.sort();
         assert_eq!(selected, ["a[1].log", "a[1].txt"]);
+    }
+
+    #[test]
+    fn select_files_quoted_mask_form_submits_filename_with_space() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("quoted_selection");
+        for name in ["a b.txt", "a.txt"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        crate::input::on_input(&mut app, Input::Key(Key::char('+')));
+        assert_eq!(app.modal.len(), 1);
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Home)));
+        for _ in 0..3 { crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Delete))); }
+        crate::input::on_input(&mut app, Input::Paste("\"a b.txt\"".into()));
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
+        assert!(app.modal.is_empty());
+        assert_eq!(app.left.files.selected_snapshot(), ["a b.txt"]);
+    }
+
+    #[test]
+    fn shift_release_starts_new_selection_polarity() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::App;
+        let scratch = Scratch::new("shift_release");
+        for name in ["a", "b", "c"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.left.files.position_on("b");
+        let down = Key { base: BaseKey::Down, ctrl: false, alt: false, shift: true };
+        let up = Key { base: BaseKey::Up, ctrl: false, alt: false, shift: true };
+        let release = Key::plain(BaseKey::ModifierReleasedShift);
+        for key in [down, release, up, release, down] { crate::input::on_input(&mut app, Input::Key(key)); }
+        assert!(!app.left.files.entries.iter().find(|e| e.info.name == "b").unwrap().selected);
+        assert!(app.left.files.entries.iter().find(|e| e.info.name == "c").unwrap().selected);
+    }
+
+    #[test]
+    fn select_files_leading_dot_and_trailing_dot_use_far_name_ext() {
+        let scratch = Scratch::new("dot_extension");
+        for name in [".env", ".other", "plain", "name.", "other."] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        list.position_on(".env");
+        list.select_current_extension(true, false);
+        assert_eq!(list.selected_snapshot(), [".env"]);
+        list.clear_selection();
+        list.select_current_basename(true, false);
+        let mut selected = list.selected_snapshot();
+        selected.sort();
+        assert_eq!(selected, [".env", ".other"]);
+        list.clear_selection();
+        list.position_on("name.");
+        list.select_current_extension(true, false);
+        let mut selected = list.selected_snapshot();
+        selected.sort();
+        assert_eq!(selected, ["name.", "other.", "plain"]);
     }
 
     struct Scratch(PathBuf);
