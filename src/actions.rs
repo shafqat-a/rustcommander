@@ -127,12 +127,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.masks" => mask_groups_menu(app),
         "opt.confirm" => confirmations_settings(app),
         "opt.modes" => open_panel_modes(app),
-        "opt.desc" => flags(
-            app,
-            "opt.desc",
-            "File descriptions",
-            vec![("Read &descript.ion", app.config.read_descriptions)],
-        ),
+        "opt.desc" => diz_settings(app),
         "opt.folderinfo" => info(
             app,
             "Folder information",
@@ -1095,6 +1090,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
         }
         "describe" => {
             let text = texts.first().cloned().unwrap_or_default();
+            let list_names = app.active_side().files.opt.description_names.clone();
             let Some(dir) = fs_dir(&app.active_side().files) else {
                 return;
             };
@@ -1106,7 +1102,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             else {
                 return;
             };
-            if let Err(err) = filelist::save_description(&dir, &name, &text) {
+            if let Err(err) = filelist::save_description(&dir, &list_names, &name, &text) {
                 warn(app, "Describe", &err);
             } else {
                 app.active_side_mut().files.reload(None);
@@ -1310,7 +1306,10 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             }
         }
         "opt.desc" => {
-            app.config.read_descriptions = checks.first().copied().unwrap_or(true);
+            app.config.diz.apply_form(texts, checks, combos);
+            if let Ok(db) = crate::configdb::ConfigDb::open() {
+                let _ = app.config.write_diz(&db);
+            }
             app.apply_shared_flags();
             app.refresh_both();
         }
@@ -2653,6 +2652,60 @@ fn plugins_manager_settings(app: &mut App) {
             check("MPluginsManagerEvenOne", plug.even_if_only_one_plugin),
             check("MPluginsManagerSFL", plug.set_find_list),
             check("MPluginsManagerPF", plug.prefix),
+        ],
+        buttons: vec![
+            Button {
+                label: "&Ok".into(),
+            },
+            Button {
+                label: "&Cancel".into(),
+            },
+        ],
+        focus: 0,
+        button: 0,
+    }));
+}
+
+fn diz_update_items() -> Vec<(i64, String)> {
+    vec![
+        (config::DIZ_NOT_UPDATE, crate::lang::msg("MCfgDizNotUpdate")),
+        (
+            config::DIZ_UPDATE_IF_DISPLAYED,
+            crate::lang::msg("MCfgDizUpdateIfDisplayed"),
+        ),
+        (
+            config::DIZ_UPDATE_ALWAYS,
+            crate::lang::msg("MCfgDizAlwaysUpdate"),
+        ),
+    ]
+}
+
+fn diz_settings(app: &mut App) {
+    let diz = &app.config.diz;
+    let check = |id: &str, value: bool| Field::Check {
+        label: crate::lang::msg(id),
+        value,
+        disabled: false,
+    };
+    app.modal.push(Modal::Form(Form {
+        id: "opt.desc".into(),
+        title: crate::lang::msg("MCfgDizTitle"),
+        warn: false,
+        width: 78,
+        fields: vec![
+            Field::Label(crate::lang::msg("MCfgDizListNames")),
+            edit_field(&diz.list_names),
+            check("MCfgDizSetHidden", diz.set_hidden),
+            check("MCfgDizROUpdate", diz.ro_update),
+            edit_field(diz.start_pos.to_string()),
+            Field::Label(crate::lang::msg("MCfgDizStartPos")),
+            Field::Combo {
+                label: String::new(),
+                value: diz.update_mode,
+                items: diz_update_items(),
+            },
+            check("MCfgDizAnsiByDefault", diz.ansi_by_default),
+            check("MCfgDizSaveInUTF", diz.save_in_utf),
         ],
         buttons: vec![
             Button {

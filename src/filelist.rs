@@ -194,6 +194,8 @@ pub struct ListOpt {
     pub short_names: bool,
     pub filter: String,
     pub read_descriptions: bool,
+    /// Far `Descriptions` / `ListNames`. Tried in order when descriptions are read.
+    pub description_names: String,
 }
 
 impl Default for ListOpt {
@@ -208,6 +210,7 @@ impl Default for ListOpt {
             short_names: false,
             filter: String::new(),
             read_descriptions: true,
+            description_names: crate::config::DEFAULT_LIST_NAMES.to_string(),
         }
     }
 }
@@ -540,7 +543,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
         Place::Dir(path) => {
             let listed = fs::read_directory(path).map_err(|e| e.to_string())?;
             let descriptions = if opt.read_descriptions {
-                load_descriptions(path)
+                load_descriptions(path, &opt.description_names)
             } else {
                 std::collections::HashMap::new()
             };
@@ -732,9 +735,24 @@ fn cmp_time(a: Option<SystemTime>, b: Option<SystemTime>) -> Ordering {
     crate::platform::chrono::epoch_secs(a).cmp(&crate::platform::chrono::epoch_secs(b))
 }
 
-fn load_descriptions(dir: &Path) -> std::collections::HashMap<String, String> {
+/// Comma and semicolon. Empty tokens are skipped. Quotes are kept.
+fn description_list_tokens(list: &str) -> impl Iterator<Item = &str> {
+    list.split([',', ';']).filter(|token| !token.is_empty())
+}
+
+fn load_descriptions(dir: &Path, list_names: &str) -> std::collections::HashMap<String, String> {
+    for name in description_list_tokens(list_names) {
+        let path = dir.join(name);
+        if fs::exists(&path) {
+            return read_description_file(&path);
+        }
+    }
+    std::collections::HashMap::new()
+}
+
+fn read_description_file(path: &Path) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
-    let text = match fs::read_bytes(&dir.join("descript.ion")) {
+    let text = match fs::read_bytes(path) {
         Ok(b) => String::from_utf8_lossy(&b).to_string(),
         Err(_) => return map,
     };
@@ -756,9 +774,17 @@ fn load_descriptions(dir: &Path) -> std::collections::HashMap<String, String> {
     map
 }
 
-pub fn save_description(dir: &Path, name: &str, description: &str) -> Result<(), String> {
-    let path = dir.join("descript.ion");
-    let mut map = load_descriptions(dir);
+pub fn save_description(
+    dir: &Path,
+    list_names: &str,
+    name: &str,
+    description: &str,
+) -> Result<(), String> {
+    let Some(file_name) = description_list_tokens(list_names).next() else {
+        return Err("no description list name".into());
+    };
+    let path = dir.join(file_name);
+    let mut map = read_description_file(&path);
     if description.is_empty() {
         map.remove(name);
     } else {

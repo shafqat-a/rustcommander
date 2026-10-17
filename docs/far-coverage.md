@@ -1089,7 +1089,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `Options::CmdlineSettings`
 - [x] `Options::SetConfirmations`
 - [x] `Options::PluginsManagerSettings`
-- [ ] `Options::SetDizConfig`
+- [x] `Options::SetDizConfig`
 - [ ] `Options::ViewerConfig`
 - [ ] `SetHandler`
 - [ ] `Options::EditorConfig`

@@ -483,11 +483,13 @@ impl App {
         let sel = self.config.select_on_top;
         let grp = self.config.sort_groups;
         let desc = self.config.read_descriptions;
+        let names = self.config.diz.list_names.clone();
         for side in [&mut self.left, &mut self.right] {
             side.files.opt.dirs_first = dirs;
             side.files.opt.selected_first = sel;
             side.files.opt.group_sort = grp;
             side.files.opt.read_descriptions = desc;
+            side.files.opt.description_names = names.clone();
             side.files.rebuild_view();
         }
     }
@@ -538,6 +540,7 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         short_names: false,
         filter: String::new(),
         read_descriptions: config.read_descriptions,
+        description_names: config.diz.list_names.clone(),
     }
 }
 

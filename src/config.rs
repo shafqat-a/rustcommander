@@ -74,6 +74,9 @@ pub struct Config {
     /// Far `Confirmations` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub confirmations: ConfirmationSettings,
+    /// Far `Descriptions` rows. Not part of the scaffold JSON document.
+    #[serde(skip)]
+    pub diz: DizSettings,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -171,6 +174,16 @@ pub(crate) const SYSTEM_EXECUTOR_KEY: &str = "System.Executor";
 pub(crate) const INTERFACE_COMPLETION_KEY: &str = "Interface.Completion";
 /// Far `NKeyPanelInfo` (`Panel.Info`).
 pub(crate) const PANEL_INFO_KEY: &str = "Panel.Info";
+/// Far `NKeyDescriptions` (`Descriptions`).
+pub(crate) const DESCRIPTIONS_KEY: &str = "Descriptions";
+/// Far default `ListNames`.
+pub(crate) const DEFAULT_LIST_NAMES: &str = "Descript.ion,Files.bbs";
+/// Far `DIZ_NOT_UPDATE`.
+pub(crate) const DIZ_NOT_UPDATE: i64 = 0;
+/// Far `DIZ_UPDATE_IF_DISPLAYED`. The dialog default.
+pub(crate) const DIZ_UPDATE_IF_DISPLAYED: i64 = 1;
+/// Far `DIZ_UPDATE_ALWAYS`.
+pub(crate) const DIZ_UPDATE_ALWAYS: i64 = 2;
 /// Win32 `ComputerNamePhysicalNetBIOS`. Far's default computer-name format.
 pub(crate) const COMPUTER_NAME_PHYSICAL_NETBIOS: i64 = 4;
 /// Win32 `NameUnknown`. Far's default user-name format.
@@ -1200,6 +1213,84 @@ impl ConfirmationSettings {
     }
 }
 
+/// Far `Descriptions` rows behind Options → File descriptions.
+/// `ValidateConversion` is not on this dialog and is not stored.
+/// `UpdateMode` is `0` not update, `1` if displayed, `2` always. The default is `1`.
+#[derive(Clone, Debug)]
+pub struct DizSettings {
+    pub list_names: String,
+    pub set_hidden: bool,
+    pub ro_update: bool,
+    pub start_pos: i64,
+    pub update_mode: i64,
+    pub ansi_by_default: bool,
+    pub save_in_utf: bool,
+}
+
+impl Default for DizSettings {
+    fn default() -> Self {
+        Self {
+            list_names: DEFAULT_LIST_NAMES.to_string(),
+            set_hidden: true,
+            ro_update: false,
+            start_pos: 0,
+            update_mode: DIZ_UPDATE_IF_DISPLAYED,
+            ansi_by_default: false,
+            save_in_utf: false,
+        }
+    }
+}
+
+impl DizSettings {
+    pub fn load(db: &crate::configdb::ConfigDb) -> Self {
+        Self {
+            list_names: db
+                .get_string(DESCRIPTIONS_KEY, "ListNames")
+                .unwrap_or_else(|| DEFAULT_LIST_NAMES.to_string()),
+            set_hidden: db.get_bool(DESCRIPTIONS_KEY, "SetHidden", true),
+            ro_update: db.get_bool(DESCRIPTIONS_KEY, "ROUpdate", false),
+            start_pos: db.get_i64(DESCRIPTIONS_KEY, "StartPos", 0),
+            update_mode: db.get_i64(DESCRIPTIONS_KEY, "UpdateMode", DIZ_UPDATE_IF_DISPLAYED),
+            ansi_by_default: db.get_bool(DESCRIPTIONS_KEY, "AnsiByDefault", false),
+            save_in_utf: db.get_bool(DESCRIPTIONS_KEY, "SaveInUTF", false),
+        }
+    }
+
+    pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_string(DESCRIPTIONS_KEY, "ListNames", &self.list_names)?;
+        db.set_bool(DESCRIPTIONS_KEY, "SetHidden", self.set_hidden)?;
+        db.set_bool(DESCRIPTIONS_KEY, "ROUpdate", self.ro_update)?;
+        db.set_i64(DESCRIPTIONS_KEY, "StartPos", self.start_pos)?;
+        db.set_i64(DESCRIPTIONS_KEY, "UpdateMode", self.update_mode)?;
+        db.set_bool(DESCRIPTIONS_KEY, "AnsiByDefault", self.ansi_by_default)?;
+        db.set_bool(DESCRIPTIONS_KEY, "SaveInUTF", self.save_in_utf)?;
+        Ok(())
+    }
+
+    /// Edits are `ListNames`, then `StartPos` as decimal text.
+    /// Checks are `SetHidden`, `ROUpdate`, `AnsiByDefault`, `SaveInUTF`.
+    /// Index 0 is `SetHidden`, not `read_descriptions`.
+    /// The combo is `UpdateMode`. A missing or non-decimal value keeps the current field.
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool], combos: &[i64]) {
+        if let Some(text) = texts.first() {
+            self.list_names = text.clone();
+        }
+        let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
+        self.set_hidden = pick(0, self.set_hidden);
+        self.ro_update = pick(1, self.ro_update);
+        if let Some(text) = texts.get(1) {
+            if let Ok(value) = text.trim().parse::<i64>() {
+                self.start_pos = value;
+            }
+        }
+        if let Some(mode) = combos.first() {
+            self.update_mode = *mode;
+        }
+        self.ansi_by_default = pick(2, self.ansi_by_default);
+        self.save_in_utf = pick(3, self.save_in_utf);
+    }
+}
+
 /// `0` and `1` are stored bools. `-1` means the row is missing.
 fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -> bool {
     db.get_i64(key, name, -1) != -1
@@ -1250,6 +1341,7 @@ impl Default for Config {
             autocomplete: AutoCompleteSettings::default(),
             info_panel: InfoPanelSettings::default(),
             confirmations: ConfirmationSettings::default(),
+            diz: DizSettings::default(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1316,6 +1408,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_autocomplete(db);
         cfg.read_info_panel(db);
         cfg.read_confirmations(db);
+        cfg.read_diz(db);
         ensure_default_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
@@ -1387,6 +1480,7 @@ fn save_with(
         cfg.write_autocomplete(db).map_err(|err| err.to_string())?;
         cfg.write_info_panel(db).map_err(|err| err.to_string())?;
         cfg.write_confirmations(db).map_err(|err| err.to_string())?;
+        cfg.write_diz(db).map_err(|err| err.to_string())?;
         if imported {
             return Ok(());
         }
@@ -1565,6 +1659,14 @@ impl Config {
         self.confirmations.apply_form(checks);
         self.confirm_delete = self.confirmations.delete;
         self.confirm_quit = self.confirmations.exit;
+    }
+
+    pub(crate) fn read_diz(&mut self, db: &crate::configdb::ConfigDb) {
+        self.diz = DizSettings::load(db);
+    }
+
+    pub(crate) fn write_diz(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.diz.save(db)
     }
 
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
@@ -1830,7 +1932,7 @@ mod tests {
     use super::{
         delete_mask_group, insert_mask_group, load_with, restore_mask_groups, save_with,
         AutoCompleteSettings, CmdlineSettings, Config, ConfirmationSettings, DialogSettings,
-        InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
+        DizSettings, InfoPanelSettings, InterfaceSettings, LanguageSettings, PanelSettings,
         PluginsManagerSettings, SystemSettings, TreeSettings, VMenuSettings,
     };
     use crate::configdb::{
@@ -5734,6 +5836,420 @@ mod tests {
             assert!(text.contains("Full"), "{text}");
             assert!(text.contains("KeptBrief"), "{text}");
         }
+    }
+
+    #[test]
+    fn diz_config() {
+        let scratch = Scratch::new("diz");
+        let path = scratch.0.join("far.db");
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let defaults = DizSettings::load(&db);
+            assert_eq!(defaults.list_names, "Descript.ion,Files.bbs");
+            assert!(defaults.set_hidden);
+            assert!(!defaults.ro_update);
+            assert_eq!(defaults.start_pos, 0);
+            assert_eq!(defaults.update_mode, 1);
+            assert!(!defaults.ansi_by_default);
+            assert!(!defaults.save_in_utf);
+            assert_eq!(db.get_string("Descriptions", "ListNames"), None);
+            assert_eq!(db.get_i64("Descriptions", "ListNames", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "SetHidden", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "ROUpdate", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "StartPos", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "UpdateMode", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "AnsiByDefault", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "SaveInUTF", -1), -1);
+            assert_eq!(db.get_i64("Descriptions", "ValidateConversion", -1), -1);
+            assert_eq!(db.get_string("Descriptions", "ValidateConversion"), None);
+            assert_eq!(db.get_string("Descriptions", "strListNames"), None);
+
+            let mut settings = defaults;
+            settings.apply_form(
+                &["descript.ion,files.bbs".to_string(), "12".to_string()],
+                &[false, true, true, true],
+                &[2],
+            );
+            assert_eq!(settings.list_names, "descript.ion,files.bbs");
+            assert!(
+                !settings.set_hidden,
+                "checks[0] is SetHidden, not read_descriptions"
+            );
+            assert!(settings.ro_update);
+            assert_eq!(settings.start_pos, 12);
+            assert_eq!(settings.update_mode, 2);
+            assert!(settings.ansi_by_default);
+            assert!(settings.save_in_utf);
+            settings.save(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_string("Descriptions", "ListNames").as_deref(),
+                Some("descript.ion,files.bbs"),
+                "ListNames survives reopen"
+            );
+            assert_eq!(db.get_i64("Descriptions", "SetHidden", -1), 0);
+            assert_eq!(db.get_string("Descriptions", "SetHidden"), None);
+            assert!(
+                !db.get_bool("Descriptions", "SetHidden", true),
+                "SetHidden false round-trips as an integer"
+            );
+            assert_eq!(db.get_i64("Descriptions", "ROUpdate", -1), 1);
+            assert_eq!(db.get_i64("Descriptions", "StartPos", -1), 12);
+            assert_eq!(db.get_string("Descriptions", "StartPos"), None);
+            assert_eq!(db.get_i64("Descriptions", "UpdateMode", -1), 2);
+            assert_eq!(db.get_i64("Descriptions", "AnsiByDefault", -1), 1);
+            assert_eq!(db.get_i64("Descriptions", "SaveInUTF", -1), 1);
+            assert_eq!(db.get_i64("Descriptions", "ValidateConversion", -1), -1);
+            assert_eq!(db.get_string("Descriptions", "ValidateConversion"), None);
+            let loaded = DizSettings::load(&db);
+            assert_eq!(loaded.list_names, "descript.ion,files.bbs");
+            assert!(!loaded.set_hidden);
+            assert!(loaded.ro_update);
+            assert_eq!(loaded.start_pos, 12);
+            assert_eq!(loaded.update_mode, 2);
+            assert!(loaded.ansi_by_default);
+            assert!(loaded.save_in_utf);
+
+            let mut cfg = Config::default();
+            assert!(cfg.read_descriptions);
+            cfg.read_diz(&db);
+            assert_eq!(cfg.diz.list_names, "descript.ion,files.bbs");
+            assert!(
+                cfg.read_descriptions,
+                "Descriptions rows do not clear read_descriptions"
+            );
+            cfg.diz.list_names = "other".into();
+            cfg.diz.set_hidden = true;
+            cfg.diz.update_mode = 0;
+            cfg.diz.start_pos = 3;
+            cfg.write_diz(&db).unwrap();
+        }
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            assert_eq!(
+                db.get_string("Descriptions", "ListNames").as_deref(),
+                Some("other")
+            );
+            assert_eq!(db.get_i64("Descriptions", "SetHidden", -1), 1);
+            assert_eq!(db.get_i64("Descriptions", "UpdateMode", -1), 0);
+            assert_eq!(db.get_i64("Descriptions", "StartPos", -1), 3);
+            let json_path = scratch.0.join("boot.json");
+            let mut shown = Config::default();
+            shown.read_descriptions = false;
+            shown.diz.list_names = "descript.ion,files.bbs".into();
+            shown.diz.set_hidden = false;
+            shown.diz.ro_update = true;
+            shown.diz.start_pos = 12;
+            shown.diz.update_mode = 2;
+            shown.diz.ansi_by_default = true;
+            shown.diz.save_in_utf = true;
+            save_with(Some(&db), &json_path, &shown).unwrap();
+            let booted = load_with(Some(&db), &json_path);
+            assert!(
+                !booted.read_descriptions,
+                "read_descriptions stays on the JSON document"
+            );
+            assert_eq!(booted.diz.list_names, "descript.ion,files.bbs");
+            assert!(!booted.diz.set_hidden);
+            assert!(booted.diz.ro_update);
+            assert_eq!(booted.diz.start_pos, 12);
+            assert_eq!(booted.diz.update_mode, 2);
+            assert!(booted.diz.ansi_by_default);
+            assert!(booted.diz.save_in_utf);
+            assert_eq!(db.get_i64("Descriptions", "ValidateConversion", -1), -1);
+        }
+
+        let names = {
+            let db = ConfigDb::open_at(&path).unwrap();
+            DizSettings::load(&db).list_names
+        };
+        assert_eq!(names, "descript.ion,files.bbs");
+
+        let dir = scratch.0.join("lists");
+        crate::platform::fs::create_dir(&dir).unwrap();
+        crate::platform::fs::write_bytes(&dir.join("note.txt"), b"x").unwrap();
+        crate::platform::fs::write_bytes(&dir.join("files.bbs"), b"note.txt hello from bbs\n")
+            .unwrap();
+        assert!(!crate::platform::fs::exists(&dir.join("descript.ion")));
+
+        let mut cfg = Config::default();
+        cfg.read_descriptions = true;
+        cfg.diz.list_names = names.clone();
+        let opt = crate::state::list_opt(&cfg, true);
+        assert!(opt.read_descriptions);
+        assert_eq!(opt.description_names, names);
+        assert_eq!(
+            described(&dir, &opt).as_deref(),
+            Some("hello from bbs"),
+            "the reader uses files.bbs when descript.ion is absent"
+        );
+        cfg.diz.list_names = ",;descript.ion;;files.bbs".into();
+        let split = crate::state::list_opt(&cfg, true);
+        assert_eq!(
+            described(&dir, &split).as_deref(),
+            Some("hello from bbs"),
+            "empty tokens are skipped and semicolon is a separator"
+        );
+        cfg.read_descriptions = false;
+        let closed = crate::state::list_opt(&cfg, true);
+        assert!(!closed.read_descriptions);
+        assert_eq!(
+            described(&dir, &closed).as_deref(),
+            Some(""),
+            "read_descriptions false does not read the list"
+        );
+
+        crate::platform::fs::write_bytes(&dir.join("descript.ion"), b"note.txt from ion\n")
+            .unwrap();
+        cfg.read_descriptions = true;
+        cfg.diz.list_names = "descript.ion,files.bbs".into();
+        assert_eq!(
+            described(&dir, &crate::state::list_opt(&cfg, true)).as_deref(),
+            Some("from ion"),
+            "the first existing name wins"
+        );
+
+        let saved = scratch.0.join("save");
+        crate::platform::fs::create_dir(&saved).unwrap();
+        crate::filelist::save_description(
+            &saved,
+            "descript.ion,files.bbs",
+            "note.txt",
+            "saved line",
+        )
+        .unwrap();
+        assert!(crate::platform::fs::exists(&saved.join("descript.ion")));
+        assert!(!crate::platform::fs::exists(&saved.join("files.bbs")));
+        let written = String::from_utf8(
+            crate::platform::fs::read_bytes(&saved.join("descript.ion")).unwrap(),
+        )
+        .unwrap();
+        assert!(written.contains("note.txt"), "{written}");
+        assert!(written.contains("saved line"), "{written}");
+
+        let mut kept = DizSettings::default();
+        kept.start_pos = 7;
+        kept.apply_form(&["a;b".into(), "nope".into()], &[true], &[]);
+        assert_eq!(kept.list_names, "a;b");
+        assert_eq!(
+            kept.start_pos, 7,
+            "a non-decimal StartPos keeps the current value"
+        );
+        assert!(kept.set_hidden);
+        assert_eq!(kept.update_mode, 1);
+        kept.apply_form(&["a;b".into(), " 4 ".into()], &[false], &[0]);
+        assert_eq!(kept.start_pos, 4);
+        assert!(!kept.set_hidden);
+        assert_eq!(kept.update_mode, 0);
+
+        let mut app = crate::state::App::fresh(scratch.0.clone(), scratch.0.clone());
+        assert!(app.config.read_descriptions);
+        assert_eq!(app.config.diz.list_names, "Descript.ion,Files.bbs");
+        app.config.read_descriptions = false;
+        app.config.diz.list_names = "from-panel".into();
+        app.apply_shared_flags();
+        assert_eq!(app.left.files.opt.description_names, "from-panel");
+        assert_eq!(app.right.files.opt.description_names, "from-panel");
+        assert!(!app.left.files.opt.read_descriptions);
+        app.config.diz = DizSettings::default();
+        app.config.read_descriptions = false;
+        crate::actions::run_menu(&mut app, "opt.desc");
+        assert!(
+            app.modal
+                .iter()
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(_))),
+            "opt.desc must not push an info message"
+        );
+        let mut form = match app.modal.last() {
+            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+            other => panic!("opt.desc must push a form, got {other:?}"),
+        };
+        assert_eq!(form.id, "opt.desc");
+        assert_eq!(form.title, crate::lang::msg("MCfgDizTitle"));
+        assert_eq!(form.title, "File descriptions");
+        assert_eq!(
+            form.edits(),
+            vec!["Descript.ion,Files.bbs".to_string(), "0".to_string()]
+        );
+        assert_eq!(
+            form.checks(),
+            vec![true, false, false, false],
+            "checks[0] is SetHidden, not the clear read_descriptions flag"
+        );
+        assert_eq!(form.combos(), vec![1]);
+        assert_eq!(form.buttons.len(), 2);
+        let kinds: Vec<&str> = form
+            .fields
+            .iter()
+            .map(|field| match field {
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MCfgDizListNames") =>
+                {
+                    "label-names"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "Descript.ion,Files.bbs" => {
+                    "edit-names"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MCfgDizSetHidden") && *value =>
+                {
+                    "check-hidden"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MCfgDizROUpdate") && !*value =>
+                {
+                    "check-ro"
+                }
+                crate::widgets::Field::Edit { value, .. } if value == "0" => "edit-pos",
+                crate::widgets::Field::Label(text)
+                    if text == &crate::lang::msg("MCfgDizStartPos") =>
+                {
+                    "label-pos"
+                }
+                crate::widgets::Field::Combo { value, items, .. }
+                    if *value == 1 && items.len() == 3 =>
+                {
+                    "combo"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MCfgDizAnsiByDefault") && !*value =>
+                {
+                    "check-ansi"
+                }
+                crate::widgets::Field::Check { label, value, .. }
+                    if label == &crate::lang::msg("MCfgDizSaveInUTF") && !*value =>
+                {
+                    "check-utf"
+                }
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "label-names",
+                "edit-names",
+                "check-hidden",
+                "check-ro",
+                "edit-pos",
+                "label-pos",
+                "combo",
+                "check-ansi",
+                "check-utf",
+            ]
+        );
+        let combo = form
+            .fields
+            .iter()
+            .find_map(|field| match field {
+                crate::widgets::Field::Combo { value, items, .. } => Some((*value, items.clone())),
+                _ => None,
+            })
+            .expect("UpdateMode combo");
+        assert_eq!(combo.0, 1);
+        assert_eq!(
+            combo.1,
+            vec![
+                (0, crate::lang::msg("MCfgDizNotUpdate")),
+                (1, crate::lang::msg("MCfgDizUpdateIfDisplayed")),
+                (2, crate::lang::msg("MCfgDizAlwaysUpdate")),
+            ]
+        );
+        assert_eq!(combo.1[0].1, "Do &not update descriptions");
+        assert_eq!(combo.1[1].1, "Update if &displayed");
+        assert_eq!(combo.1[2].1, "&Always update");
+        assert_eq!(
+            check_field(&form, &crate::lang::msg("MCfgDizSetHidden")),
+            (true, false)
+        );
+        assert_eq!(
+            check_field(&form, &crate::lang::msg("MCfgDizROUpdate")),
+            (false, false)
+        );
+        assert_eq!(
+            check_field(&form, &crate::lang::msg("MCfgDizAnsiByDefault")),
+            (false, false)
+        );
+        assert_eq!(
+            check_field(&form, &crate::lang::msg("MCfgDizSaveInUTF")),
+            (false, false)
+        );
+        let shown_fields = format!("{:?}", form.fields);
+        assert!(
+            !shown_fields.contains("Read &descript.ion"),
+            "{shown_fields}"
+        );
+
+        let area = ratatui::layout::Rect::new(0, 0, 120, 30);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::draw::render(&app, area, &mut buf);
+        let text = buffer_text(&buf);
+        assert!(text.contains("File descriptions"), "{text}");
+        assert!(
+            text.contains("Description &list names delimited with commas:"),
+            "{text}"
+        );
+        assert!(text.contains("Descript.ion,Files.bbs"), "{text}");
+        assert!(text.contains("Hidden"), "{text}");
+        assert!(text.contains("read only"), "{text}");
+        assert!(
+            text.contains("&Position of new descriptions in the string"),
+            "{text}"
+        );
+        assert!(text.contains("Update if &displayed"), "{text}");
+        assert!(text.contains("ANSI"), "{text}");
+        assert!(text.contains("UTF-8"), "{text}");
+        assert!(!text.contains("Read descript.ion"), "{text}");
+
+        assert!(matches!(
+            form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+            crate::widgets::WidgetOut::Cancel
+        ));
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+        );
+        assert!(app.modal.is_empty(), "Esc closes the dialog");
+        assert_eq!(app.config.diz.list_names, "Descript.ion,Files.bbs");
+        assert!(app.config.diz.set_hidden);
+        assert_eq!(app.config.diz.update_mode, 1);
+        assert!(
+            !app.config.read_descriptions,
+            "Esc writes nothing, including read_descriptions"
+        );
+
+        crate::actions::on_done(
+            &mut app,
+            crate::widgets::Done::Form {
+                id: "opt.desc".into(),
+                texts: vec!["changed".into(), "9".into()],
+                checks: vec![false, true, true, true],
+                combos: vec![0],
+                button: 1,
+            },
+        );
+        assert_eq!(app.config.diz.list_names, "Descript.ion,Files.bbs");
+        assert!(app.config.diz.set_hidden);
+        assert!(!app.config.diz.ro_update);
+        assert_eq!(app.config.diz.start_pos, 0);
+        assert_eq!(app.config.diz.update_mode, 1);
+        assert!(!app.config.diz.ansi_by_default);
+        assert!(!app.config.diz.save_in_utf);
+        assert!(!app.config.read_descriptions, "Cancel writes nothing");
+    }
+
+    fn described(dir: &std::path::Path, opt: &crate::filelist::ListOpt) -> Option<String> {
+        let list = crate::filelist::FileList::open(
+            crate::filelist::Place::Dir(dir.to_path_buf()),
+            opt.clone(),
+            3,
+        );
+        list.entries
+            .iter()
+            .find(|entry| entry.info.name == "note.txt")
+            .map(|entry| entry.description.clone())
     }
 
     fn confirmation_bits(settings: &ConfirmationSettings) -> [bool; 14] {
