@@ -6,7 +6,6 @@ use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
 use crate::filelist::{view_mode, Col, FileList};
-use crate::filemasks::Mask;
 use crate::helptext::Topic;
 use crate::interf::{self, pad_fit, truncate};
 use crate::keys::{group_labels, KeyArea};
@@ -345,21 +344,9 @@ fn draw_row(
 ) {
     let widths = col_widths(cols, width);
     let mut at = x;
-    for (i, (col, w)) in cols.iter().zip(widths).enumerate() {
+    let style = row_style(entry, current, rules, pal);
+    for (col, w) in cols.iter().zip(widths) {
         let text = list.cell_text(entry, *col);
-        let style = if i == 0 {
-            row_style(entry, current, rules, pal)
-        } else if current {
-            if entry.selected {
-                pal.panel_cursor_sel
-            } else {
-                pal.panel_cursor
-            }
-        } else if entry.selected {
-            pal.panel_sel
-        } else {
-            pal.panel
-        };
         let right = !matches!(col, Col::Name | Col::Desc | Col::Owner | Col::Links);
         interf::put_clip(buf, at, y, w as u16, &pad_fit(&text, w, right), style);
         at = at.saturating_add(w as u16);
@@ -372,31 +359,7 @@ fn row_style(
     rules: &[crate::config::HighlightRule],
     pal: &Palette,
 ) -> Style {
-    if current {
-        return if entry.selected {
-            pal.panel_cursor_sel
-        } else {
-            pal.panel_cursor
-        };
-    }
-    if entry.selected {
-        return pal.panel_sel;
-    }
-    if entry.is_up || entry.info.is_dir {
-        return pal.dir;
-    }
-    if entry.info.is_symlink {
-        return pal.link;
-    }
-    if entry.info.attributes.hidden {
-        return pal.hidden;
-    }
-    for rule in rules {
-        if Mask::new(&rule.mask).matches(&entry.info.name, entry.info.is_dir) {
-            return crate::palette::s(rule.fg, 1);
-        }
-    }
-    pal.panel
+    crate::hilight::row_style(entry, current, rules, pal)
 }
 
 fn sort_col(list: &FileList) -> Option<Col> {
@@ -1206,6 +1169,27 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn highlight_colors_all_file_columns() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-draw-highlight-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("hello.log"), b"hi").unwrap();
+        let app = App::fresh(dir.clone(), dir.clone());
+        let list = &app.left.files;
+        let entry = list.entries.iter().find(|entry| entry.info.name == "hello.log").unwrap();
+        let rule = crate::config::HighlightRule { mask: "*.log".into(), fg: 10,
+            ..crate::config::HighlightRule::default() };
+        let palette = crate::palette::scheme("default");
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 1));
+        draw_row(list, entry, &[Col::Name, Col::Size], 0, 0, 30, false,
+            &[rule], &mut buf, &palette);
+        assert_eq!(buf.cell((0, 0)).unwrap().fg, crate::palette::ansi(10));
+        assert_eq!(buf.cell((20, 0)).unwrap().fg, crate::palette::ansi(10));
+        let _ = fs::remove_tree(&dir);
     }
 
     #[test]

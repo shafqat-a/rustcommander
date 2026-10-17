@@ -843,7 +843,7 @@ fn apply_highlight_edit(app: &mut App, texts: &[String], checks: &[bool]) {
             }
             return;
         }
-        rules[index] = rule;
+        rules[index].apply_form(texts, checks);
         index
     } else {
         if let Some(menu) = highlight_menu_mut(app) {

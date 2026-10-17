@@ -32,6 +32,9 @@ pub enum DateType {
     Opened,
     Changed,
 }
+impl Default for DateType {
+    fn default() -> Self { Self::Modified }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterDates {
@@ -174,6 +177,65 @@ impl Default for FileFilterParams {
     }
 }
 impl FileFilterParams {
+    /// Read the common `filters::LoadFilter` values from one hierarchical key.
+    pub fn load_from_config(db: &crate::configdb::ConfigDb, key: i64) -> Self {
+        use crate::configdb::StoredValue;
+        let int = |name| match db.get_value(key, name) {
+            Some(StoredValue::Integer(value)) => value, _ => 0,
+        };
+        let text = |name| match db.get_value(key, name) {
+            Some(StoredValue::Text(value)) => value, _ => String::new(),
+        };
+        let mut rule = Self::default();
+        rule.title = text("Title");
+        let use_mask = db.get_value(key, "UseMask").map_or(true, |_| int("UseMask") != 0);
+        rule.set_mask(use_mask, &text("Mask"));
+        rule.set_size(int("UseSize") != 0, &text("SizeAboveS"), &text("SizeBelowS"));
+        rule.set_hard_links(int("UseHardLinks") != 0, int("HardLinksAbove") as u32, int("HardLinksBelow") as u32);
+        rule.set_attr(int("UseAttr") != 0, int("AttrSet") as u32, int("AttrClear") as u32);
+        let kind = match int("DateType") { 1 => DateType::Created, 2 => DateType::Opened,
+            3 => DateType::Changed, _ => DateType::Modified };
+        let after = int("DateTimeAfter").max(0) as u64;
+        let before = int("DateTimeBefore").max(0) as u64;
+        let dates = if int("DateRelative") != 0 {
+            FilterDates::Relative { after: Some(ticks_duration(after)), before: Some(ticks_duration(before)) }
+        } else {
+            FilterDates::Absolute { after: ticks_time(after), before: ticks_time(before) }
+        };
+        rule.set_date(int("UseDate") != 0, kind, dates);
+        rule
+    }
+
+    /// Write the common `filters::SaveFilter` values to one hierarchical key.
+    pub fn save_to_config(&self, db: &crate::configdb::ConfigDb, key: i64) -> std::io::Result<()> {
+        use crate::configdb::StoredValue;
+        let int = |name, value| db.set_value(key, name, &StoredValue::Integer(value));
+        let text = |name, value: &str| db.set_value(key, name, &StoredValue::Text(value.to_owned()));
+        text("Title", &self.title)?;
+        int("UseMask", self.mask_used as i64)?;
+        text("Mask", &self.mask)?;
+        int("UseDate", self.date_used as i64)?;
+        int("DateType", match self.date_type { DateType::Modified => 0, DateType::Created => 1,
+            DateType::Opened => 2, DateType::Changed => 3 })?;
+        let (after, before, relative) = match self.dates {
+            FilterDates::Relative { after, before } =>
+                (after.map_or(0, duration_ticks), before.map_or(0, duration_ticks), true),
+            FilterDates::Absolute { after, before } =>
+                (after.map_or(0, time_ticks), before.map_or(0, time_ticks), false),
+        };
+        int("DateTimeAfter", after as i64)?;
+        int("DateTimeBefore", before as i64)?;
+        int("DateRelative", relative as i64)?;
+        int("UseSize", self.size_used as i64)?;
+        text("SizeAboveS", &self.size_above)?;
+        text("SizeBelowS", &self.size_below)?;
+        int("UseHardLinks", self.hard_links_used as i64)?;
+        int("HardLinksAbove", self.hard_links_above as i64)?;
+        int("HardLinksBelow", self.hard_links_below as i64)?;
+        int("UseAttr", self.attr_used as i64)?;
+        int("AttrSet", self.attr_set as i64)?;
+        int("AttrClear", self.attr_clear as i64)
+    }
     pub fn set_mask(&mut self, used: bool, mask: &str) {
         self.mask_used = used;
         self.mask = mask.to_owned();
@@ -272,6 +334,26 @@ impl FileFilterParams {
     }
     pub fn file_info_in_filter(&self, info: &FileInfo, now: SystemTime) -> bool {
         self.file_in_filter(&FilterFile::from_file_info(info), now)
+    }
+}
+
+const UNIX_TICKS: u64 = 116_444_736_000_000_000;
+fn ticks_duration(ticks: u64) -> Duration {
+    Duration::new(ticks / 10_000_000, ((ticks % 10_000_000) * 100) as u32)
+}
+fn duration_ticks(duration: Duration) -> u64 {
+    duration.as_secs().saturating_mul(10_000_000)
+        .saturating_add((duration.subsec_nanos() / 100) as u64)
+}
+fn ticks_time(ticks: u64) -> Option<SystemTime> {
+    if ticks == 0 { return None; }
+    if ticks >= UNIX_TICKS { SystemTime::UNIX_EPOCH.checked_add(ticks_duration(ticks - UNIX_TICKS)) }
+    else { SystemTime::UNIX_EPOCH.checked_sub(ticks_duration(UNIX_TICKS - ticks)) }
+}
+fn time_ticks(time: SystemTime) -> u64 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => UNIX_TICKS.saturating_add(duration_ticks(duration)),
+        Err(error) => UNIX_TICKS.saturating_sub(duration_ticks(error.duration())),
     }
 }
 

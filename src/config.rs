@@ -180,7 +180,7 @@ fn default_panel_sort_flags() -> (bool, bool, bool) { (true, false, false) }
 
 /// One file-highlight rule. `fg` is the normal-color foreground.
 /// Mark and continue-processing are not part of the JSON document.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HighlightRule {
     pub mask: String,
     pub fg: u8,
@@ -188,20 +188,101 @@ pub struct HighlightRule {
     pub mark: String,
     #[serde(skip)]
     pub continue_processing: bool,
+    #[serde(skip)]
+    pub colors: crate::filefilterparams::HighlightColors,
+    #[serde(skip, default = "highlight_mask_enabled")]
+    pub mask_used: bool,
+    #[serde(skip)]
+    pub attr_used: bool,
+    #[serde(skip)]
+    pub attr_set: u32,
+    #[serde(skip)]
+    pub attr_clear: u32,
+    #[serde(skip)]
+    pub size_used: bool,
+    #[serde(skip)]
+    pub size_above: String,
+    #[serde(skip)]
+    pub size_below: String,
+    #[serde(skip)]
+    pub date_used: bool,
+    #[serde(skip)]
+    pub date_type: crate::filefilterparams::DateType,
+    #[serde(skip)]
+    pub dates: crate::filefilterparams::FilterDates,
+    #[serde(skip)]
+    pub hard_links_used: bool,
+    #[serde(skip)]
+    pub hard_links_above: u32,
+    #[serde(skip)]
+    pub hard_links_below: u32,
+}
+
+fn highlight_mask_enabled() -> bool { true }
+
+impl Default for HighlightRule {
+    fn default() -> Self {
+        Self { mask: String::new(), fg: 0, mark: String::new(), continue_processing: false,
+            colors: Default::default(), mask_used: true, attr_used: false, attr_set: 0,
+            attr_clear: 0, size_used: false, size_above: String::new(), size_below: String::new(),
+            date_used: false, date_type: crate::filefilterparams::DateType::Modified,
+            dates: Default::default(), hard_links_used: false, hard_links_above: 0,
+            hard_links_below: 0 }
+    }
 }
 
 impl HighlightRule {
+    pub fn filter_params(&self) -> crate::filefilterparams::FileFilterParams {
+        let mut params = crate::filefilterparams::FileFilterParams::default();
+        params.set_mask(self.mask_used, &self.mask);
+        params.set_size(self.size_used, &self.size_above, &self.size_below);
+        params.set_date(self.date_used, self.date_type, self.dates);
+        params.set_attr(self.attr_used, self.attr_set, self.attr_clear);
+        params.set_hard_links(self.hard_links_used, self.hard_links_above, self.hard_links_below);
+        params.continue_processing = self.continue_processing;
+        params
+    }
+
+    fn from_filter(params: crate::filefilterparams::FileFilterParams) -> Self {
+        Self { mask: params.mask, mask_used: params.mask_used, date_used: params.date_used,
+            date_type: params.date_type, dates: params.dates, size_used: params.size_used,
+            size_above: params.size_above, size_below: params.size_below,
+            hard_links_used: params.hard_links_used, hard_links_above: params.hard_links_above,
+            hard_links_below: params.hard_links_below, attr_used: params.attr_used,
+            attr_set: params.attr_set, attr_clear: params.attr_clear, ..Self::default() }
+    }
     /// Edits are mask, mark, and a decimal foreground. The check is `ContinueProcessing`.
     /// A foreground outside 0..=15 clamps. A short slice leaves the rest empty.
     pub(crate) fn from_form(texts: &[String], checks: &[bool]) -> Self {
         let text = |index: usize| texts.get(index).cloned().unwrap_or_default();
         let fg = text(2).trim().parse::<i64>().unwrap_or(0);
-        Self {
+        let mut rule = Self {
             mask: text(0),
             mark: text(1),
             fg: clamp_color_index(fg),
             continue_processing: checks.first().copied().unwrap_or(false),
+            ..Self::default()
+        };
+        rule.colors.states[0].file.foreground = Some(rule.fg as u32);
+        rule.colors.mark = rule.mark.clone();
+        rule.colors.inherit_mark = rule.mark.is_empty();
+        rule
+    }
+
+    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+        let changed = Self::from_form(texts, checks);
+        self.mask = changed.mask;
+        if self.mark != changed.mark {
+            self.mark = changed.mark;
+            self.colors.mark = self.mark.clone();
+            self.colors.inherit_mark = self.mark.is_empty();
         }
+        if self.fg != changed.fg {
+            self.fg = changed.fg;
+            self.colors.states[0].file.foreground = Some(self.fg as u32);
+            self.colors.states[0].file.flags |= 1;
+        }
+        self.continue_processing = changed.continue_processing;
     }
 }
 
@@ -2587,20 +2668,6 @@ fn write_mode(db: &crate::configdb::ConfigDb, key: i64, mode: &PanelMode) -> std
 }
 
 const HIGHLIGHT_KEY: &str = "Highlight";
-const HIGHLIGHT_ZERO_INTS: [&str; 12] = [
-    "UseDate",
-    "DateType",
-    "DateTimeAfter",
-    "DateTimeBefore",
-    "DateRelative",
-    "UseSize",
-    "UseHardLinks",
-    "HardLinksAbove",
-    "HardLinksBelow",
-    "UseAttr",
-    "AttrSet",
-    "AttrClear",
-];
 const HIGHLIGHT_COLOR_NAMES: [&str; 8] = [
     "NormalColor",
     "SelectedColor",
@@ -2676,6 +2743,8 @@ fn read_highlight(db: &crate::configdb::ConfigDb, key: i64) -> HighlightRule {
         Some(crate::configdb::StoredValue::Text(text)) => text,
         _ => String::new(),
     };
+    let params = crate::filefilterparams::FileFilterParams::load_from_config(db, key);
+    let mut rule = HighlightRule::from_filter(params);
     let fg = db
         .get_blob(key, "NormalColor")
         .as_deref()
@@ -2686,12 +2755,28 @@ fn read_highlight(db: &crate::configdb::ConfigDb, key: i64) -> HighlightRule {
         db.get_value(key, "ContinueProcessing"),
         Some(crate::configdb::StoredValue::Integer(value)) if value != 0
     );
-    HighlightRule {
-        mask: text("Mask"),
-        fg,
-        mark: text("Mark"),
-        continue_processing,
+    rule.fg = fg;
+    rule.mark = text("Mark");
+    if rule.mark.is_empty() {
+        if let Some(crate::configdb::StoredValue::Integer(value)) = db.get_value(key, "MarkChar") {
+            if let Some(ch) = char::from_u32((value as u32) & 0xffff) { if ch != '\0' { rule.mark.push(ch); } }
+        }
     }
+    rule.continue_processing = continue_processing;
+    rule.colors.mark = rule.mark.clone();
+    let mark_char = match db.get_value(key, "MarkChar") {
+        Some(crate::configdb::StoredValue::Integer(value)) => Some(value as u32),
+        _ => None,
+    };
+    rule.colors.inherit_mark = mark_char.is_none_or(|value| (value >> 16) & 0xff == 0xff);
+    for (index, name) in HIGHLIGHT_COLOR_NAMES.iter().enumerate() {
+        if let Some(blob) = db.get_blob(key, name) {
+            let color = read_rule_color(&blob);
+            if index < 4 { rule.colors.states[index].file = color; }
+            else { rule.colors.states[index - 4].mark = color; }
+        }
+    }
+    rule
 }
 
 fn write_highlight(
@@ -2709,31 +2794,59 @@ fn write_highlight(
     let int = |name: &str, value: i64| {
         db.set_value(key, name, &crate::configdb::StoredValue::Integer(value))
     };
-    text("Title", "")?;
-    int("UseMask", 1)?;
-    text("Mask", &rule.mask)?;
-    for name in HIGHLIGHT_ZERO_INTS {
-        int(name, 0)?;
-    }
-    text("SizeAboveS", "")?;
-    text("SizeBelowS", "")?;
+    rule.filter_params().save_to_config(db, key)?;
     text("Mark", &rule.mark)?;
     let mark_char = rule.mark.chars().next().map(|ch| ch as u32 as i64).unwrap_or(0);
-    int("MarkChar", mark_char)?;
+    let inherit_mark = rule.colors.inherit_mark
+        && (rule.mark.is_empty() || !rule.colors.mark.is_empty());
+    int("MarkChar", mark_char | if inherit_mark { 0xff0000 } else { 0 })?;
     int(
         "ContinueProcessing",
         if rule.continue_processing { 1 } else { 0 },
     )?;
     let fg = rule.fg.min(15);
     for (index, name) in HIGHLIGHT_COLOR_NAMES.iter().copied().enumerate() {
-        let blob = if index == 0 {
+        let color = if index < 4 { rule.colors.states[index].file }
+            else { rule.colors.states[index - 4].mark };
+        let blob = if index == 0 && color == crate::filefilterparams::RuleColor::default() {
             palette::index_color(fg, 1)
-        } else {
-            palette::index_color(0, 0)
-        };
+        } else { write_rule_color(color) };
         db.set_blob(key, name, &blob)?;
     }
     Ok(())
+}
+
+fn read_rule_color(blob: &[u8]) -> crate::filefilterparams::RuleColor {
+    use crate::filefilterparams::RuleColor;
+    if blob.len() < 24 { return RuleColor::default(); }
+    let flags = u64::from_le_bytes(blob[..8].try_into().unwrap());
+    let channel = |start| {
+        let value = u32::from_le_bytes(blob[start..start + 4].try_into().unwrap());
+        (value >> 24 != 0).then_some(value)
+    };
+    let foreground = channel(8);
+    let background = channel(12);
+    if foreground == Some(0xff00_0000) && background == Some(0xff00_0000) {
+        return RuleColor::default();
+    }
+    RuleColor { foreground, background, underline: channel(16), flags }
+}
+
+fn write_rule_color(color: crate::filefilterparams::RuleColor) -> [u8; 24] {
+    if color == crate::filefilterparams::RuleColor::default() {
+        return palette::index_color(0, 0);
+    }
+    let mut blob = [0u8; 24];
+    let inferred_flags = (color.foreground.is_some_and(|value| value <= 0xff) as u64)
+        | ((color.background.is_some_and(|value| value <= 0xff) as u64) << 1)
+        | ((color.underline.is_some_and(|value| value <= 0xff) as u64) << 2);
+    blob[..8].copy_from_slice(&(if color.flags == 0 { inferred_flags } else { color.flags }).to_le_bytes());
+    for (offset, value) in [(8, color.foreground), (12, color.background), (16, color.underline)] {
+        if let Some(value) = value {
+            blob[offset..offset + 4].copy_from_slice(&(if value <= 0xff { value | 0xff00_0000 } else { value }).to_le_bytes());
+        }
+    }
+    blob
 }
 
 #[cfg(test)]
@@ -9055,6 +9168,122 @@ mod tests {
     }
 
     #[test]
+    fn highlight_form_edit_preserves_unexposed_conditions_and_selected_color() {
+        let mut rule = super::HighlightRule { mask: "*.log".into(), fg: 10,
+            ..super::HighlightRule::default() };
+        rule.size_used = true;
+        rule.size_above = "2K".into();
+        rule.colors.states[1].file.background = Some(4);
+        rule.apply_form(&["*.txt".into(), "T".into(), "12".into()], &[true]);
+        assert_eq!(rule.mask, "*.txt");
+        assert_eq!(rule.mark, "T");
+        assert_eq!(rule.size_above, "2K");
+        assert!(rule.size_used);
+        assert_eq!(rule.colors.states[1].file.background, Some(4));
+        assert!(!rule.colors.inherit_mark);
+    }
+
+    #[test]
+    fn highlight_form_mask_edit_preserves_rgb_and_transparent_mark() {
+        let mut rule = super::HighlightRule { mask: "*.log".into(), fg: 1,
+            mark: "T".into(), ..super::HighlightRule::default() };
+        rule.colors.states[0].file.foreground = Some(0xff33_2211);
+        rule.colors.mark = "T".into();
+        rule.colors.inherit_mark = true;
+        rule.apply_form(&["*.txt".into(), "T".into(), "1".into()], &[false]);
+        assert_eq!(rule.mask, "*.txt");
+        assert_eq!(rule.colors.states[0].file.foreground, Some(0xff33_2211));
+        assert!(rule.colors.inherit_mark);
+    }
+
+    #[test]
+    fn highlight_empty_mark_inheritance_survives_reopen() {
+        let scratch = Scratch::new("highlight-empty-mark");
+        let path = scratch.0.join("far.db");
+        let mut inherit = super::HighlightRule { mask: "*.log".into(),
+            ..super::HighlightRule::default() };
+        inherit.colors.inherit_mark = true;
+        let mut clear = inherit.clone();
+        clear.colors.inherit_mark = false;
+        let legacy = super::HighlightRule { mask: "*.txt".into(), mark: "L".into(),
+            ..super::HighlightRule::default() };
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            super::save_highlights(&db, &[inherit, clear, legacy]).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        let loaded = super::load_highlights(&db).unwrap().unwrap();
+        assert!(loaded[0].colors.inherit_mark);
+        assert!(!loaded[1].colors.inherit_mark);
+        assert!(!loaded[2].colors.inherit_mark);
+        assert_eq!(loaded[2].mark, "L");
+    }
+
+    #[test]
+    fn new_highlight_form_mark_survives_database_reopen() {
+        let scratch = Scratch::new("highlight-form-mark");
+        let path = scratch.0.join("far.db");
+        let rule = super::HighlightRule::from_form(
+            &["*.log".into(), "L".into(), "10".into()], &[true]);
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            super::save_highlights(&db, &[rule]).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        let loaded = super::load_highlights(&db).unwrap().unwrap();
+        assert_eq!(loaded[0].mark, "L");
+        assert!(!loaded[0].colors.inherit_mark);
+    }
+
+    #[test]
+    fn highlight_rule_reopens_with_conditions_colors_and_mark() {
+        use crate::filefilterparams::{attribute, DateType, FilterDates};
+        use std::time::{Duration, SystemTime};
+        let scratch = Scratch::new("highlight-full");
+        let path = scratch.0.join("far.db");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let mut rule = super::HighlightRule { mask: "*.log|secret*".into(),
+            mark: "!".into(), continue_processing: true, ..super::HighlightRule::default() };
+        rule.attr_used = true;
+        rule.attr_set = attribute::HIDDEN;
+        rule.attr_clear = attribute::DIRECTORY;
+        rule.size_used = true;
+        rule.size_above = "10".into();
+        rule.size_below = "2K".into();
+        rule.date_used = true;
+        rule.date_type = DateType::Modified;
+        rule.dates = FilterDates::Absolute { after: Some(now - Duration::from_secs(10)), before: Some(now) };
+        rule.colors.states[0].file.foreground = Some(10);
+        rule.colors.states[1].file.background = Some(4);
+        rule.colors.states[2].file.foreground = Some(0xff33_2211);
+        rule.colors.states[1].mark.foreground = Some(14);
+        rule.colors.inherit_mark = false;
+        rule.colors.mark = "!".into();
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            super::save_highlights(&db, &[rule]).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        let loaded = super::load_highlights(&db).unwrap().unwrap();
+        let kept = &loaded[0];
+        assert_eq!(kept.mark, "!");
+        assert!(kept.continue_processing);
+        assert_eq!(kept.colors.states[0].file.foreground, Some(0xff00_000a));
+        assert_eq!(kept.colors.states[1].file.background, Some(0xff00_0004));
+        assert_eq!(kept.colors.states[2].file.foreground, Some(0xff33_2211));
+        assert_eq!(kept.colors.states[2].file.flags & 1, 0, "RGB foreground stays RGB");
+        assert_eq!(kept.colors.states[1].mark.foreground, Some(0xff00_000e));
+        assert!(!kept.colors.inherit_mark);
+        assert_eq!((kept.size_above.as_str(), kept.size_below.as_str()), ("10", "2K"));
+        assert_eq!((kept.attr_set, kept.attr_clear), (attribute::HIDDEN, attribute::DIRECTORY));
+        let file = crate::filefilterparams::FilterFile { name: "trace.log", size: 20,
+            created: None, modified: Some(now - Duration::from_secs(5)), opened: None,
+            changed: None, attributes: attribute::HIDDEN, hard_links: 1 };
+        assert!(kept.filter_params().file_in_filter(&file, now));
+        assert!(crate::hilight::get_hi_color(&file, &loaded, now).matched);
+    }
+
+    #[test]
     fn highlight() {
         let scratch = Scratch::new("highlight");
         let path = scratch.0.join("far.db");
@@ -9135,7 +9364,7 @@ mod tests {
         );
         assert_eq!(
             db.get_value(group, "MarkChar"),
-            Some(StoredValue::Integer(0))
+            Some(StoredValue::Integer(0xff0000))
         );
         assert_eq!(
             db.get_value(group, "Title"),
@@ -9212,6 +9441,7 @@ mod tests {
             fg: 10,
             mark: "L".into(),
             continue_processing: true,
+            ..super::HighlightRule::default()
         };
         let mut menu = crate::actions::highlight_rules_menu(&[
             shown.clone(),
