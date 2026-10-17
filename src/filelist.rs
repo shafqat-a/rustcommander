@@ -314,7 +314,6 @@ impl FileList {
         }
         // The old view indexes the old entries; rebuild from an empty view after reload.
         self.view.clear();
-        self.cursor = 0;
         self.rebuild_view();
         if let Some(name) = current {
             if let Some(pos) = self
@@ -1468,6 +1467,19 @@ mod tests {
         list.reload(None);
         assert_eq!(list.current().unwrap().info.name, "..");
         assert_eq!(list.len_view(), 1);
+    }
+
+    #[test]
+    fn reload_removed_current_keeps_neighbour_at_previous_position() {
+        let scratch = Scratch::new("removed-current");
+        for name in ["a", "b", "c"] { fs::write_bytes(&scratch.0.join(name), b"x").unwrap(); }
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        list.position_on("b");
+        assert_eq!(list.cursor, 2);
+        fs::remove_file(&scratch.0.join("b")).unwrap();
+        list.reload(None);
+        assert_eq!(list.current().unwrap().info.name, "c");
+        assert_eq!(list.cursor, 2);
     }
 
     #[test]
