@@ -402,9 +402,9 @@ fn row_style(
 fn sort_col(list: &FileList) -> Option<Col> {
     use crate::config::SortBy;
     match list.opt.sort {
-        SortBy::Name | SortBy::Ext | SortBy::Unsorted => Some(Col::Name),
-        SortBy::Size => Some(Col::Size),
-        SortBy::Write => Some(Col::Write),
+        SortBy::Name | SortBy::NameOnly | SortBy::Ext | SortBy::Unsorted | SortBy::Description | SortBy::Links | SortBy::Streams | SortBy::StreamsSize => Some(Col::Name),
+        SortBy::Size | SortBy::Allocation => Some(Col::Size),
+        SortBy::Write | SortBy::Change => Some(Col::Write),
         SortBy::Create => Some(Col::Create),
         SortBy::Access => Some(Col::Access),
         SortBy::Owner => Some(Col::Owner),

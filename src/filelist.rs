@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::archive;
-use crate::config::SortBy;
-use crate::filemasks::{is_archive_name, is_exec_name, Mask};
+use crate::config::{default_sort_layers, SortBy, SortLayer, SortOrder};
+use crate::filemasks::Mask;
+use crate::filefilterparams::{FileFilterParams, FilterFile, FilterDates, DateType, DEFAULT_SORT_GROUP};
 use crate::platform::fs::{self, FileInfo};
 use crate::platform::security;
 
@@ -186,6 +187,7 @@ pub struct Entry {
     pub source: ItemSource,
     /// Position in the provider's enumeration, before panel sorting.
     pub original_position: usize,
+    pub sort_group: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -204,6 +206,9 @@ pub struct ListOpt {
     pub dirs_first: bool,
     pub selected_first: bool,
     pub group_sort: bool,
+    pub sort_layers: Vec<Vec<SortLayer>>,
+    pub allow_reverse_sort: bool,
+    pub sort_group_rules: Vec<FileFilterParams>,
     pub show_hidden: bool,
     pub treat_dot_files_as_hidden: bool,
     pub show_dots_in_root: bool,
@@ -222,6 +227,9 @@ impl Default for ListOpt {
             dirs_first: true,
             selected_first: false,
             group_sort: false,
+            sort_layers: SortBy::ALL.into_iter().map(default_sort_layers).collect(),
+            allow_reverse_sort: true,
+            sort_group_rules: Vec::new(),
             show_hidden: false,
             treat_dot_files_as_hidden: false,
             show_dots_in_root: false,
@@ -316,6 +324,13 @@ impl FileList {
     }
 
     pub fn rebuild_view(&mut self) {
+        let current = self.current().map(|e| (e.source, e.info.path.clone(), e.inner.clone(), e.original_position));
+        if self.opt.group_sort {
+            let now = crate::platform::chrono::now();
+            for entry in &mut self.entries {
+                entry.sort_group = self.opt.sort_group_rules.iter().find(|rule| !entry.is_up && rule.file_in_filter(&FilterFile::from_file_info(&entry.info), now)).map_or(DEFAULT_SORT_GROUP, |rule| rule.sort_group);
+            }
+        }
         let mask = Mask::new(&self.opt.filter);
         let mut idxs: Vec<usize> = self
             .entries
@@ -341,7 +356,49 @@ impl FileList {
         let entries = &self.entries;
         idxs.sort_by(|&a, &b| compare_entries(&entries[a], &entries[b], &opt));
         self.view = idxs;
+        if let Some(identity) = current {
+            if let Some(position) = self.view.iter().position(|&i| {
+                let e = &self.entries[i];
+                (e.source, e.info.path.clone(), e.inner.clone(), e.original_position) == identity
+            }) { self.cursor = position; }
+        }
         self.clamp_cursor();
+    }
+
+    pub fn apply_sort_mode(&mut self, mode: SortBy) {
+        self.opt.sort = mode;
+        self.rebuild_view();
+    }
+
+    pub fn set_sort_mode(&mut self, mode: SortBy, keep_order: bool) {
+        if !keep_order {
+            self.opt.reverse = if self.opt.sort == mode && self.opt.allow_reverse_sort {
+                !self.opt.reverse
+            } else {
+                self.opt.sort_layers[mode as usize].first().map_or(false, |layer| layer.order == SortOrder::Descend)
+            };
+        }
+        self.apply_sort_mode(mode);
+    }
+
+    pub fn change_sort_order(&mut self, reverse: bool) {
+        self.opt.reverse = reverse;
+        self.rebuild_view();
+    }
+
+    pub fn change_directories_first(&mut self, enabled: bool) {
+        self.opt.dirs_first = enabled;
+        self.rebuild_view();
+    }
+
+    pub fn set_selected_first_mode(&mut self, enabled: bool) {
+        self.opt.selected_first = enabled;
+        self.rebuild_view();
+    }
+
+    pub fn read_sort_groups(&mut self, db: &crate::configdb::ConfigDb) {
+        self.opt.sort_group_rules = read_sort_group_rules(db);
+        self.rebuild_view();
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -399,6 +456,7 @@ impl FileList {
             return false;
         }
         ent.selected = !ent.selected;
+        if self.opt.selected_first { self.rebuild_view(); }
         true
     }
 
@@ -415,6 +473,7 @@ impl FileList {
                 ent.selected = select;
             }
         }
+        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn invert_selection(&mut self, select_folders: bool) {
@@ -424,6 +483,7 @@ impl FileList {
             }
             ent.selected = !ent.selected;
         }
+        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn selected_snapshot(&self) -> Vec<String> {
@@ -438,6 +498,7 @@ impl FileList {
         for ent in &mut self.entries {
             ent.selected = names.iter().any(|n| n == &ent.info.name);
         }
+        if self.opt.selected_first { self.rebuild_view(); }
     }
 
     pub fn targets(&self) -> Vec<Entry> {
@@ -606,6 +667,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                     inner: None,
                     source: ItemSource::Disk,
                     original_position: position,
+                    sort_group: DEFAULT_SORT_GROUP,
                 });
             }
         }
@@ -635,6 +697,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                         inner: None,
                         source: ItemSource::Temporary,
                         original_position: position,
+                        sort_group: DEFAULT_SORT_GROUP,
                     }),
                     Err(_) => {
                         let mut entry = synthetic(
@@ -692,6 +755,9 @@ fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &
             created: None,
             accessed: None,
             written: None,
+            changed: None,
+            stream_count: 0,
+            streams_size: 0,
             attributes: security::Attributes {
                 directory: is_dir,
                 ..security::Attributes::default()
@@ -706,6 +772,7 @@ fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &
         inner,
         source: ItemSource::Temporary,
         original_position: 0,
+        sort_group: DEFAULT_SORT_GROUP,
     }
 }
 
@@ -720,6 +787,9 @@ fn up_entry() -> Entry {
             created: None,
             accessed: None,
             written: None,
+            changed: None,
+            stream_count: 0,
+            streams_size: 0,
             attributes: security::Attributes {
                 directory: true,
                 ..security::Attributes::default()
@@ -734,7 +804,44 @@ fn up_entry() -> Entry {
         inner: None,
         source: ItemSource::Parent,
         original_position: 0,
+        sort_group: DEFAULT_SORT_GROUP,
     }
+}
+
+pub fn read_sort_group_rules(db: &crate::configdb::ConfigDb) -> Vec<FileFilterParams> {
+    use crate::configdb::StoredValue;
+    let Some(root) = db.child_key(0, "SortGroups", false).ok().flatten() else { return Vec::new() };
+    let children = db.list_children(root).unwrap_or_default();
+    let value_i = |key, name| match db.get_value(key, name) { Some(StoredValue::Integer(value)) => value, _ => 0 };
+    let value_s = |key, name| match db.get_value(key, name) { Some(StoredValue::Text(value)) => value, _ => String::new() };
+    let mut rules = Vec::new();
+    for (prefix, start) in [("UpperGroup", 0), ("LowerGroup", DEFAULT_SORT_GROUP + 1)] {
+        let mut matches: Vec<_> = children.iter().filter_map(|(key, name)| name.strip_prefix(prefix)?.parse::<i32>().ok().map(|index| (index, *key))).collect();
+        matches.sort_by_key(|&(index, _)| index);
+        for (position, (_, key)) in matches.into_iter().enumerate() {
+            let mut rule = FileFilterParams::default();
+            rule.sort_group = start + position as i32;
+            rule.title = value_s(key, "Title");
+            rule.set_mask(value_i(key, "UseMask") != 0 || db.get_value(key, "UseMask").is_none(), &value_s(key, "Mask"));
+            rule.set_size(value_i(key, "UseSize") != 0, &value_s(key, "SizeAboveS"), &value_s(key, "SizeBelowS"));
+            rule.set_hard_links(value_i(key, "UseHardLinks") != 0, value_i(key, "HardLinksAbove") as u32, value_i(key, "HardLinksBelow") as u32);
+            rule.set_attr(value_i(key, "UseAttr") != 0, value_i(key, "AttrSet") as u32, value_i(key, "AttrClear") as u32);
+            if value_i(key, "UseDate") != 0 {
+                let kind = match value_i(key, "DateType") { 1 => DateType::Created, 2 => DateType::Opened, 3 => DateType::Changed, _ => DateType::Modified };
+                let after = value_i(key, "DateTimeAfter").max(0) as u64;
+                let before = value_i(key, "DateTimeBefore").max(0) as u64;
+                let dates = if value_i(key, "DateRelative") != 0 {
+                    FilterDates::Relative { after: Some(std::time::Duration::from_nanos(after.saturating_mul(100))), before: Some(std::time::Duration::from_nanos(before.saturating_mul(100))) }
+                } else {
+                    let convert = |ticks: u64| ticks.checked_div(10_000_000).and_then(|secs| secs.checked_sub(11_644_473_600)).and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs)));
+                    FilterDates::Absolute { after: convert(after), before: convert(before) }
+                };
+                rule.set_date(true, kind, dates);
+            }
+            rules.push(rule);
+        }
+    }
+    rules
 }
 
 fn compare_entries(a: &Entry, b: &Entry, opt: &ListOpt) -> Ordering {
@@ -759,51 +866,52 @@ fn compare_entries(a: &Entry, b: &Entry, opt: &ListOpt) -> Ordering {
             Ordering::Greater
         };
     }
-    if opt.group_sort {
-        let ga = group_rank(a);
-        let gb = group_rank(b);
-        if ga != gb {
-            return ga.cmp(&gb);
+    if opt.group_sort && matches!(opt.sort, SortBy::Name | SortBy::NameOnly | SortBy::Ext) && a.sort_group != b.sort_group {
+        return a.sort_group.cmp(&b.sort_group);
+    }
+    for layer in &opt.sort_layers[opt.sort as usize] {
+        let ord = compare_layer(a, b, layer.by);
+        if ord != Ordering::Equal {
+            return if layer.by == opt.sort || layer.order == SortOrder::Keep {
+                if opt.reverse { ord.reverse() } else { ord }
+            } else if layer.order == SortOrder::Descend { ord.reverse() } else { ord };
         }
     }
-    if opt.sort == SortBy::Unsorted {
-        return Ordering::Equal;
-    }
-    let ord = match opt.sort {
+    Ordering::Equal
+}
+
+fn compare_layer(a: &Entry, b: &Entry, by: SortBy) -> Ordering {
+    match by {
+        SortBy::Unsorted => a.original_position.cmp(&b.original_position),
         SortBy::Name => cmp_name(&a.info.name, &b.info.name),
-        SortBy::Ext => cmp_name(&ext_of(&a.info.name), &ext_of(&b.info.name))
-            .then_with(|| cmp_name(&a.info.name, &b.info.name)),
+        SortBy::NameOnly => cmp_name(name_only(&a.info.name, a.info.is_dir), name_only(&b.info.name, b.info.is_dir)),
+        SortBy::Ext => cmp_name(ext_for(a), ext_for(b)),
         SortBy::Write => cmp_time(a.info.written, b.info.written),
         SortBy::Create => cmp_time(a.info.created, b.info.created),
         SortBy::Access => cmp_time(a.info.accessed, b.info.accessed),
+        SortBy::Change => cmp_time(a.info.changed, b.info.changed),
         SortBy::Size => a.info.size.cmp(&b.info.size),
+        SortBy::Allocation => a.info.allocation_size.cmp(&b.info.allocation_size),
+        SortBy::Description => cmp_name(&a.description, &b.description),
         SortBy::Owner => cmp_name(&a.info.attributes.owner, &b.info.attributes.owner),
-        SortBy::Unsorted => Ordering::Equal,
-    };
-    if opt.reverse {
-        ord.reverse()
-    } else {
-        ord
+        SortBy::Links => a.info.attributes.nlink.cmp(&b.info.attributes.nlink),
+        SortBy::Streams => a.info.stream_count.cmp(&b.info.stream_count),
+        SortBy::StreamsSize => a.info.streams_size.cmp(&b.info.streams_size),
     }
 }
 
-fn group_rank(e: &Entry) -> u8 {
-    if e.info.is_dir {
-        0
-    } else if e.info.attributes.is_executable() || is_exec_name(&e.info.name) {
-        1
-    } else if is_archive_name(&e.info.name) {
-        2
-    } else {
-        3
-    }
-}
-
-fn ext_of(name: &str) -> String {
+fn name_only(name: &str, is_dir: bool) -> &str {
+    if is_dir { return name; }
     match name.rfind('.') {
-        Some(i) if i > 0 => name[i + 1..].to_string(),
-        _ => String::new(),
+        Some(i) if i > 0 => &name[..i],
+        _ => name,
     }
+}
+
+fn ext_for(e: &Entry) -> &str {
+    if e.info.is_dir { return ""; }
+    let name = &e.info.name;
+    match name.rfind('.') { Some(i) if i > 0 => &name[i + 1..], _ => "" }
 }
 
 fn cmp_name(a: &str, b: &str) -> Ordering {
@@ -815,7 +923,7 @@ fn cmp_name(a: &str, b: &str) -> Ordering {
 }
 
 fn cmp_time(a: Option<SystemTime>, b: Option<SystemTime>) -> Ordering {
-    crate::platform::chrono::epoch_secs(a).cmp(&crate::platform::chrono::epoch_secs(b))
+    a.cmp(&b)
 }
 
 /// Comma and semicolon. Empty tokens are skipped. Quotes are kept.
@@ -1092,5 +1200,249 @@ mod tests {
         assert!(entries[0].is_up);
         assert!(entries[1].info.is_dir);
         assert_eq!(entries[2].info.name, "b.txt");
+    }
+
+    #[test]
+    fn sort_file_list_uses_default_size_direction_and_name_tie() {
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("z", false, 1), dummy("c", false, 4), dummy("a", false, 4), up_entry()];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
+        list.rebuild_view();
+        list.position_on("z");
+        list.set_sort_mode(SortBy::Size, false);
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
+        assert_eq!(names, ["..", "a", "c", "z"]);
+        assert_eq!(list.current().unwrap().info.name, "z");
+    }
+
+    #[test]
+    fn unsorted_restores_provider_order_after_reverse_and_selection() {
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("z", false, 1), dummy("a", false, 2), dummy("m", false, 3), up_entry()];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
+        list.rebuild_view();
+        list.set_sort_mode(SortBy::Name, true);
+        list.change_sort_order(true);
+        list.set_sort_mode(SortBy::Unsorted, false);
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
+        assert_eq!(names, ["..", "z", "a", "m"]);
+    }
+
+    #[test]
+    fn read_sort_groups_uses_saved_upper_and_lower_predicates() {
+        use crate::configdb::{ConfigDb, StoredValue};
+        let scratch = Scratch::new("groups");
+        let db = ConfigDb::open_at(&scratch.0.join("groups.db")).unwrap();
+        let root = db.child_key(0, "SortGroups", true).unwrap().unwrap();
+        let upper = db.child_key(root, "UpperGroup0", true).unwrap().unwrap();
+        db.set_value(upper, "Mask", &StoredValue::Text("z*".into())).unwrap();
+        db.set_value(upper, "UseMask", &StoredValue::Integer(1)).unwrap();
+        let lower = db.child_key(root, "LowerGroup0", true).unwrap().unwrap();
+        db.set_value(lower, "Mask", &StoredValue::Text("a*".into())).unwrap();
+        db.set_value(lower, "UseMask", &StoredValue::Integer(1)).unwrap();
+        let mut list = FileList::open(Place::Temp { title: "groups".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a.txt", false, 3), dummy("m.txt", false, 2), dummy("z.txt", false, 1)];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
+        list.opt.group_sort = true;
+        list.read_sort_groups(&db);
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
+        assert_eq!(names, ["z.txt", "m.txt", "a.txt"]);
+        list.set_sort_mode(SortBy::Size, false);
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
+        assert_eq!(names, ["a.txt", "m.txt", "z.txt"]);
+    }
+
+    #[test]
+    fn select_sort_mode_menu_and_shortcut_affect_active_panel_only() {
+        use crate::keys::{BaseKey, Input, Key};
+        use crate::state::{App, SideId};
+        use crate::widgets::Done;
+        let scratch = Scratch::new("menu");
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.active = SideId::Right;
+        let menu = crate::menus::sort_menu(&app);
+        assert!(menu.items.iter().any(|item| item.id == "description"));
+        crate::actions::on_done(&mut app, Done::Pick { menu: "sort".into(), item: "allocation".into() });
+        assert_eq!(app.right.files.opt.sort, SortBy::Allocation);
+        assert!(app.right.files.opt.reverse);
+        assert_eq!(app.left.files.opt.sort, SortBy::Name);
+        crate::input::on_input(&mut app, Input::Key(Key { base: BaseKey::F(10), ctrl: true, alt: false, shift: false }));
+        assert_eq!(app.right.files.opt.sort, SortBy::Description);
+        assert_eq!(app.left.files.opt.sort, SortBy::Name);
+    }
+
+    #[test]
+    fn selected_first_reorders_after_toggle_without_losing_cursor() {
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a", false, 1), dummy("z", false, 2)];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
+        list.rebuild_view();
+        list.set_selected_first_mode(true);
+        list.position_on("z");
+        assert!(list.toggle_select(false));
+        assert_eq!(list.entries[list.view[0]].info.name, "z");
+        assert_eq!(list.current().unwrap().info.name, "z");
+    }
+
+    #[test]
+    fn sort_switches_change_only_the_active_panel() {
+        use crate::state::{App, SideId};
+        use crate::widgets::Done;
+        let scratch = Scratch::new("switches");
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.active = SideId::Right;
+        for item in ["dirs", "selected", "groups"] {
+            crate::actions::on_done(&mut app, Done::Pick { menu: "sort".into(), item: item.into() });
+        }
+        assert!(!app.right.files.opt.dirs_first);
+        assert!(app.right.files.opt.selected_first);
+        assert!(app.right.files.opt.group_sort);
+        assert!(app.left.files.opt.dirs_first);
+        assert!(!app.left.files.opt.selected_first);
+        assert!(!app.left.files.opt.group_sort);
+    }
+
+    #[test]
+    fn sort_file_list_compares_subsecond_times_and_nulls() {
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        let mut early = dummy("a", false, 0);
+        let mut late = dummy("z", false, 0);
+        early.info.written = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(10));
+        late.info.written = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(900));
+        let mut null = dummy("m", false, 0);
+        null.info.written = None;
+        list.entries = vec![early, null, late];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
+        list.set_sort_mode(SortBy::Write, false);
+        let names: Vec<_> = list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect();
+        assert_eq!(names, ["z", "a", "m"]);
+    }
+
+    #[test]
+    fn sort_layers_survive_database_reopen_and_drive_ties() {
+        use crate::config::{Config, SortLayer, SortOrder};
+        use crate::configdb::ConfigDb;
+        let scratch = Scratch::new("layers");
+        let path = scratch.0.join("layers.db");
+        let mut config = Config::default();
+        config.sort_layers[SortBy::Size as usize] = vec![
+            SortLayer { by: SortBy::Size, order: SortOrder::Descend },
+            SortLayer { by: SortBy::Name, order: SortOrder::Descend },
+            SortLayer { by: SortBy::Unsorted, order: SortOrder::Ascend },
+        ];
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            config.write_sort_layers(&db).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        assert_eq!(db.get_string("Panel.SortLayers", "6").as_deref(), Some("S6:O3 S1:O3 S0:O2"));
+        let mut loaded = Config::default();
+        loaded.read_sort_layers(&db);
+        let mut opt = ListOpt::default();
+        opt.sort_layers = loaded.sort_layers;
+        opt.sort = SortBy::Size;
+        opt.reverse = true;
+        let mut a = dummy("a", false, 4);
+        let mut z = dummy("z", false, 4);
+        a.original_position = 0;
+        z.original_position = 1;
+        assert_eq!(compare_entries(&z, &a, &opt), Ordering::Less);
+    }
+
+    #[test]
+    fn panel_sort_switches_survive_database_reopen_independently() {
+        use crate::config::Config;
+        use crate::configdb::ConfigDb;
+        let scratch = Scratch::new("panel-state");
+        let path = scratch.0.join("state.db");
+        let mut config = Config::default();
+        config.left_sort = SortBy::Write;
+        config.left_reverse = true;
+        config.left_sort_flags = (false, true, true);
+        config.right_sort = SortBy::NameOnly;
+        config.right_sort_flags = (true, false, false);
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            config.write_panel_sort_state(&db).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        let mut loaded = Config::default();
+        loaded.read_panel_sort_state(&db);
+        assert_eq!((loaded.left_sort, loaded.left_reverse, loaded.left_sort_flags), (SortBy::Write, true, (false, true, true)));
+        assert_eq!((loaded.right_sort, loaded.right_reverse, loaded.right_sort_flags), (SortBy::NameOnly, false, (true, false, false)));
+    }
+
+    #[test]
+    fn sort_file_list_reverses_primary_twice_but_keeps_tie_layer_and_case() {
+        let mut list = FileList::open(Place::Temp { title: "sort".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![dummy("a", false, 2), dummy("Z", false, 2), dummy("b", false, 1)];
+        for (position, entry) in list.entries.iter_mut().enumerate() { entry.original_position = position; }
+        list.set_sort_mode(SortBy::Size, false);
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["Z", "a", "b"]);
+        list.set_sort_mode(SortBy::Size, false);
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["b", "Z", "a"]);
+        list.set_sort_mode(SortBy::Size, false);
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["Z", "a", "b"]);
+    }
+
+    #[test]
+    fn all_builtin_sort_modes_compare_their_own_metadata() {
+        let mut a = dummy("a.a", false, 1);
+        let mut z = dummy("z.z", false, 2);
+        a.original_position = 0;
+        z.original_position = 1;
+        a.description = "alpha".into();
+        z.description = "zeta".into();
+        a.info.attributes.owner = "alice".into();
+        z.info.attributes.owner = "zoe".into();
+        a.info.attributes.nlink = 1;
+        z.info.attributes.nlink = 2;
+        a.info.allocation_size = 1;
+        z.info.allocation_size = 2;
+        a.info.stream_count = 1;
+        z.info.stream_count = 2;
+        a.info.streams_size = 1;
+        z.info.streams_size = 2;
+        a.info.created = a.info.written;
+        z.info.created = z.info.written;
+        a.info.accessed = a.info.written;
+        z.info.accessed = z.info.written;
+        a.info.changed = a.info.written;
+        z.info.changed = z.info.written;
+        let mut list = FileList::open(Place::Temp { title: "modes".into(), items: vec![] }, ListOpt::default(), 3);
+        list.entries = vec![a, z];
+        for mode in SortBy::ALL {
+            list.set_sort_mode(mode, false);
+            let first = list.entries[list.view[0]].info.name.as_str();
+            assert_eq!(first, if mode.default_descending() { "z.z" } else { "a.a" }, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn linux_stream_metadata_is_zero_and_change_time_is_platform_derived() {
+        let scratch = Scratch::new("metadata");
+        let path = scratch.0.join("item");
+        fs::write_bytes(&path, b"body").unwrap();
+        let info = fs::metadata(&path).unwrap();
+        assert_eq!((info.stream_count, info.streams_size), (0, 0));
+        assert!(info.changed.is_some());
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        list.set_sort_mode(SortBy::Streams, false);
+        assert_eq!(list.current().unwrap().info.name, "..");
+    }
+
+    #[test]
+    fn unsorted_reloads_temporary_items_in_provider_order() {
+        let scratch = Scratch::new("reload-sort");
+        let paths = ["z", "a", "m"].map(|name| scratch.0.join(name));
+        for path in &paths { fs::write_bytes(path, b"body").unwrap(); }
+        let mut list = FileList::open(Place::Temp { title: "result".into(), items: paths.to_vec() }, ListOpt::default(), 3);
+        list.set_sort_mode(SortBy::Size, false);
+        list.set_sort_mode(SortBy::Name, false);
+        list.position_on("a");
+        list.reload(None);
+        list.set_sort_mode(SortBy::Unsorted, false);
+        assert_eq!(list.view.iter().map(|&i| list.entries[i].info.name.as_str()).collect::<Vec<_>>(), ["..", "z", "a", "m"]);
+        assert_eq!(list.current().unwrap().info.name, "a");
     }
 }
