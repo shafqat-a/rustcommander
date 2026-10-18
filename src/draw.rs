@@ -185,7 +185,8 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
         title_style,
     );
     match side.view {
-        PanelView::Files => draw_files(&side.files, rect, active, &app.config.highlights, buf, pal),
+        PanelView::Files => draw_files(&side.files, rect, active,
+            if app.config.panel.highlight { &app.config.highlights } else { &[] }, buf, pal),
         PanelView::Info => draw_info(app, id, rect, buf, pal),
         PanelView::Tree => draw_tree(side, rect, buf, pal),
         PanelView::Quick => draw_quick(app, id, rect, buf, pal),
@@ -205,6 +206,7 @@ fn draw_files(
         return;
     }
     let mode = view_mode(list.mode);
+    let highlight_now = chrono::now();
     let inner_w = rect.width.saturating_sub(2) as usize;
     let rows = rect.height.saturating_sub(4) as usize;
     let header_y = rect.y + 1;
@@ -234,7 +236,7 @@ fn draw_files(
             let entry = &list.entries[list.view[idx]];
             let y = rect.y + 2 + row as u16;
             let current = active && idx == list.cursor;
-            draw_row(
+            draw_row_at(
                 list,
                 entry,
                 mode.columns,
@@ -245,6 +247,7 @@ fn draw_files(
                 rules,
                 buf,
                 pal,
+                highlight_now,
             );
         }
     } else {
@@ -260,9 +263,9 @@ fn draw_files(
                 let y = rect.y + 2 + row as u16;
                 let x = rect.x + 1 + (col * col_w) as u16;
                 let current = active && idx == list.cursor;
-                let style = row_style(entry, current, rules, pal);
+                let resolved = crate::hilight::resolve_row(entry, current, rules, pal, highlight_now);
                 let name = list.cell_text(entry, Col::Name);
-                interf::put_clip(buf, x, y, col_w.saturating_sub(1) as u16, &name, style);
+                draw_name(buf, x, y, col_w.saturating_sub(1), &name, &resolved);
             }
         }
     }
@@ -330,6 +333,7 @@ fn draw_headers(
     }
 }
 
+#[cfg(test)]
 fn draw_row(
     list: &FileList,
     entry: &crate::filelist::Entry,
@@ -342,24 +346,51 @@ fn draw_row(
     buf: &mut Buffer,
     pal: &Palette,
 ) {
+    draw_row_at(list, entry, cols, x, y, width, current, rules, buf, pal, chrono::now());
+}
+
+fn draw_row_at(
+    list: &FileList,
+    entry: &crate::filelist::Entry,
+    cols: &[Col],
+    x: u16,
+    y: u16,
+    width: usize,
+    current: bool,
+    rules: &[crate::config::HighlightRule],
+    buf: &mut Buffer,
+    pal: &Palette,
+    now: std::time::SystemTime,
+) {
     let widths = col_widths(cols, width);
     let mut at = x;
-    let style = row_style(entry, current, rules, pal);
+    let resolved = crate::hilight::resolve_row(entry, current, rules, pal, now);
     for (col, w) in cols.iter().zip(widths) {
         let text = list.cell_text(entry, *col);
+        if *col == Col::Name {
+            draw_name(buf, at, y, w, &text, &resolved);
+            at = at.saturating_add(w as u16);
+            continue;
+        }
         let right = !matches!(col, Col::Name | Col::Desc | Col::Owner | Col::Links);
-        interf::put_clip(buf, at, y, w as u16, &pad_fit(&text, w, right), style);
+        interf::put_clip(buf, at, y, w as u16, &pad_fit(&text, w, right), resolved.file_style);
         at = at.saturating_add(w as u16);
     }
 }
 
-fn row_style(
-    entry: &crate::filelist::Entry,
-    current: bool,
-    rules: &[crate::config::HighlightRule],
-    pal: &Palette,
-) -> Style {
-    crate::hilight::row_style(entry, current, rules, pal)
+fn draw_name(buf: &mut Buffer, x: u16, y: u16, width: usize, name: &str,
+    resolved: &crate::hilight::ResolvedRow) {
+    let mark_width = UnicodeWidthStr::width(resolved.mark.as_str());
+    if mark_width > 0 {
+        let painted = mark_width.min(width);
+        interf::put_clip(buf, x, y, painted as u16, &resolved.mark, resolved.mark_style);
+        if painted < width {
+            interf::put_clip(buf, x + painted as u16, y, (width - painted) as u16,
+                &pad_fit(name, width - painted, false), resolved.file_style);
+        }
+    } else {
+        interf::put_clip(buf, x, y, width as u16, &pad_fit(name, width, false), resolved.file_style);
+    }
 }
 
 fn sort_col(list: &FileList) -> Option<Col> {
@@ -1189,6 +1220,102 @@ mod tests {
             &[rule], &mut buf, &palette);
         assert_eq!(buf.cell((0, 0)).unwrap().fg, crate::palette::ansi(10));
         assert_eq!(buf.cell((20, 0)).unwrap().fg, crate::palette::ansi(10));
+        let _ = fs::remove_tree(&dir);
+    }
+
+    #[test]
+    fn highlight_mark_is_painted_with_its_own_color_and_replacement_rule() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-draw-mark-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("hello.log"), b"hi").unwrap();
+        let app = App::fresh(dir.clone(), dir.clone());
+        let list = &app.left.files;
+        let entry = list.entries.iter().find(|entry| entry.info.name == "hello.log").unwrap();
+        let mut first = crate::config::HighlightRule { mask: "*.log".into(),
+            mark: "A".into(), continue_processing: true,
+            ..crate::config::HighlightRule::default() };
+        first.colors.inherit_mark = false;
+        first.colors.mark = "A".into();
+        let mut second = crate::config::HighlightRule { mask: "*.log".into(),
+            mark: "B".into(), ..crate::config::HighlightRule::default() };
+        second.colors.inherit_mark = false;
+        second.colors.mark = "B".into();
+        second.colors.states[0].mark.foreground = Some(14);
+        let pal = crate::palette::scheme("default");
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        draw_row(list, entry, &[Col::Name], 0, 0, 20, false, &[first.clone(), second.clone()], &mut buf, &pal);
+        assert_eq!(buf.cell((0, 0)).unwrap().symbol(), "B");
+        assert_eq!(buf.cell((0, 0)).unwrap().fg, crate::palette::ansi(14));
+        assert_eq!(buf.cell((1, 0)).unwrap().symbol(), "h");
+        second.colors.inherit_mark = true;
+        let mut inherited = Buffer::empty(Rect::new(0, 0, 20, 1));
+        draw_row(list, entry, &[Col::Name], 0, 0, 20, false, &[first, second], &mut inherited, &pal);
+        assert_eq!(inherited.cell((0, 0)).unwrap().symbol(), "A");
+        let _ = fs::remove_tree(&dir);
+    }
+
+    #[test]
+    fn highlight_blend_style_and_underline_reach_panel_buffer() {
+        use ratatui::style::{Color, Modifier};
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-draw-style-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("hello.log"), b"hi").unwrap();
+        let app = App::fresh(dir.clone(), dir.clone());
+        let list = &app.left.files;
+        let entry = list.entries.iter().find(|entry| entry.info.name == "hello.log").unwrap();
+        let mut base = crate::config::HighlightRule { mask: "*.log".into(),
+            continue_processing: true, ..crate::config::HighlightRule::default() };
+        base.colors.states[0].file.foreground = Some(2);
+        let mut overlay = crate::config::HighlightRule { mask: "*.log".into(),
+            ..crate::config::HighlightRule::default() };
+        overlay.colors.states[0].file.foreground = Some(0x8000_00ff);
+        overlay.colors.states[0].file.underline = Some(0xff00_000e);
+        overlay.colors.states[0].file.flags = 0x1000_0000_0000_0000 | 0x0040_0000_0000_0000 | 8;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        draw_row(list, entry, &[Col::Name], 0, 0, 20, false, &[base, overlay], &mut buf,
+            &crate::palette::scheme("default"));
+        let cell = buf.cell((0, 0)).unwrap();
+        assert_eq!(cell.fg, Color::Rgb(128, 63, 0));
+        assert!(cell.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED));
+        assert_eq!(cell.underline_color, crate::palette::ansi(14));
+        let mut bold = crate::config::HighlightRule { mask: "*.log".into(),
+            continue_processing: true, ..crate::config::HighlightRule::default() };
+        bold.colors.states[0].file.flags = 0x1000_0000_0000_0000;
+        let mut plain = crate::config::HighlightRule { mask: "*.log".into(),
+            ..crate::config::HighlightRule::default() };
+        plain.colors.states[0].file.defined = true;
+        let mut replaced = Buffer::empty(Rect::new(0, 0, 20, 1));
+        draw_row(list, entry, &[Col::Name], 0, 0, 20, false, &[bold, plain], &mut replaced,
+            &crate::palette::scheme("default"));
+        assert!(!replaced.cell((0, 0)).unwrap().modifier.contains(Modifier::BOLD));
+        let _ = fs::remove_tree(&dir);
+    }
+
+    #[test]
+    fn disabled_panel_highlighting_keeps_the_row_palette() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-draw-highlight-off-{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("hello.log"), b"hi").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        let mut rule = crate::config::HighlightRule { mask: "*.log".into(), fg: 12,
+            ..crate::config::HighlightRule::default() };
+        for state in &mut rule.colors.states { state.file.foreground = Some(12); }
+        app.config.highlights = vec![rule];
+        app.config.panel.highlight = false;
+        let area = Rect::new(0, 0, 100, 20);
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let (x, y) = (0..area.height).find_map(|y| {
+            let row = (0..area.width).map(|x| buf.cell((x, y)).unwrap().symbol()).collect::<Vec<_>>().concat();
+            row.find("hello.log").map(|x| (x as u16, y))
+        }).unwrap_or_else(|| panic!("file row missing:\n{}", buffer_text(&buf)));
+        assert_ne!(buf.cell((x, y)).unwrap().fg, crate::palette::ansi(12));
         let _ = fs::remove_tree(&dir);
     }
 

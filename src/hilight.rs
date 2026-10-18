@@ -51,7 +51,7 @@ pub fn get_hi_color_with_attr_mode(
             merge_color(&mut dest.file, src.file);
             merge_color(&mut dest.mark, src.mark);
         }
-        if rule.colors.states[0].file.foreground.is_none() && rule.fg != 0 {
+        if rule.legacy_fg && rule.colors.states[0].file.foreground.is_none() && rule.fg != 0 {
             result.states[0].file.foreground = Some(rule.fg as u32);
         }
         if !rule.colors.inherit_mark {
@@ -71,22 +71,59 @@ pub fn get_hi_color_with_attr_mode(
     result
 }
 
+const INHERIT_STYLE: u64 = 0x04;
+const STYLE_MASK: u64 = 0xfff0_0000_0000_0000;
+const UNDERLINE_STYLE: u64 = 0xc040_0000_0000_0000;
+
 fn merge_color(dest: &mut RuleColor, src: RuleColor) {
+    if src == RuleColor::default() { return; }
+    let inherited_underline = dest.underline.is_none().then_some((dest.foreground, dest.flags & 1 != 0));
     for (value, bit, target) in [
         (src.foreground, 1, &mut dest.foreground),
         (src.background, 2, &mut dest.background),
-        (src.underline, 4, &mut dest.underline),
+        (src.underline, 8, &mut dest.underline),
     ] {
-        if let Some(value) = value {
+        let Some(value) = value else { continue };
+        let alpha = (value >> 24) as u8;
+        if alpha == 0 && value > 0xff { continue; }
+        if alpha == 255 || value <= 0xff {
             *target = Some(value);
-            if src.flags & bit != 0 || value <= 0xff {
-                dest.flags |= bit;
-            } else {
-                dest.flags &= !bit;
-            }
+            dest.flags = (dest.flags & !bit) | (src.flags & bit);
+        } else {
+            let bottom = target.or_else(|| if bit == 8 { inherited_underline.and_then(|v| v.0) } else { None })
+                .unwrap_or(0xff00_0000);
+            let indexed = dest.flags & bit != 0 ||
+                (bit == 8 && target.is_none() && inherited_underline.is_some_and(|v| v.1));
+            let bottom_rgb = if indexed || bottom <= 0xff {
+                let index = (bottom & 15) as usize;
+                const VGA: [(u8,u8,u8);16] = [
+                    (0,0,0),(0,0,128),(0,128,0),(0,128,128),
+                    (128,0,0),(128,0,128),(128,128,0),(192,192,192),
+                    (128,128,128),(0,0,255),(0,255,0),(0,255,255),
+                    (255,0,0),(255,0,255),(255,255,0),(255,255,255),
+                ];
+                let (r,g,b) = VGA[index];
+                u32::from(r) | (u32::from(g)<<8) | (u32::from(b)<<16) | 0xff00_0000
+            } else { bottom };
+            let a = u32::from(alpha);
+            let blend = |shift| (((value >> shift & 255u32)*a +
+                (bottom_rgb >> shift & 255u32)*(255-a))/255u32) << shift;
+            let bottom_alpha = bottom_rgb >> 24;
+            let out_alpha = bottom_alpha | ((255-bottom_alpha)*a/255);
+            *target = Some((out_alpha<<24) | blend(0) | blend(8) | blend(16));
+            dest.flags &= !bit;
         }
     }
-    dest.flags |= src.flags & !7;
+    if src.flags & INHERIT_STYLE != 0 {
+        dest.flags |= src.flags & (STYLE_MASK & !UNDERLINE_STYLE);
+        if src.flags & UNDERLINE_STYLE != 0 {
+            dest.flags = (dest.flags & !UNDERLINE_STYLE) | (src.flags & UNDERLINE_STYLE);
+        }
+    } else {
+        dest.flags = (dest.flags & !STYLE_MASK) | (src.flags & STYLE_MASK);
+    }
+    dest.flags &= !INHERIT_STYLE;
+    dest.defined = true;
 }
 
 pub fn apply_final_color(
@@ -101,7 +138,7 @@ fn final_color(colors: &[StateColors; 4], state: usize, palette: [(u8, u8); 4]) 
     let palette_color = |index: usize| RuleColor {
         foreground: Some(palette[index].0 as u32),
         background: Some(palette[index].1 as u32),
-        flags: 3,
+        flags: 3 | INHERIT_STYLE,
         ..RuleColor::default()
     };
     let mut normal = palette_color(0);
@@ -145,23 +182,38 @@ pub fn row_style(
     rules: &[HighlightRule],
     pal: &crate::palette::Palette,
 ) -> ratatui::style::Style {
+    resolve_row(entry, current, rules, pal, crate::platform::chrono::now()).file_style
+}
+
+pub struct ResolvedRow {
+    pub file_style: ratatui::style::Style,
+    pub mark: String,
+    pub mark_style: ratatui::style::Style,
+}
+
+pub fn resolve_row(
+    entry: &crate::filelist::Entry,
+    current: bool,
+    rules: &[HighlightRule],
+    pal: &crate::palette::Palette,
+    now: SystemTime,
+) -> ResolvedRow {
     let state = match (entry.selected, current) {
         (false, false) => 0,
         (true, false) => 1,
         (false, true) => 2,
         (true, true) => 3,
     };
-    let fallback = if state == 0 {
-        if entry.is_up || entry.info.is_dir {
-            pal.dir
-        } else if entry.info.is_symlink {
-            pal.link
-        } else if entry.info.attributes.hidden {
-            pal.hidden
-        } else {
-            pal.panel
-        }
+    let normal_style = if entry.is_up || entry.info.is_dir {
+        pal.dir
+    } else if entry.info.is_symlink {
+        pal.link
+    } else if entry.info.attributes.hidden {
+        pal.hidden
     } else {
+        pal.panel
+    };
+    let fallback = if state == 0 { normal_style } else {
         [
             pal.panel,
             pal.panel_sel,
@@ -170,18 +222,18 @@ pub fn row_style(
         ][state]
     };
     if entry.is_up {
-        return fallback;
+        return ResolvedRow { file_style: fallback, mark: String::new(), mark_style: fallback };
     }
     let result = get_hi_color(
         &FilterFile::from_file_info(&entry.info),
         rules,
-        SystemTime::now(),
+        now,
     );
     if !result.matched {
-        return fallback;
+        return ResolvedRow { file_style: fallback, mark: String::new(), mark_style: fallback };
     }
     let styles = [
-        pal.panel,
+        normal_style,
         pal.panel_sel,
         pal.panel_cursor,
         pal.panel_cursor_sel,
@@ -192,17 +244,16 @@ pub fn row_style(
             crate::palette::color_index(style.bg),
         )
     });
-    let color = apply_final_color(
+    let colors = apply_final_color(
         &HighlightColors {
             states: result.states,
-            mark: result.mark,
+            mark: result.mark.clone(),
             inherit_mark: false,
         },
         state,
         palette,
-    )
-    .file;
-    fallback
+    );
+    let style = |color: RuleColor| fallback
         .fg(channel_color(
             color.foreground.unwrap_or(palette[state].0 as u32),
             color.flags & 1 != 0,
@@ -210,7 +261,33 @@ pub fn row_style(
         .bg(channel_color(
             color.background.unwrap_or(palette[state].1 as u32),
             color.flags & 2 != 0,
-        ))
+        ));
+    ResolvedRow {
+        file_style: apply_style(style(colors.file), colors.file),
+        mark_style: apply_style(style(colors.mark), colors.mark),
+        mark: result.mark,
+    }
+}
+
+fn apply_style(mut style: ratatui::style::Style, color: RuleColor) -> ratatui::style::Style {
+    use ratatui::style::Modifier;
+    for (bit, modifier) in [
+        (0x1000_0000_0000_0000, Modifier::BOLD),
+        (0x2000_0000_0000_0000, Modifier::ITALIC),
+        (0x0200_0000_0000_0000, Modifier::CROSSED_OUT),
+        (0x0400_0000_0000_0000, Modifier::DIM),
+        (0x0800_0000_0000_0000, Modifier::SLOW_BLINK),
+        (0x0010_0000_0000_0000, Modifier::REVERSED),
+        (0x0020_0000_0000_0000, Modifier::HIDDEN),
+    ] {
+        if color.flags & bit != 0 { style = style.add_modifier(modifier); }
+        else { style = style.remove_modifier(modifier); }
+    }
+    if color.flags & UNDERLINE_STYLE != 0 { style = style.add_modifier(Modifier::UNDERLINED); }
+    if let Some(underline) = color.underline {
+        style = style.underline_color(channel_color(underline, color.flags & 8 != 0));
+    }
+    style
 }
 
 fn channel_color(value: u32, indexed: bool) -> ratatui::style::Color {
@@ -332,6 +409,35 @@ mod tests {
         };
         let result = get_hi_color(&file("a.log", 0), &[first, second], SystemTime::UNIX_EPOCH);
         assert_eq!(result.states[0].file.foreground, Some(12));
+    }
+
+    #[test]
+    fn get_hi_color_blends_partial_alpha_and_replaces_noninherited_style() {
+        const BOLD: u64 = 0x1000_0000_0000_0000;
+        let mut first = HighlightRule { mask: "*.log".into(),
+            continue_processing: true, ..HighlightRule::default() };
+        first.colors.states[0].file.foreground = Some(2);
+        first.colors.states[0].file.flags = BOLD | 1;
+        let mut second = HighlightRule { mask: "*.log".into(),
+            ..HighlightRule::default() };
+        second.colors.states[0].file.foreground = Some(0x8000_00ff);
+        second.colors.states[0].file.flags = 0;
+        let result = get_hi_color(&file("a.log", 0), &[first, second], SystemTime::UNIX_EPOCH);
+        assert_eq!(result.states[0].file.foreground, Some(0xff00_3f80));
+        assert_eq!(result.states[0].file.flags & BOLD, 0);
+    }
+
+    #[test]
+    fn stored_transparent_plain_color_clears_inherited_bold() {
+        const BOLD: u64 = 0x1000_0000_0000_0000;
+        let mut first = HighlightRule { mask: "*.log".into(),
+            continue_processing: true, ..HighlightRule::default() };
+        first.colors.states[0].file.flags = BOLD;
+        let mut second = HighlightRule { mask: "*.log".into(),
+            ..HighlightRule::default() };
+        second.colors.states[0].file.defined = true;
+        let result = get_hi_color(&file("a.log", 0), &[first, second], SystemTime::UNIX_EPOCH);
+        assert_eq!(result.states[0].file.flags & BOLD, 0);
     }
 
     #[test]

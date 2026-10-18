@@ -71,6 +71,8 @@ pub struct RuleColor {
     pub background: Option<u32>,
     pub underline: Option<u32>,
     pub flags: u64,
+    /// A stored transparent color can still replace inherited style bits.
+    pub defined: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StateColors {

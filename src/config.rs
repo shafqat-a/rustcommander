@@ -218,6 +218,12 @@ pub struct HighlightRule {
     pub hard_links_above: u32,
     #[serde(skip)]
     pub hard_links_below: u32,
+    #[serde(skip)]
+    pub(crate) legacy_fg: bool,
+    #[serde(skip)]
+    pub(crate) raw_colors: [Option<Vec<u8>>; 8],
+    #[serde(skip)]
+    pub(crate) loaded_colors: crate::filefilterparams::HighlightColors,
 }
 
 fn highlight_mask_enabled() -> bool { true }
@@ -229,7 +235,8 @@ impl Default for HighlightRule {
             attr_clear: 0, size_used: false, size_above: String::new(), size_below: String::new(),
             date_used: false, date_type: crate::filefilterparams::DateType::Modified,
             dates: Default::default(), hard_links_used: false, hard_links_above: 0,
-            hard_links_below: 0 }
+            hard_links_below: 0, legacy_fg: true, raw_colors: std::array::from_fn(|_| None),
+            loaded_colors: Default::default() }
     }
 }
 
@@ -2766,6 +2773,7 @@ fn read_highlight(db: &crate::configdb::ConfigDb, key: i64) -> HighlightRule {
         }
     }
     rule.continue_processing = continue_processing;
+    rule.legacy_fg = false;
     rule.colors.mark = rule.mark.clone();
     let mark_char = match db.get_value(key, "MarkChar") {
         Some(crate::configdb::StoredValue::Integer(value)) => Some(value as u32),
@@ -2777,8 +2785,10 @@ fn read_highlight(db: &crate::configdb::ConfigDb, key: i64) -> HighlightRule {
             let color = read_rule_color(&blob);
             if index < 4 { rule.colors.states[index].file = color; }
             else { rule.colors.states[index - 4].mark = color; }
+            rule.raw_colors[index] = Some(blob);
         }
     }
+    rule.loaded_colors = rule.colors.clone();
     rule
 }
 
@@ -2811,7 +2821,15 @@ fn write_highlight(
     for (index, name) in HIGHLIGHT_COLOR_NAMES.iter().copied().enumerate() {
         let color = if index < 4 { rule.colors.states[index].file }
             else { rule.colors.states[index - 4].mark };
-        let blob = if index == 0 && color == crate::filefilterparams::RuleColor::default() {
+        let loaded_color = if index < 4 { rule.loaded_colors.states[index].file }
+            else { rule.loaded_colors.states[index - 4].mark };
+        if color == loaded_color {
+            if let Some(raw) = &rule.raw_colors[index] {
+                db.set_blob(key, name, raw)?;
+                continue;
+            }
+        }
+        let blob = if index == 0 && color == crate::filefilterparams::RuleColor::default() && rule.legacy_fg {
             palette::index_color(fg, 1)
         } else { write_rule_color(color) };
         db.set_blob(key, name, &blob)?;
@@ -2830,9 +2848,10 @@ fn read_rule_color(blob: &[u8]) -> crate::filefilterparams::RuleColor {
     let foreground = channel(8);
     let background = channel(12);
     if foreground == Some(0xff00_0000) && background == Some(0xff00_0000) {
-        return RuleColor::default();
+        return RuleColor { foreground: None, background: None,
+            underline: channel(16), flags, defined: true };
     }
-    RuleColor { foreground, background, underline: channel(16), flags }
+    RuleColor { foreground, background, underline: channel(16), flags, defined: true }
 }
 
 fn write_rule_color(color: crate::filefilterparams::RuleColor) -> [u8; 24] {
@@ -2842,7 +2861,7 @@ fn write_rule_color(color: crate::filefilterparams::RuleColor) -> [u8; 24] {
     let mut blob = [0u8; 24];
     let inferred_flags = (color.foreground.is_some_and(|value| value <= 0xff) as u64)
         | ((color.background.is_some_and(|value| value <= 0xff) as u64) << 1)
-        | ((color.underline.is_some_and(|value| value <= 0xff) as u64) << 2);
+        | ((color.underline.is_some_and(|value| value <= 0xff) as u64) << 3);
     blob[..8].copy_from_slice(&(if color.flags == 0 { inferred_flags } else { color.flags }).to_le_bytes());
     for (offset, value) in [(8, color.foreground), (12, color.background), (16, color.underline)] {
         if let Some(value) = value {
@@ -9197,6 +9216,63 @@ mod tests {
         assert_eq!(rule.mask, "*.txt");
         assert_eq!(rule.colors.states[0].file.foreground, Some(0xff33_2211));
         assert!(rule.colors.inherit_mark);
+    }
+
+    #[test]
+    fn unchanged_legacy_palette_color_keeps_blob_style_and_underline() {
+        let scratch = Scratch::new("highlight-legacy-color");
+        let path = scratch.0.join("far.db");
+        let mut blob = crate::palette::index_color(0, 0);
+        let flags = 0x5000_0000_0000_000fu64;
+        blob[..8].copy_from_slice(&flags.to_le_bytes());
+        blob[16..20].copy_from_slice(&0xff00_000eu32.to_le_bytes());
+        {
+            let db = ConfigDb::open_at(&path).unwrap();
+            let root = db.child_key(0, "Highlight", true).unwrap().unwrap();
+            let group = db.child_key(root, "Group0", true).unwrap().unwrap();
+            db.set_value(group, "Mask", &StoredValue::Text("*.log".into())).unwrap();
+            db.set_blob(group, "NormalColor", &blob).unwrap();
+        }
+        let db = ConfigDb::open_at(&path).unwrap();
+        let mut rules = super::load_highlights(&db).unwrap().unwrap();
+        assert_eq!(rules[0].colors.states[0].file.flags & 0x5000_0000_0000_0000, 0x5000_0000_0000_0000);
+        assert_eq!(rules[0].colors.states[0].file.underline, Some(0xff00_000e));
+        rules[0].apply_form(&["*.log".into(), "".into(), "0".into()], &[false]);
+        super::save_highlights(&db, &rules).unwrap();
+        let group = db.child_key(db.child_key(0, "Highlight", false).unwrap().unwrap(), "Group0", false).unwrap().unwrap();
+        assert_eq!(db.get_blob(group, "NormalColor"), Some(blob.to_vec()));
+        drop(db);
+        let reopened = ConfigDb::open_at(&path).unwrap();
+        let rules = super::load_highlights(&reopened).unwrap().unwrap();
+        let file = crate::filefilterparams::FilterFile { name: "a.log", size: 1,
+            created: None, modified: None, opened: None, changed: None, attributes: 0, hard_links: 1 };
+        let resolved = crate::hilight::get_hi_color(&file, &rules, std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(resolved.states[0].file.foreground, None);
+        assert_eq!(resolved.states[0].file.background, None);
+        assert_eq!(resolved.states[0].file.underline, Some(0xff00_000e));
+        assert_eq!(resolved.states[0].file.flags & 0x5000_0000_0000_0000, 0x5000_0000_0000_0000);
+    }
+
+    #[test]
+    fn transparent_color_payload_does_not_override_palette_or_prior_rule() {
+        let scratch = Scratch::new("highlight-transparent-payload");
+        let path = scratch.0.join("far.db");
+        let mut blob = crate::palette::index_color(12, 1);
+        blob[11] = 0;
+        let db = ConfigDb::open_at(&path).unwrap();
+        let root = db.child_key(0, "Highlight", true).unwrap().unwrap();
+        let group = db.child_key(root, "Group0", true).unwrap().unwrap();
+        db.set_value(group, "Mask", &StoredValue::Text("*.log".into())).unwrap();
+        db.set_blob(group, "NormalColor", &blob).unwrap();
+        let loaded = super::load_highlights(&db).unwrap().unwrap();
+        let file = crate::filefilterparams::FilterFile { name: "a.log", size: 1,
+            created: None, modified: None, opened: None, changed: None, attributes: 0, hard_links: 1 };
+        let alone = crate::hilight::get_hi_color(&file, &loaded, std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(alone.states[0].file.foreground, None);
+        let first = super::HighlightRule { mask: "*.log".into(), fg: 10,
+            continue_processing: true, ..super::HighlightRule::default() };
+        let together = crate::hilight::get_hi_color(&file, &[first, loaded[0].clone()], std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(together.states[0].file.foreground, Some(10));
     }
 
     #[test]
