@@ -292,6 +292,63 @@ pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
+/// The system code page used for unsigned description files on this host.
+/// A caller must explicitly select a legacy page when the source is known to use one.
+pub fn description_default_codepage(ansi: bool) -> io::Result<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        if ansi {
+            Ok(65001)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "no system OEM description code page is configured",
+            ))
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ansi;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "system description code page is unavailable on this platform",
+        ))
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestScratchDir(pub PathBuf);
+
+#[cfg(test)]
+impl TestScratchDir {
+    pub(crate) fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "rc-diz-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("cannot create description test directory: {err}"),
+            }
+        }
+    }
+    pub(crate) fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn read_bytes_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
     use std::io::{Seek, SeekFrom};
     let mut file = File::open(path)?;
@@ -322,6 +379,185 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
     }
     std::fs::write(path, bytes)
+}
+
+/// Replace a description file only after its complete byte stream has been prepared.
+/// The sibling temporary file keeps the rename on the same volume.
+pub fn replace_bytes(path: &Path, bytes: &[u8], set_hidden: bool) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = set_hidden;
+        replace_description_linux(path, bytes)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, bytes, set_hidden);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "description replacement is unavailable on this platform",
+        ))
+    }
+}
+
+/// Remove an emptied description file on hosts where the description write path is supported.
+pub fn delete_description_file(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::remove_file(path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "description deletion is unavailable on this platform",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn replace_description_linux(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let source = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(file) => {
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "description replacement requires a regular file with one link",
+                ));
+            }
+            Some(file)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    for _ in 0..128 {
+        let temp = parent.join(format!(
+            ".rcdiz-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut output = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+        {
+            Ok(output) => output,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        // Only this branch owns `temp`; a colliding sibling is never removed.
+        let result = (|| {
+            output.write_all(bytes)?;
+            if let Some(original) = &source {
+                copy_description_metadata(original, &output)?;
+            }
+            output.sync_all()?;
+            drop(output);
+            std::fs::rename(&temp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        return result;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not reserve a description temporary file",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn copy_description_metadata(source: &File, target: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let src = source.metadata()?;
+    let dst = target.metadata()?;
+    if (src.uid(), src.gid()) != (dst.uid(), dst.gid()) {
+        let rc = unsafe { libc::fchown(target.as_raw_fd(), src.uid(), src.gid()) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    target.set_permissions(std::fs::Permissions::from_mode(src.mode() & 0o7777))?;
+    copy_description_xattrs(source, target)?;
+    let after = target.metadata()?;
+    if (src.uid(), src.gid(), src.mode() & 0o7777)
+        != (after.uid(), after.gid(), after.mode() & 0o7777)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "description ownership, group, or permissions could not be preserved",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_description_xattrs(source: &File, target: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let src = source.as_raw_fd();
+    let dst = target.as_raw_fd();
+    let source_names = description_xattr_names(src)?;
+    for name in description_xattr_names(dst)? {
+        if !source_names.contains(&name) {
+            let rc = unsafe { libc::fremovexattr(dst, name.as_ptr()) };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    for name in source_names {
+        let length = unsafe { libc::fgetxattr(src, name.as_ptr(), std::ptr::null_mut(), 0) };
+        if length < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut value = vec![0u8; length as usize];
+        let actual =
+            unsafe { libc::fgetxattr(src, name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+        if actual < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        value.truncate(actual as usize);
+        let rc =
+            unsafe { libc::fsetxattr(dst, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn description_xattr_names(fd: std::os::fd::RawFd) -> io::Result<Vec<std::ffi::CString>> {
+    use std::ffi::CString;
+    let length = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+    if length < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut names = vec![0u8; length as usize];
+    let actual = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
+    if actual < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    names.truncate(actual as usize);
+    names
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            CString::new(name)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid xattr name"))
+        })
+        .collect()
 }
 
 pub fn file_len(path: &Path) -> io::Result<u64> {
@@ -1176,6 +1412,197 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn description_replace_never_removes_colliding_sibling() {
+        let dir = Scratch::new("diz-collision");
+        let dest = dir.0.join("Descript.ion");
+        std::fs::write(&dest, b"old").unwrap();
+        let pid = std::process::id();
+        let candidates: Vec<_> = (0..32)
+            .map(|n| {
+                let old = dir.0.join(format!(".Descript.ion.rustcommander-{pid}-{n}"));
+                let new = dir.0.join(format!(".rcdiz-{pid}-{n}"));
+                std::fs::write(&old, b"owned by another process").unwrap();
+                std::fs::write(&new, b"owned by another process").unwrap();
+                (old, new)
+            })
+            .collect();
+        replace_bytes(&dest, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        for (old, new) in candidates {
+            assert_eq!(std::fs::read(old).unwrap(), b"owned by another process");
+            assert_eq!(std::fs::read(new).unwrap(), b"owned by another process");
+        }
+    }
+
+    #[test]
+    fn description_replace_handles_maximum_length_basename() {
+        let dir = Scratch::new("diz-name");
+        let dest = dir.0.join("a".repeat(240));
+        std::fs::write(&dest, b"old").unwrap();
+        replace_bytes(&dest, b"new", false).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn description_replace_preserves_private_mode_owner_and_xattr() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = Scratch::new("diz-metadata");
+        let dest = dir.0.join("Descript.ion");
+        std::fs::write(&dest, b"private").unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let name = std::ffi::CString::new("user.rustcommander.test").unwrap();
+        let cpath = std::ffi::CString::new(dest.as_os_str().as_bytes()).unwrap();
+        let value = b"keep";
+        let rc = unsafe {
+            libc::setxattr(
+                cpath.as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "test filesystem must support user xattrs: {}",
+            io::Error::last_os_error()
+        );
+        let before = std::fs::metadata(&dest).unwrap();
+        replace_bytes(&dest, b"new private contents", false).unwrap();
+        let after = std::fs::metadata(&dest).unwrap();
+        assert_eq!(after.mode() & 0o777, 0o600);
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        let mut got = [0u8; 32];
+        let len = unsafe {
+            libc::getxattr(
+                cpath.as_ptr(),
+                name.as_ptr(),
+                got.as_mut_ptr().cast(),
+                got.len(),
+            )
+        };
+        assert_eq!(
+            len,
+            4,
+            "xattr must survive replacement: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(&got[..len as usize], b"keep");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn description_replace_preserves_posix_acl() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = Scratch::new("diz-acl");
+        let dest = dir.0.join("Descript.ion");
+        std::fs::write(&dest, b"old").unwrap();
+        let path = std::ffi::CString::new(dest.as_os_str().as_bytes()).unwrap();
+        let name = std::ffi::CString::new("system.posix_acl_access").unwrap();
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (1u16, 6u16, u32::MAX),
+            (2, 4, 65534),
+            (4, 0, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        let rc = unsafe {
+            libc::setxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "test filesystem must support POSIX ACLs: {}",
+            io::Error::last_os_error()
+        );
+        replace_bytes(&dest, b"new", false).unwrap();
+        let mut actual = vec![0u8; acl.len()];
+        let len = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                actual.as_mut_ptr().cast(),
+                actual.len(),
+            )
+        };
+        assert_eq!(
+            len as usize,
+            acl.len(),
+            "ACL must survive replacement: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(actual, acl);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn description_replace_does_not_inherit_new_directory_acl() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = Scratch::new("diz-default-acl");
+        let dest = dir.0.join("Descript.ion");
+        std::fs::write(&dest, b"old").unwrap();
+        let dir_path = std::ffi::CString::new(dir.0.as_os_str().as_bytes()).unwrap();
+        let file_path = std::ffi::CString::new(dest.as_os_str().as_bytes()).unwrap();
+        let default_name = std::ffi::CString::new("system.posix_acl_default").unwrap();
+        let access_name = std::ffi::CString::new("system.posix_acl_access").unwrap();
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (1u16, 7u16, u32::MAX),
+            (2, 4, 65534),
+            (4, 0, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        let rc = unsafe {
+            libc::setxattr(
+                dir_path.as_ptr(),
+                default_name.as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "test filesystem must support default ACLs: {}",
+            io::Error::last_os_error()
+        );
+        replace_bytes(&dest, b"new", false).unwrap();
+        let len = unsafe {
+            libc::getxattr(
+                file_path.as_ptr(),
+                access_name.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(len, -1, "an inherited ACL was published");
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENODATA)
+        );
     }
 
     #[test]

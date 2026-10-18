@@ -3321,15 +3321,15 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::PreparePanelView`
 - [ ] `FileList::PrepareColumnWidths`
 - [ ] `CanMakeStripes`
-- [ ] `FileList::PrepareStripes`
+- [x] `FileList::PrepareStripes`
 - [ ] `FileList::HighlightBorder`
 - [ ] `FileList::ShowList`
 - [ ] `FileList::IsModeFullScreen`
 - [ ] `FileList::background_update`
 - [ ] `FileList::IsDizDisplayed`
 - [ ] `bool`
-- [ ] `FileList::IsColumnDisplayed`
-- [ ] `FileList::GetColumnsCount`
+- [x] `FileList::IsColumnDisplayed`
+- [x] `FileList::GetColumnsCount`
 - [ ] `FileList::GetSelectedFirstMode`
 - [ ] `FileList::on_swap`
 - [ ] `FileList::GetContentData`

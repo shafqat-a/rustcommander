@@ -95,6 +95,9 @@ pub struct Config {
     /// `editor_backup` stays on this struct and is not `CreateBackups`.
     #[serde(skip)]
     pub editor: EditorSettings,
+    /// Stored panel mode overrides loaded from far.db.
+    #[serde(skip)]
+    pub panel_modes: Vec<PanelMode>,
     pub highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
@@ -1851,6 +1854,7 @@ impl Default for Config {
             diz: DizSettings::default(),
             viewer: ViewerSettings::default(),
             editor: EditorSettings::default(),
+            panel_modes: Vec::new(),
             highlights: default_highlights(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
@@ -1928,6 +1932,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_diz(db);
         cfg.read_viewer(db);
         cfg.read_editor(db);
+        cfg.panel_modes = (0..10).map(|id| load_panel_mode(db, PanelModeSlot::Predefined(id))).collect();
         cfg.read_color_scheme(db);
         cfg.read_panel_color(db);
         if let Ok(Some(rules)) = load_highlights(db) {
@@ -2401,6 +2406,7 @@ pub struct PanelMode {
     pub status_column_titles: String,
     pub status_column_widths: String,
     pub flags: i64,
+    pub(crate) stored: bool,
 }
 
 /// `Predefined` is the Far mode id (`3` is Full). `Custom` is the index under `CustomModes`.
@@ -2428,6 +2434,7 @@ impl PanelMode {
             status_column_titles: text(3),
             status_column_widths: text(4),
             flags,
+            stored: true,
         }
     }
 
@@ -2568,6 +2575,7 @@ fn read_mode(db: &crate::configdb::ConfigDb, key: i64) -> PanelMode {
         status_column_titles: text("StatusColumnTitles"),
         status_column_widths: text("StatusColumnWidths"),
         flags,
+        stored: true,
     }
 }
 
@@ -2777,6 +2785,32 @@ mod tests {
         cfg.color_scheme = "from-file".into();
         cfg.show_clock = false;
         cfg
+    }
+
+    #[test]
+    fn config_load_passes_saved_predefined_mode_to_file_list() {
+        let scratch = Scratch::new("mode-render");
+        let db = ConfigDb::open_at(&scratch.0.join("far.db")).unwrap();
+        let mut saved = super::PanelMode::default();
+        saved.column_titles = "N,S,Z".into();
+        saved.column_widths = "0,6,50%".into();
+        saved.status_column_titles = "N,S".into();
+        saved.status_column_widths = "0,6".into();
+        super::save_panel_mode(&db, super::PanelModeSlot::Predefined(3), &saved).unwrap();
+        let cfg = load_with(Some(&db), &scratch.0.join("config.json"));
+        let opt = crate::state::list_opt(&cfg, true);
+        let list = crate::filelist::FileList::open(crate::filelist::Place::Temp { title: "test".into(), items: Vec::new() }, opt, 3);
+        assert_eq!(list.panel_mode().columns.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![crate::filelist::Col::Name, crate::filelist::Col::Size, crate::filelist::Col::Desc]);
+    }
+
+    #[test]
+    fn saved_empty_mode_can_clear_builtin_fullscreen_flag() {
+        let scratch = Scratch::new("mode-flags");
+        let db = ConfigDb::open_at(&scratch.0.join("far.db")).unwrap();
+        super::save_panel_mode(&db, super::PanelModeSlot::Predefined(5), &super::PanelMode::default()).unwrap();
+        let cfg = load_with(Some(&db), &scratch.0.join("config.json"));
+        let list = crate::filelist::FileList::open(crate::filelist::Place::Temp { title: "test".into(), items: Vec::new() }, crate::state::list_opt(&cfg, true), 5);
+        assert!(!list.panel_mode().full_screen);
     }
 
     #[test]
@@ -3763,6 +3797,8 @@ mod tests {
         crate::platform::fs::create_dir(&dir).unwrap();
         crate::platform::fs::write_bytes(&dir.join("hello.txt"), b"hi").unwrap();
         let mut app = crate::state::App::fresh(dir.clone(), dir.clone());
+        app.left.files.mode = 4;
+        app.right.files.mode = 4;
         let area = ratatui::layout::Rect::new(0, 0, 100, 30);
         let mut buf = ratatui::buffer::Buffer::empty(area);
         crate::draw::render(&app, area, &mut buf);
@@ -6377,7 +6413,7 @@ mod tests {
             assert_eq!(crate::filelist::view_mode(8).title, "Owners");
             assert_eq!(menu.items[7].label, "File own&ers");
             assert_eq!(crate::filelist::view_mode(3).title, "Full");
-            assert_eq!(crate::filelist::view_mode(3).columns.len(), 3);
+            assert_eq!(crate::filelist::view_mode(3).columns.len(), 4);
 
             let mut custom_a = super::PanelMode::default();
             custom_a.name = "Extra".into();

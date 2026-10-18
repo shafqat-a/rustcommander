@@ -19,6 +19,8 @@ pub fn on_input(app: &mut App, input: Input) {
         Input::Resize(w, h) => {
             app.cols = w;
             app.rows = h;
+            ensure_file_visible(app, SideId::Left);
+            ensure_file_visible(app, SideId::Right);
         }
         Input::Paste(text) => paste(app, &text),
         Input::Mouse(mouse) => {
@@ -490,8 +492,9 @@ fn panel_key(app: &mut App, key: Key) {
                 c.to_digit(10).unwrap_or(3) as u8,
             ))
             .id;
-            app.active_side_mut().files.mode = mode;
+            app.active_side_mut().files.set_view_mode(mode);
             app.active_side_mut().view = PanelView::Files;
+            ensure_active_file_visible(app);
         }
         (true, false, false, BaseKey::Left) if app.cmdline.is_empty() => {
             app.split = app.split.saturating_sub(5).max(15);
@@ -507,6 +510,7 @@ fn panel_key(app: &mut App, key: Key) {
             app.fast.push(c.to_ascii_lowercase());
             let prefix = app.fast.clone();
             app.active_side_mut().files.jump_prefix(&prefix);
+            ensure_active_file_visible(app);
         }
         (false, false, false, BaseKey::Tab) => {
             if app.config.tab_complete && !app.cmdline.is_empty() {
@@ -560,19 +564,27 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Up) => move_panel(app, -1, page),
         (false, false, false, BaseKey::Down) => move_panel(app, 1, page),
-        (false, false, true, BaseKey::Up) => app.active_side_mut().files.move_selection(-1),
-        (false, false, true, BaseKey::Down) => app.active_side_mut().files.move_selection(1),
+        (false, false, true, BaseKey::Up) => shift_move_panel(app, -1, 1, false),
+        (false, false, true, BaseKey::Down) => shift_move_panel(app, 1, 1, false),
         (false, false, true, BaseKey::Home) => {
             let steps = app.active_side().files.cursor;
-            app.active_side_mut().files.move_selection_range(-1, steps, true);
+            shift_move_panel(app, -1, steps, true);
         }
         (false, false, true, BaseKey::End) => {
             let files = &app.active_side().files;
             let steps = files.len_view().saturating_sub(files.cursor + 1);
-            app.active_side_mut().files.move_selection_range(1, steps, true);
+            shift_move_panel(app, 1, steps, true);
         }
-        (false, false, true, BaseKey::PageUp) => app.active_side_mut().files.move_selection_range(-1, page.saturating_sub(1), false),
-        (false, false, true, BaseKey::PageDown) => app.active_side_mut().files.move_selection_range(1, page.saturating_sub(1), false),
+        (false, false, true, BaseKey::PageUp) => shift_move_panel(app, -1, page.saturating_mul(panel_stripes(app)).saturating_sub(1), false),
+        (false, false, true, BaseKey::PageDown) => shift_move_panel(app, 1, page.saturating_mul(panel_stripes(app)).saturating_sub(1), false),
+        (false, false, true, BaseKey::Left | BaseKey::Right) => {
+            let delta = if key.base == BaseKey::Left { -1 } else { 1 };
+            if panel_stripes(app) > 1 {
+                shift_move_panel(app, delta, page, true);
+            } else if app.cmdline.is_empty() {
+                shift_move_panel(app, delta, page.saturating_sub(1), false);
+            }
+        }
         (false, false, false, BaseKey::PageUp) => move_panel(app, -(page as isize).max(1), page),
         (false, false, false, BaseKey::PageDown) => move_panel(app, page.max(1) as isize, page),
         (false, false, false, BaseKey::Home) => {
@@ -591,11 +603,12 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Left) => {
             if app.active_side().view == PanelView::Files
-                && view_mode(app.active_side().files.mode).name_columns > 1
+                && panel_stripes(app) > 1
                 && app.cmdline.is_empty()
             {
                 let rows = page.max(1);
                 app.active_side_mut().files.move_by(-(rows as isize));
+                ensure_active_file_visible(app);
             } else if app.active_side().view == PanelView::Tree {
                 app.active_side_mut().tree.toggle();
             } else {
@@ -604,18 +617,22 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Right) => {
             if app.active_side().view == PanelView::Files
-                && view_mode(app.active_side().files.mode).name_columns > 1
+                && panel_stripes(app) > 1
                 && app.cmdline.is_empty()
             {
                 let rows = page.max(1);
                 app.active_side_mut().files.move_by(rows as isize);
+                ensure_active_file_visible(app);
             } else if app.active_side().view == PanelView::Tree {
                 app.active_side_mut().tree.toggle();
             } else {
                 app.cmdline.right();
             }
         }
-        (false, false, false, BaseKey::Insert | BaseKey::Numpad0) => app.active_side_mut().files.insert_selection(),
+        (false, false, false, BaseKey::Insert | BaseKey::Numpad0) => {
+            app.active_side_mut().files.insert_selection();
+            ensure_active_file_visible(app);
+        }
         (false, false, true, BaseKey::Char('+')) if app.cmdline.is_empty() => {
             let folders = app.config.select_folders;
             app.active_side_mut().files.select_all(folders);
@@ -674,7 +691,8 @@ fn move_panel(app: &mut App, delta: isize, page: usize) {
     match app.active_side().view {
         PanelView::Files | PanelView::Info | PanelView::Quick => {
             app.active_side_mut().files.move_by(delta);
-            app.active_side_mut().files.ensure_visible(page.max(1));
+            let visible = page.max(1) * panel_stripes(app);
+            app.active_side_mut().files.ensure_visible(visible);
         }
         PanelView::Tree => {
             app.active_side_mut().tree.move_by(delta);
@@ -684,6 +702,11 @@ fn move_panel(app: &mut App, delta: isize, page: usize) {
             app.active_side_mut().procs.move_by(delta);
         }
     }
+}
+
+fn shift_move_panel(app: &mut App, delta: isize, steps: usize, include_final: bool) {
+    app.active_side_mut().files.move_selection_range(delta, steps, include_final);
+    ensure_active_file_visible(app);
 }
 
 fn jump_ends(app: &mut App, home: bool) {
@@ -704,6 +727,7 @@ fn jump_ends(app: &mut App, home: bool) {
             let n = app.active_side().files.len_view();
             if n > 0 {
                 app.active_side_mut().files.cursor = if home { 0 } else { n - 1 };
+                ensure_active_file_visible(app);
             }
         }
     }
@@ -855,23 +879,25 @@ fn click_panel(app: &mut App, rect: Rect, mouse: Mouse) {
     if app.active_side().view != PanelView::Files {
         return;
     }
-    let header = rect.y + 2;
-    if mouse.y < header || mouse.y + 2 >= rect.y + rect.height {
+    let header = draw::file_first_row(rect, &app.config.panel);
+    if mouse.y < header || mouse.y >= header + draw::file_rows(rect, &app.config.panel) as u16 {
         return;
     }
     let row = (mouse.y - header) as usize;
+    let inner_h = draw::file_rows(rect, &app.config.panel);
     let files = &mut app.active_side_mut().files;
-    let mode = view_mode(files.mode);
-    let inner_h = rect.height.saturating_sub(4) as usize;
-    if mode.name_columns > 1 {
-        let col_w = (rect.width.saturating_sub(2) / mode.name_columns as u16).max(1);
-        let col = ((mouse.x.saturating_sub(rect.x + 1)) / col_w) as usize;
-        let idx = files.scroll + col * inner_h.max(1) + row;
-        if idx < files.len_view() {
-            files.cursor = idx;
-        }
-    } else {
-        let idx = files.scroll + row;
+    let layout = files
+        .panel_mode()
+        .layout(rect.width.saturating_sub(2) as usize);
+    let x = mouse.x.saturating_sub(rect.x + 1) as usize;
+    if let Some((column, _)) = layout
+        .columns
+        .iter()
+        .enumerate()
+        .find(|(_, (_, left, width))| x >= *left && x < *left + *width + 1)
+    {
+        let stripe = column / layout.columns_per_stripe;
+        let idx = files.scroll + stripe * inner_h + row;
         if idx < files.len_view() {
             files.cursor = idx;
         }
@@ -888,7 +914,298 @@ fn in_rect(mouse: Mouse, rect: Rect) -> bool {
 fn panel_page(app: &App) -> usize {
     let key = if app.config.show_keybar { 1 } else { 0 };
     let height = app.rows.saturating_sub(key + 1 + app.gap);
-    height.saturating_sub(4) as usize
+    if app.active_side().view == PanelView::Files {
+        draw::file_rows(Rect::new(0, 0, app.cols, height), &app.config.panel)
+    } else {
+        height.saturating_sub(4) as usize
+    }
+}
+
+fn panel_stripes(app: &App) -> usize {
+    let area = Rect::new(0, 0, app.cols, app.rows);
+    let regions = draw::layout(app, area);
+    let rect = match app.active {
+        SideId::Left => regions.left,
+        SideId::Right => regions.right,
+    };
+    rect.map(|r| {
+        app.active_side()
+            .files
+            .columns_count(r.width.saturating_sub(2) as usize)
+    })
+    .unwrap_or(1)
+}
+
+pub(crate) fn ensure_active_file_visible(app: &mut App) {
+    ensure_file_visible(app, app.active);
+}
+
+pub(crate) fn ensure_file_visible(app: &mut App, side: SideId) {
+    if app.cols < 20 || app.rows < 6 {
+        return;
+    }
+    let area = Rect::new(0, 0, app.cols, app.rows);
+    let regions = draw::layout(app, area);
+    let rect = match side {
+        SideId::Left => regions.left,
+        SideId::Right => regions.right,
+    };
+    if let Some(rect) = rect {
+        let rows = draw::file_rows(rect, &app.config.panel).max(1);
+        let stripes = app
+            .side(side)
+            .files
+            .columns_count(rect.width.saturating_sub(2) as usize);
+        app.side_mut(side).files.ensure_visible(rows * stripes);
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    use crate::platform::{env, fs};
+
+    #[test]
+    fn shift_page_uses_all_painted_stripes_and_keeps_cursor_visible() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-selection-page-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 { fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(1);
+        app.left.files.position_on("item00");
+        assert_eq!(panel_page(&app), 8);
+        assert_eq!(panel_stripes(&app), 3);
+        on_input(&mut app, Input::Key(Key { base: BaseKey::PageDown, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item23");
+        assert_eq!(app.left.files.real_selected_count(), 23);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + 24);
+        app.left.files.clear_selection();
+        app.left.files.set_view_mode(2);
+        app.left.files.position_on("item23");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierReleasedShift)));
+        assert_eq!(panel_stripes(&app), 2);
+        on_input(&mut app, Input::Key(Key { base: BaseKey::PageUp, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item08");
+        assert_eq!(app.left.files.real_selected_count(), 15);
+        assert!(app.left.files.cursor < app.left.files.scroll + 16);
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn shift_horizontal_uses_stripe_height_then_single_stripe_page() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-selection-horizontal-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 { fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(1);
+        app.left.files.position_on("item00");
+        let shift_right = Key { base: BaseKey::Right, ctrl: false, alt: false, shift: true };
+        on_input(&mut app, Input::Key(shift_right));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item08");
+        assert_eq!(app.left.files.real_selected_count(), 9);
+        on_input(&mut app, Input::Key(shift_right));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item16");
+        assert_eq!(app.left.files.real_selected_count(), 17);
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierReleasedShift)));
+        on_input(&mut app, Input::Key(Key { base: BaseKey::Left, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item08");
+        assert_eq!(app.left.files.real_selected_count(), 8);
+        app.left.files.clear_selection();
+        app.left.files.set_view_mode(3);
+        app.left.files.position_on("item00");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierReleasedShift)));
+        on_input(&mut app, Input::Key(shift_right));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item07");
+        assert_eq!(app.left.files.real_selected_count(), 7);
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn shift_end_and_home_keep_selected_cursor_in_viewport() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-selection-ends-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 { fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(2);
+        app.left.files.position_on("item00");
+        let key = |base| Input::Key(Key { base, ctrl: false, alt: false, shift: true });
+        on_input(&mut app, key(BaseKey::End));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item59");
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + 16);
+        on_input(&mut app, key(BaseKey::Home));
+        assert_eq!(app.left.files.current().unwrap().info.name, "..");
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + 16);
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn mouse_and_navigation_use_the_rendered_stripe_address() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-input-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        for mode in [1, 2] {
+            app.left.files.set_view_mode(mode);
+            app.left.files.scroll = 0;
+            let rect = draw::layout(&app, Rect::new(0, 0, app.cols, app.rows))
+                .left
+                .unwrap();
+            let rows = rect.height as usize - 5;
+            let layout = app.left.files.panel_mode().layout(rect.width as usize - 2);
+            let second_x = rect.x + 1 + layout.columns[layout.columns_per_stripe].1 as u16;
+            click_panel(
+                &mut app,
+                rect,
+                Mouse {
+                    x: second_x,
+                    y: rect.y + 2,
+                    kind: MouseKind::Down(MouseButton::Left),
+                },
+            );
+            assert_eq!(app.left.files.cursor, rows, "mode {mode}");
+            move_panel(&mut app, (rows * layout.stripes) as isize, rows);
+            assert!(app.left.files.cursor >= app.left.files.scroll);
+            assert!(app.left.files.cursor < app.left.files.scroll + rows * layout.stripes);
+        }
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn switching_from_brief_to_full_keeps_current_item_visible() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-switch-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(1);
+        app.left.files.position_on("item20");
+        let selected = app.left.files.current().unwrap().info.name.clone();
+        on_input(
+            &mut app,
+            crate::keys::Input::Key(Key {
+                base: BaseKey::Char('3'),
+                ctrl: true,
+                alt: false,
+                shift: false,
+            }),
+        );
+        assert_eq!(app.left.files.current().unwrap().info.name, selected);
+        let rows = panel_page(&app);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + rows * panel_stripes(&app));
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn horizontal_keys_end_and_resize_keep_cursor_in_painted_stripes() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-viewport-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(2);
+        let visible = |app: &App| {
+            let rect = draw::layout(app, Rect::new(0, 0, app.cols, app.rows))
+                .left
+                .unwrap();
+            let rows = draw::file_rows(rect, &app.config.panel);
+            let stripes = app
+                .left
+                .files
+                .columns_count(rect.width.saturating_sub(2) as usize);
+            app.left.files.cursor >= app.left.files.scroll
+                && app.left.files.cursor < app.left.files.scroll + rows * stripes
+        };
+        let key = |base| {
+            Input::Key(Key {
+                base,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            })
+        };
+        for _ in 0..3 {
+            on_input(&mut app, key(BaseKey::Right));
+        }
+        assert!(visible(&app), "Right moved past the visible stripes");
+        on_input(&mut app, key(BaseKey::End));
+        assert!(visible(&app), "End moved past the visible stripes");
+        on_input(&mut app, Input::Resize(35, 9));
+        assert!(visible(&app), "resize left the cursor outside the viewport");
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn resizing_both_panels_through_tiny_widths_is_safe() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-tiny-resize-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        assert!(app.left.visible && app.right.visible);
+        app.left.files.cursor = 30;
+        for width in [0, 10, 15, 90] {
+            on_input(&mut app, Input::Resize(width, 20));
+            let bounds = Rect::new(0, 0, width, 20);
+            let regions = draw::layout(&app, bounds);
+            for rect in [regions.left, regions.right].into_iter().flatten() {
+                assert!(rect.x + rect.width <= width, "width {width}: {rect:?}");
+            }
+        }
+        let rect = draw::layout(&app, Rect::new(0, 0, app.cols, app.rows))
+            .left
+            .unwrap();
+        let capacity = draw::file_rows(rect, &app.config.panel)
+            * app.left.files.columns_count(rect.width.saturating_sub(2) as usize);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + capacity);
+        fs::remove_tree(&dir).unwrap();
+    }
 }
 
 fn message(title: &str, text: String) -> Modal {

@@ -5,11 +5,14 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use unicode_width::UnicodeWidthStr;
 
 use crate::archive;
-use crate::config::{default_sort_layers, SortBy, SortLayer, SortOrder};
+use crate::config::{SortBy, SortLayer, SortOrder, default_sort_layers};
+use crate::filefilterparams::{
+    DEFAULT_SORT_GROUP, DateType, FileFilterParams, FilterDates, FilterFile,
+};
 use crate::filemasks::{FileMasks, Mask};
-use crate::filefilterparams::{FileFilterParams, FilterFile, FilterDates, DateType, DEFAULT_SORT_GROUP};
 use crate::platform::fs::{self, FileInfo};
 use crate::platform::security;
 
@@ -48,6 +51,8 @@ impl Place {
 pub enum Col {
     Name,
     Size,
+    Date,
+    Time,
     Write,
     Create,
     Access,
@@ -56,6 +61,7 @@ pub enum Col {
     Owner,
     Links,
     Desc,
+    Extension,
 }
 
 impl Col {
@@ -63,6 +69,8 @@ impl Col {
         match self {
             Self::Name => "Name",
             Self::Size => "Size",
+            Self::Date => "Date",
+            Self::Time => "Time",
             Self::Write => "Write",
             Self::Create => "Created",
             Self::Access => "Accessed",
@@ -71,6 +79,7 @@ impl Col {
             Self::Owner => "Owner",
             Self::Links => "Links",
             Self::Desc => "Description",
+            Self::Extension => "Ext",
         }
     }
 }
@@ -89,25 +98,25 @@ pub fn view_mode(id: u8) -> ViewMode {
         0 => ViewMode {
             id: 0,
             title: "Alternative full",
-            columns: &[Col::Name, Col::Size, Col::Write],
+            columns: &[Col::Name, Col::Size, Col::Date],
             name_columns: 1,
         },
         1 => ViewMode {
             id: 1,
             title: "Brief",
-            columns: &[Col::Name],
+            columns: &[Col::Name, Col::Name, Col::Name],
             name_columns: 3,
         },
         2 => ViewMode {
             id: 2,
             title: "Medium",
-            columns: &[Col::Name],
+            columns: &[Col::Name, Col::Name],
             name_columns: 2,
         },
         3 => ViewMode {
             id: 3,
             title: "Full",
-            columns: &[Col::Name, Col::Size, Col::Write],
+            columns: &[Col::Name, Col::Size, Col::Date, Col::Time],
             name_columns: 1,
         },
         4 => ViewMode {
@@ -139,23 +148,308 @@ pub fn view_mode(id: u8) -> ViewMode {
         7 => ViewMode {
             id: 7,
             title: "Long descriptions",
-            columns: &[Col::Name, Col::Desc],
+            columns: &[Col::Name, Col::Size, Col::Desc],
             name_columns: 1,
         },
         8 => ViewMode {
             id: 8,
             title: "Owners",
-            columns: &[Col::Name, Col::Owner],
+            columns: &[Col::Name, Col::Size, Col::Owner],
             name_columns: 1,
         },
         9 => ViewMode {
             id: 9,
             title: "Links",
-            columns: &[Col::Name, Col::Links],
+            columns: &[Col::Name, Col::Size, Col::Links],
             name_columns: 1,
         },
         _ => view_mode(3),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnWidth {
+    Auto,
+    Fixed(usize),
+    Percent(usize),
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelColumn {
+    pub kind: Col,
+    pub width: ColumnWidth,
+    pub flags: ColumnFlags,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColumnFlags {
+    pub mark: bool,
+    pub right_align: bool,
+    pub no_extension: bool,
+    pub group_digits: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PanelModeSettings {
+    pub columns: Vec<PanelColumn>,
+    pub status: Vec<PanelColumn>,
+    pub full_screen: bool,
+    pub(crate) align_extensions: bool,
+    pub(crate) align_folder_extensions: bool,
+    pub(crate) folders_upper_case: bool,
+    pub(crate) files_lower_case: bool,
+    pub(crate) upper_to_lower_case: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PanelLayout {
+    pub columns: Vec<(Col, usize, usize)>, // kind, x relative to panel interior, width
+    pub flags: Vec<ColumnFlags>,
+    pub stripes: usize,
+    pub columns_per_stripe: usize,
+}
+
+impl PanelModeSettings {
+    pub fn builtin(id: u8) -> Self {
+        use Col::*;
+        use ColumnWidth::*;
+        let a = |kind| PanelColumn {
+            kind,
+            width: Auto,
+            flags: ColumnFlags::default(),
+        };
+        let f = |kind, n| PanelColumn {
+            kind,
+            width: Fixed(n),
+            flags: ColumnFlags::default(),
+        };
+        let p = |kind, n| PanelColumn {
+            kind,
+            width: Percent(n),
+            flags: ColumnFlags::default(),
+        };
+        let detail_status = vec![a(Name), f(Size, 6), a(Date), f(Time, 5)];
+        let (columns, status, full_screen) = match id {
+            0 => (vec![a(Name), f(Size, 10), a(Date)], vec![a(Name)], false),
+            1 => (vec![a(Name), a(Name), a(Name)], detail_status, false),
+            2 => (vec![a(Name), a(Name)], detail_status, false),
+            3 => (
+                vec![a(Name), f(Size, 6), a(Date), f(Time, 5)],
+                vec![a(Name)],
+                false,
+            ),
+            4 => (vec![a(Name), f(Size, 6)], detail_status, false),
+            5 => (
+                vec![
+                    a(Name),
+                    f(Size, 6),
+                    f(Alloc, 6),
+                    f(Write, 14),
+                    f(Create, 14),
+                    f(Access, 14),
+                    a(Attr),
+                ],
+                vec![a(Name)],
+                true,
+            ),
+            6 => (vec![p(Name, 40), a(Desc)], detail_status, false),
+            7 => (vec![a(Name), f(Size, 6), p(Desc, 70)], vec![a(Name)], true),
+            8 => (
+                vec![a(Name), f(Size, 6), f(Owner, 15)],
+                vec![a(Name), f(Size, 6), a(Date), f(Time, 15)],
+                false,
+            ),
+            9 => (vec![a(Name), f(Size, 6), f(Links, 3)], detail_status, false),
+            _ => return Self::builtin(3),
+        };
+        let mut columns = columns;
+        let mut status = status;
+        if id == 0 {
+            columns[0].flags.mark = true;
+            columns[1].flags.group_digits = true;
+        }
+        status[0].flags.right_align = true;
+        Self {
+            columns,
+            status,
+            full_screen,
+            align_extensions: id != 2 && id != 4,
+            align_folder_extensions: false,
+            folders_upper_case: false,
+            files_lower_case: false,
+            upper_to_lower_case: false,
+        }
+    }
+
+    pub fn layout(&self, width: usize) -> PanelLayout {
+        let mut cols: Vec<_> = self
+            .columns
+            .iter()
+            .copied()
+            .filter(|c| c.width != ColumnWidth::Hidden)
+            .collect();
+        if cols.is_empty() {
+            cols.push(PanelColumn {
+                kind: Col::Name,
+                width: ColumnWidth::Auto,
+                flags: ColumnFlags::default(),
+            });
+        }
+        let width = width.max(1);
+        let mut sizes: Vec<usize> = cols
+            .iter()
+            .map(|c| match c.width {
+                ColumnWidth::Fixed(n) => n,
+                ColumnWidth::Auto => default_width(c.kind),
+                ColumnWidth::Percent(_) => 0,
+                ColumnWidth::Hidden => 0,
+            })
+            .collect();
+        let gaps = cols.len().saturating_sub(1);
+        let fixed: usize = sizes.iter().sum();
+        let extra = width.saturating_sub(fixed + gaps);
+        let percent_total: usize = cols
+            .iter()
+            .filter_map(|c| {
+                if let ColumnWidth::Percent(n) = c.width {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        let auto_count = cols
+            .iter()
+            .filter(|c| c.width == ColumnWidth::Auto && default_width(c.kind) == 0)
+            .count();
+        let percent_space = if percent_total > 100 || auto_count == 0 {
+            extra
+        } else {
+            extra * percent_total / 100
+        };
+        for (i, col) in cols.iter().enumerate() {
+            if let ColumnWidth::Percent(n) = col.width {
+                sizes[i] = (percent_space * n / percent_total.max(1)).max(1);
+            }
+        }
+        let taken: usize = sizes.iter().sum();
+        let remainder = width.saturating_sub(taken + gaps);
+        let mut remaining_auto = auto_count;
+        let mut remaining_space = remainder;
+        for (i, col) in cols.iter().enumerate() {
+            if col.width == ColumnWidth::Auto && sizes[i] == 0 {
+                sizes[i] = (remaining_space / remaining_auto.max(1)).max(1);
+                remaining_space = remaining_space.saturating_sub(sizes[i]);
+                remaining_auto -= 1;
+            }
+        }
+        while sizes.len() > 1 && sizes.iter().sum::<usize>() + sizes.len() - 1 > width {
+            let last = sizes.len() - 1;
+            let before = sizes[..last].iter().sum::<usize>() + last;
+            if before < width {
+                sizes[last] = width - before;
+                break;
+            }
+            sizes.pop();
+            cols.pop();
+        }
+        if sizes.len() == 1 {
+            sizes[0] = sizes[0].min(width);
+        }
+        let mut out = Vec::new();
+        let mut flags = Vec::new();
+        let mut x = 0;
+        for (col, size) in cols.iter().zip(sizes) {
+            out.push((col.kind, x, size));
+            flags.push(col.flags);
+            x += size + 1;
+        }
+        let mut columns_per_stripe = out.len().max(1);
+        for stride in 1..=out.len() / 2 {
+            if out.len() % stride == 0
+                && out
+                    .iter()
+                    .enumerate()
+                    .all(|(i, c)| c.0 == out[i % stride].0)
+            {
+                columns_per_stripe = stride;
+                break;
+            }
+        }
+        PanelLayout {
+            stripes: out.len().max(1) / columns_per_stripe,
+            columns_per_stripe,
+            columns: out,
+            flags,
+        }
+    }
+}
+
+fn default_width(col: Col) -> usize {
+    match col {
+        Col::Size | Col::Alloc | Col::Attr => 6,
+        Col::Date => 8,
+        Col::Time => 5,
+        Col::Write | Col::Create | Col::Access => 14,
+        Col::Links => 3,
+        _ => 0,
+    }
+}
+
+fn parse_columns(titles: &str, widths: &str) -> Vec<PanelColumn> {
+    let widths: Vec<_> = widths.split(',').collect();
+    let mut cols = Vec::new();
+    for (i, title) in titles.split(',').enumerate() {
+        let title = title.trim();
+        let kind = match title {
+            s if s.starts_with('N') => Col::Name,
+            s if s.starts_with('S') => Col::Size,
+            s if s.starts_with('P') => Col::Alloc,
+            "D" => Col::Date,
+            "T" => Col::Time,
+            s if s.starts_with("DM") => Col::Write,
+            s if s.starts_with("DC") => Col::Create,
+            s if s.starts_with("DA") => Col::Access,
+            "A" => Col::Attr,
+            "Z" => Col::Desc,
+            s if s.starts_with('O') => Col::Owner,
+            "LN" => Col::Links,
+            s if s.starts_with('X') => Col::Extension,
+            _ => continue,
+        };
+        let raw = widths.get(i).copied().unwrap_or("").trim();
+        let width = if let Some(n) = raw.strip_suffix('%').and_then(|s| s.parse::<usize>().ok()) {
+            ColumnWidth::Percent(n.min(10000))
+        } else if let Ok(n) = raw.parse::<i64>() {
+            if n < 0 {
+                ColumnWidth::Hidden
+            } else if n == 0 {
+                ColumnWidth::Auto
+            } else {
+                ColumnWidth::Fixed((n as usize).min(65535))
+            }
+        } else {
+            ColumnWidth::Auto
+        };
+        let name_mods = title.strip_prefix('N').unwrap_or("");
+        let size_mods = title.strip_prefix('S').unwrap_or("");
+        let flags = ColumnFlags {
+            mark: kind == Col::Name && name_mods.contains('M'),
+            right_align: kind == Col::Name && (name_mods.contains('R') || name_mods.contains('F')),
+            no_extension: kind == Col::Name && name_mods.contains('N'),
+            group_digits: kind == Col::Size && size_mods.contains('C'),
+        };
+        cols.push(PanelColumn { kind, width, flags });
+    }
+    if cols.is_empty() {
+        cols.push(PanelColumn {
+            kind: Col::Name,
+            width: ColumnWidth::Auto,
+            flags: ColumnFlags::default(),
+        });
+    }
+    cols
 }
 
 /// Ctrl+1 .. Ctrl+0 in Far order.
@@ -219,6 +513,8 @@ pub struct ListOpt {
     pub read_descriptions: bool,
     /// Far `Descriptions` / `ListNames`. Tried in order when descriptions are read.
     pub description_names: String,
+    /// Stored replacements for Far's ten predefined view modes.
+    pub panel_modes: Vec<crate::config::PanelMode>,
 }
 
 impl Default for ListOpt {
@@ -240,6 +536,7 @@ impl Default for ListOpt {
             filter: String::new(),
             read_descriptions: true,
             description_names: crate::config::DEFAULT_LIST_NAMES.to_string(),
+            panel_modes: Vec::new(),
         }
     }
 }
@@ -259,6 +556,71 @@ pub struct FileList {
 }
 
 impl FileList {
+    pub fn set_view_mode(&mut self, mode: u8) {
+        self.mode = view_mode(mode).id;
+    }
+
+    pub fn panel_mode(&self) -> PanelModeSettings {
+        let mut settings = PanelModeSettings::builtin(self.mode);
+        if let Some(saved) = self.opt.panel_modes.get(self.mode as usize) {
+            if !saved.column_titles.is_empty() {
+                settings.columns = parse_columns(&saved.column_titles, &saved.column_widths);
+            }
+            if !saved.status_column_titles.is_empty() {
+                settings.status =
+                    parse_columns(&saved.status_column_titles, &saved.status_column_widths);
+            }
+            if saved.stored
+                || !saved.column_titles.is_empty()
+                || !saved.status_column_titles.is_empty()
+            {
+                settings.full_screen = saved.flags & 1 != 0;
+                settings.align_extensions = saved.flags & 2 != 0;
+                settings.align_folder_extensions = saved.flags & 4 != 0;
+                settings.folders_upper_case = saved.flags & 8 != 0;
+                settings.files_lower_case = saved.flags & 32 != 0;
+                settings.upper_to_lower_case = saved.flags & 64 != 0;
+            }
+        }
+        settings
+    }
+
+    pub fn is_column_displayed(&self, col: Col) -> bool {
+        let mode = self.panel_mode();
+        mode.columns
+            .iter()
+            .chain(&mode.status)
+            .any(|c| c.kind == col)
+    }
+
+    pub fn columns_count(&self, width: usize) -> usize {
+        self.panel_mode().layout(width).stripes
+    }
+
+    pub fn plain_string(&self, view_index: usize) -> Option<String> {
+        let entry = self.entries.get(*self.view.get(view_index)?)?;
+        Some(
+            self.panel_mode()
+                .columns
+                .iter()
+                .map(|c| {
+                    if c.kind == Col::Name {
+                        let name = entry.info.display_name(self.opt.short_names);
+                        if c.flags.no_extension && !entry.info.is_dir {
+                            name.rsplit_once('.')
+                                .map(|(stem, _)| stem.to_string())
+                                .unwrap_or(name)
+                        } else {
+                            name
+                        }
+                    } else {
+                        self.column_text(entry, c, false)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(""),
+        )
+    }
     pub fn open(place: Place, opt: ListOpt, mode: u8) -> Self {
         let mut list = Self {
             place,
@@ -724,6 +1086,12 @@ impl FileList {
                 }
             }
             Col::Write => crate::platform::chrono::format_stamp(entry.info.written),
+            Col::Date => crate::platform::chrono::format_date(entry.info.written),
+            Col::Time => crate::platform::chrono::format_stamp(entry.info.written)
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .to_string(),
             Col::Create => crate::platform::chrono::format_stamp(entry.info.created),
             Col::Access => crate::platform::chrono::format_stamp(entry.info.accessed),
             Col::Alloc => {
@@ -735,16 +1103,94 @@ impl FileList {
             }
             Col::Attr => security::summary(&entry.info.attributes),
             Col::Owner => entry.info.attributes.owner.clone(),
-            Col::Links => {
-                if let Some(t) = &entry.info.link_target {
-                    t.clone()
-                } else {
-                    entry.info.attributes.nlink.to_string()
-                }
-            }
+            Col::Links => entry.info.attributes.nlink.to_string(),
+            Col::Extension => entry
+                .info
+                .name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_string())
+                .unwrap_or_default(),
             Col::Desc => entry.description.clone(),
         }
     }
+
+    pub fn column_text(&self, entry: &Entry, col: &PanelColumn, show_mark: bool) -> String {
+        let mut text = self.cell_text(entry, col.kind);
+        if col.kind == Col::Name {
+            if col.flags.no_extension && !entry.info.is_dir {
+                if let Some((stem, _)) = text.rsplit_once('.') {
+                    text = stem.to_string();
+                }
+            }
+            if show_mark && col.flags.mark {
+                text = format!("{} {text}", if entry.selected { '√' } else { ' ' });
+            }
+        } else if col.kind == Col::Size && col.flags.group_digits && !entry.info.is_dir {
+            text = crate::interf::thousands(entry.info.size);
+        }
+        text
+    }
+
+    pub(crate) fn formatted_column_text(
+        &self,
+        entry: &Entry,
+        col: &PanelColumn,
+        width: usize,
+        status: bool,
+        settings: &PanelModeSettings,
+    ) -> String {
+        if col.kind != Col::Name {
+            return self.column_text(entry, col, !status);
+        }
+        let mut text = self.column_text(entry, col, false);
+        if !status {
+            if entry.info.is_dir {
+                if settings.folders_upper_case {
+                    text = text.to_uppercase();
+                }
+            } else if settings.files_lower_case
+                || (settings.upper_to_lower_case && !case_is_mixed(&text))
+            {
+                text = text.to_lowercase();
+            }
+        }
+        let mark_width = if !status && col.flags.mark { 2 } else { 0 };
+        let name_width = width.saturating_sub(mark_width);
+        let align = if entry.info.is_dir {
+            settings.align_folder_extensions
+        } else {
+            settings.align_extensions
+        };
+        if !status
+            && align
+            && !col.flags.right_align
+            && UnicodeWidthStr::width(text.as_str()) <= name_width
+        {
+            if let Some((stem, ext)) = text.rsplit_once('.') {
+                let extension = format!(".{ext}");
+                if !stem.is_empty() && extension.len() > 1 && !extension.contains(' ') {
+                    let stem_width = UnicodeWidthStr::width(stem);
+                    let ext_width = UnicodeWidthStr::width(ext);
+                    if stem_width + ext_width <= name_width {
+                        let mut gap = name_width.saturating_sub(stem_width + ext_width.max(3));
+                        if gap == 0 {
+                            gap = name_width - stem_width - ext_width;
+                        }
+                        let after = name_width.saturating_sub(stem_width + gap + ext_width);
+                        text = format!("{stem}{}{ext}{}", " ".repeat(gap), " ".repeat(after));
+                    }
+                }
+            }
+        }
+        if mark_width != 0 {
+            text = format!("{} {text}", if entry.selected { '√' } else { ' ' });
+        }
+        text
+    }
+}
+
+fn case_is_mixed(name: &str) -> bool {
+    name.chars().any(char::is_uppercase) && name.chars().any(char::is_lowercase)
 }
 
 fn valid_selection_mask(spec: &str) -> bool {
@@ -1407,6 +1853,260 @@ mod tests {
         let mut selected = list.selected_snapshot();
         selected.sort();
         assert_eq!(selected, ["name.", "other.", "plain"]);
+    }
+
+    #[test]
+    fn builtin_modes_follow_far_panel_and_status_columns() {
+        let expected = [
+            vec![Col::Name, Col::Size, Col::Date],
+            vec![Col::Name, Col::Name, Col::Name],
+            vec![Col::Name, Col::Name],
+            vec![Col::Name, Col::Size, Col::Date, Col::Time],
+            vec![Col::Name, Col::Size],
+            vec![
+                Col::Name,
+                Col::Size,
+                Col::Alloc,
+                Col::Write,
+                Col::Create,
+                Col::Access,
+                Col::Attr,
+            ],
+            vec![Col::Name, Col::Desc],
+            vec![Col::Name, Col::Size, Col::Desc],
+            vec![Col::Name, Col::Size, Col::Owner],
+            vec![Col::Name, Col::Size, Col::Links],
+        ];
+        for (id, kinds) in expected.into_iter().enumerate() {
+            let mode = PanelModeSettings::builtin(id as u8);
+            assert_eq!(
+                mode.columns.iter().map(|c| c.kind).collect::<Vec<_>>(),
+                kinds,
+                "mode {id}"
+            );
+            assert_eq!(mode.full_screen, matches!(id, 5 | 7));
+            assert_eq!(mode.status.first().map(|c| c.kind), Some(Col::Name));
+        }
+    }
+
+    #[test]
+    fn description_widths_and_narrow_panels_keep_columns_in_bounds() {
+        let normal = PanelModeSettings::builtin(6).layout(78);
+        let long = PanelModeSettings::builtin(7).layout(118);
+        assert_eq!(normal.columns[0].2, 30);
+        assert_eq!(normal.columns[1].2, 47);
+        assert_eq!(long.columns[2].2, 77);
+        assert!(long.columns[2].2 > normal.columns[1].2);
+        assert_eq!(PanelModeSettings::builtin(1).layout(88).stripes, 3);
+        assert_eq!(PanelModeSettings::builtin(2).layout(88).stripes, 2);
+        assert_eq!(PanelModeSettings::builtin(3).layout(88).stripes, 1);
+        let pair = PanelModeSettings {
+            columns: vec![
+                PanelColumn {
+                    kind: Col::Name,
+                    width: ColumnWidth::Auto,
+                    flags: ColumnFlags::default(),
+                },
+                PanelColumn {
+                    kind: Col::Size,
+                    width: ColumnWidth::Fixed(6),
+                    flags: ColumnFlags::default(),
+                },
+                PanelColumn {
+                    kind: Col::Name,
+                    width: ColumnWidth::Auto,
+                    flags: ColumnFlags::default(),
+                },
+                PanelColumn {
+                    kind: Col::Size,
+                    width: ColumnWidth::Fixed(6),
+                    flags: ColumnFlags::default(),
+                },
+            ],
+            status: Vec::new(),
+            full_screen: false,
+            align_extensions: false,
+            align_folder_extensions: false,
+            folders_upper_case: false,
+            files_lower_case: false,
+            upper_to_lower_case: false,
+        };
+        assert_eq!(pair.layout(88).stripes, 2);
+        assert_eq!(pair.layout(88).columns_per_stripe, 2);
+        for id in 0..10 {
+            for width in 1..8 {
+                let layout = PanelModeSettings::builtin(id).layout(width);
+                assert!(!layout.columns.is_empty());
+                assert!(
+                    layout.columns.iter().all(|(_, x, w)| x + w <= width),
+                    "mode {id}, width {width}: {layout:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saved_predefined_mode_overrides_columns_without_losing_current_entry() {
+        let scratch = Scratch::new("mode-override");
+        fs::write_bytes(&scratch.0.join("alpha"), b"x").unwrap();
+        fs::write_bytes(&scratch.0.join("beta"), b"y").unwrap();
+        let mut opt = ListOpt::default();
+        opt.panel_modes = vec![crate::config::PanelMode::default(); 10];
+        opt.panel_modes[3].column_titles = "N,S,Z".into();
+        opt.panel_modes[3].column_widths = "0,8,50%".into();
+        opt.panel_modes[3].status_column_titles = "N,S".into();
+        opt.panel_modes[3].status_column_widths = "0,6".into();
+        opt.panel_modes[3].flags = 1;
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), opt, 1);
+        list.position_on("beta");
+        list.current_mut().unwrap().selected = true;
+        list.set_view_mode(3);
+        assert_eq!(list.current().unwrap().info.name, "beta");
+        assert!(list.current().unwrap().selected);
+        let mode = list.panel_mode();
+        assert_eq!(
+            mode.columns.iter().map(|c| c.kind).collect::<Vec<_>>(),
+            vec![Col::Name, Col::Size, Col::Desc]
+        );
+        assert_eq!(
+            mode.status.iter().map(|c| c.kind).collect::<Vec<_>>(),
+            vec![Col::Name, Col::Size]
+        );
+        assert!(mode.full_screen);
+        assert!(list.is_column_displayed(Col::Desc));
+        assert!(!list.is_column_displayed(Col::Owner));
+        list.opt.panel_modes[3].status_column_titles = "O".into();
+        assert!(list.is_column_displayed(Col::Owner));
+        list.opt.panel_modes[3].column_widths = "0,-1,50%".into();
+        let visible = list.panel_mode().layout(70);
+        assert_eq!(
+            visible.columns.iter().map(|c| c.0).collect::<Vec<_>>(),
+            vec![Col::Name, Col::Desc]
+        );
+    }
+
+    #[test]
+    fn plain_string_uses_full_name_and_links_column_uses_link_count() {
+        let scratch = Scratch::new("mode-plain");
+        fs::write_bytes(&scratch.0.join("example.txt"), b"x").unwrap();
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 9);
+        list.position_on("example.txt");
+        let entry = list.current_mut().unwrap();
+        entry.info.attributes.nlink = 3;
+        entry.info.link_target = Some("target".into());
+        list.column_scroll = 4;
+        let text = list.plain_string(list.cursor).unwrap();
+        assert!(text.contains("example.txt"), "{text}");
+        assert!(text.contains('3'), "{text}");
+        assert!(!text.contains("target"), "{text}");
+    }
+
+    #[test]
+    fn saved_name_and_size_flags_affect_plain_text() {
+        let scratch = Scratch::new("mode-flags");
+        fs::write_bytes(&scratch.0.join("example.txt"), &vec![b'x'; 12345]).unwrap();
+        let mut opt = ListOpt::default();
+        opt.panel_modes = vec![crate::config::PanelMode::default(); 10];
+        opt.panel_modes[3].column_titles = "NN,SC".into();
+        opt.panel_modes[3].column_widths = "0,10".into();
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), opt, 3);
+        list.position_on("example.txt");
+        let text = list.plain_string(list.cursor).unwrap();
+        assert_eq!(text, "example12 345");
+    }
+
+    #[test]
+    fn builtin_and_saved_name_flags_follow_far_modes() {
+        for id in [0, 1, 3, 5, 6, 7, 8, 9] {
+            assert!(PanelModeSettings::builtin(id).align_extensions, "mode {id}");
+        }
+        for id in [2, 4] {
+            assert!(
+                !PanelModeSettings::builtin(id).align_extensions,
+                "mode {id}"
+            );
+        }
+        let scratch = Scratch::new("mode-flags");
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        let file = synthetic("Mixed.TXT", 1, false, None, &scratch.0);
+        let folder = synthetic("Folder.Test", 0, true, None, &scratch.0);
+        list.mode = 3;
+        let name = PanelColumn {
+            kind: Col::Name,
+            width: ColumnWidth::Fixed(16),
+            flags: ColumnFlags::default(),
+        };
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed        TXT"
+        );
+        list.mode = 1;
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed        TXT"
+        );
+        list.mode = 2;
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+        list.mode = 4;
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+        list.opt.panel_modes = vec![crate::config::PanelMode::default(); 10];
+        list.opt.panel_modes[4] =
+            crate::config::PanelMode::from_form(&[], &[false, true, true, true, true, true]);
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "mixed        txt"
+        );
+        assert_eq!(
+            list.formatted_column_text(&folder, &name, 16, false, &list.panel_mode()),
+            "FOLDER      TEST"
+        );
+        list.opt.panel_modes[4] =
+            crate::config::PanelMode::from_form(&[], &[false, false, false, false, false, true]);
+        let upper = synthetic("UPPER.TXT", 1, false, None, &scratch.0);
+        assert_eq!(
+            list.formatted_column_text(&upper, &name, 16, false, &list.panel_mode()),
+            "upper.txt"
+        );
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+        list.mode = 3;
+        list.opt.panel_modes[3] = crate::config::PanelMode::from_form(&[], &[]);
+        assert_eq!(
+            list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
+            "Mixed.TXT"
+        );
+    }
+
+    #[test]
+    fn aligned_short_extensions_use_the_last_cell_between_name_and_extension() {
+        let scratch = Scratch::new("short-ext");
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        let column = PanelColumn {
+            kind: Col::Name,
+            width: ColumnWidth::Auto,
+            flags: ColumnFlags::default(),
+        };
+        for (name, width, expected) in [("a.ab", 4, "a ab"), ("a.b", 3, "a b")] {
+            let entry = synthetic(name, 1, false, None, &scratch.0);
+            assert_eq!(
+                list.formatted_column_text(&entry, &column, width, false, &list.panel_mode()),
+                expected
+            );
+        }
+        list.mode = 2;
+        let entry = synthetic("a.ab", 1, false, None, &scratch.0);
+        assert_eq!(
+            list.formatted_column_text(&entry, &column, 4, false, &list.panel_mode()),
+            "a.ab"
+        );
     }
 
     struct Scratch(PathBuf);

@@ -537,6 +537,7 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         filter: String::new(),
         read_descriptions: config.read_descriptions,
         description_names: config.diz.list_names.clone(),
+        panel_modes: config.panel_modes.clone(),
     }
 }
 
