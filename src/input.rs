@@ -891,6 +891,9 @@ pub(crate) fn ensure_active_file_visible(app: &mut App) {
 }
 
 pub(crate) fn ensure_file_visible(app: &mut App, side: SideId) {
+    if app.cols < 20 || app.rows < 6 {
+        return;
+    }
     let area = Rect::new(0, 0, app.cols, app.rows);
     let regions = draw::layout(app, area);
     let rect = match side {
@@ -1031,6 +1034,38 @@ mod mode_tests {
         assert!(visible(&app), "End moved past the visible stripes");
         on_input(&mut app, Input::Resize(35, 9));
         assert!(visible(&app), "resize left the cursor outside the viewport");
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn resizing_both_panels_through_tiny_widths_is_safe() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rc-mode-tiny-resize-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..40 {
+            fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap();
+        }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        assert!(app.left.visible && app.right.visible);
+        app.left.files.cursor = 30;
+        for width in [0, 10, 15, 90] {
+            on_input(&mut app, Input::Resize(width, 20));
+            let bounds = Rect::new(0, 0, width, 20);
+            let regions = draw::layout(&app, bounds);
+            for rect in [regions.left, regions.right].into_iter().flatten() {
+                assert!(rect.x + rect.width <= width, "width {width}: {rect:?}");
+            }
+        }
+        let rect = draw::layout(&app, Rect::new(0, 0, app.cols, app.rows))
+            .left
+            .unwrap();
+        let capacity = draw::file_rows(rect, &app.config.panel)
+            * app.left.files.columns_count(rect.width.saturating_sub(2) as usize);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + capacity);
         fs::remove_tree(&dir).unwrap();
     }
 }

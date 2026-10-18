@@ -1065,7 +1065,10 @@ impl FileList {
                     let stem_width = UnicodeWidthStr::width(stem);
                     let ext_width = UnicodeWidthStr::width(ext);
                     if stem_width + ext_width <= name_width {
-                        let gap = name_width.saturating_sub(stem_width + ext_width.max(3));
+                        let mut gap = name_width.saturating_sub(stem_width + ext_width.max(3));
+                        if gap == 0 {
+                            gap = name_width - stem_width - ext_width;
+                        }
                         let after = name_width.saturating_sub(stem_width + gap + ext_width);
                         text = format!("{stem}{}{ext}{}", " ".repeat(gap), " ".repeat(after));
                     }
@@ -1674,6 +1677,30 @@ mod tests {
         assert_eq!(
             list.formatted_column_text(&file, &name, 16, false, &list.panel_mode()),
             "Mixed.TXT"
+        );
+    }
+
+    #[test]
+    fn aligned_short_extensions_use_the_last_cell_between_name_and_extension() {
+        let scratch = Scratch::new("short-ext");
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        let column = PanelColumn {
+            kind: Col::Name,
+            width: ColumnWidth::Auto,
+            flags: ColumnFlags::default(),
+        };
+        for (name, width, expected) in [("a.ab", 4, "a ab"), ("a.b", 3, "a b")] {
+            let entry = synthetic(name, 1, false, None, &scratch.0);
+            assert_eq!(
+                list.formatted_column_text(&entry, &column, width, false, &list.panel_mode()),
+                expected
+            );
+        }
+        list.mode = 2;
+        let entry = synthetic("a.ab", 1, false, None, &scratch.0);
+        assert_eq!(
+            list.formatted_column_text(&entry, &column, 4, false, &list.panel_mode()),
+            "a.ab"
         );
     }
 

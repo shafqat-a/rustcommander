@@ -39,10 +39,10 @@ pub fn layout(app: &App, area: Rect) -> Regions {
     } else {
         0
     };
-    let left_w = if app.left.visible && app.right.visible {
+    let left_w = if app.left.visible && app.right.visible && area.width >= 16 {
         left_w.clamp(8, area.width.saturating_sub(8))
     } else {
-        left_w
+        left_w.min(area.width)
     };
     let left_wants_full = app.left.visible
         && app.left.view == PanelView::Files
