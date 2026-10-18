@@ -23,6 +23,15 @@ pub enum SideId {
     Right,
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingDescription {
+    pub side: SideId,
+    pub dir: PathBuf,
+    pub name: String,
+    pub short_name: String,
+    pub text: Option<String>,
+}
+
 impl SideId {
     pub fn other(self) -> Self {
         match self {
@@ -204,6 +213,7 @@ pub struct App {
     pub quit: bool,
     pub last_menu: Option<String>,
     pub saved_selection: Vec<String>,
+    pub pending_description: Option<PendingDescription>,
     pub complete: Vec<String>,
     pub complete_at: usize,
     pub cols: u16,
@@ -246,6 +256,7 @@ impl App {
             quit: false,
             last_menu: None,
             saved_selection: Vec::new(),
+            pending_description: None,
             complete: Vec::new(),
             complete_at: 0,
             cols: 80,
@@ -478,11 +489,11 @@ impl App {
 
     pub fn apply_shared_flags(&mut self) {
         let desc = self.config.read_descriptions;
-        let names = self.config.diz.list_names.clone();
+        let diz = self.config.diz.clone();
         for side in [&mut self.left, &mut self.right] {
             side.files.opt.read_descriptions = desc;
-            side.files.opt.description_names = names.clone();
-            side.files.rebuild_view();
+            side.files.opt.diz = diz.clone();
+            side.files.reload(None);
         }
     }
 
@@ -538,7 +549,7 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         short_names: false,
         filter: String::new(),
         read_descriptions: config.read_descriptions,
-        description_names: config.diz.list_names.clone(),
+        diz: config.diz.clone(),
     }
 }
 

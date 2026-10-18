@@ -291,7 +291,7 @@ fn draw_files(
         let x = rect.x + rect.width.saturating_sub(w + 2);
         interf::put_clip(buf, x, y, w, &sel, pal.panel_sel_info);
     }
-    if let Some(err) = &list.error {
+    if let Some(err) = list.error.as_ref().or(list.description_error.as_ref()) {
         interf::put_clip(
             buf,
             rect.x + 1,

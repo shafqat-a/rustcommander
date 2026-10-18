@@ -423,7 +423,7 @@ fn replace_description_linux(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let source = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(file) => {
@@ -1603,6 +1603,38 @@ mod tests {
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ENODATA)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn description_replace_rejects_fifo_without_blocking() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = Scratch::new("diz-fifo");
+        let fifo = dir.0.join("Descript.ion");
+        let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        let worker = std::thread::spawn(move || {
+            sender.send(replace_bytes(&path, b"new", false)).unwrap();
+        });
+        let immediate = receiver.recv_timeout(std::time::Duration::from_millis(300));
+        if immediate.is_err() {
+            let writer = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
+            if writer >= 0 {
+                unsafe { libc::close(writer) };
+            }
+        }
+        let prompt = immediate.is_ok();
+        let result = match immediate {
+            Ok(result) => result,
+            Err(_) => receiver
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("worker must be released"),
+        };
+        worker.join().unwrap();
+        assert!(result.is_err());
+        assert!(prompt, "FIFO rejection blocked in open");
     }
 
     #[test]

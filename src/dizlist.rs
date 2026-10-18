@@ -22,7 +22,7 @@ pub enum FlushOutcome {
     Declined,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DizList {
     entries: Vec<(String, Vec<String>)>,
     path: Option<PathBuf>,

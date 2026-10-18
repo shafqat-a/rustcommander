@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::archive;
-use crate::config::{default_sort_layers, SortBy, SortLayer, SortOrder};
+use crate::config::{default_sort_layers, DizSettings, SortBy, SortLayer, SortOrder};
+use crate::dizlist::{self, DizList, FlushOutcome};
 use crate::filemasks::Mask;
 use crate::filefilterparams::{FileFilterParams, FilterFile, FilterDates, DateType, DEFAULT_SORT_GROUP};
 use crate::platform::fs::{self, FileInfo};
@@ -216,8 +217,7 @@ pub struct ListOpt {
     pub short_names: bool,
     pub filter: String,
     pub read_descriptions: bool,
-    /// Far `Descriptions` / `ListNames`. Tried in order when descriptions are read.
-    pub description_names: String,
+    pub diz: DizSettings,
 }
 
 impl Default for ListOpt {
@@ -238,7 +238,7 @@ impl Default for ListOpt {
             short_names: false,
             filter: String::new(),
             read_descriptions: true,
-            description_names: crate::config::DEFAULT_LIST_NAMES.to_string(),
+            diz: DizSettings::default(),
         }
     }
 }
@@ -254,9 +254,47 @@ pub struct FileList {
     pub mode: u8,
     pub opt: ListOpt,
     pub error: Option<String>,
+    pub description_error: Option<String>,
+    pub diz: DizList,
 }
 
 impl FileList {
+    pub fn is_diz_displayed(&self) -> bool {
+        view_mode(self.mode).columns.contains(&Col::Desc)
+    }
+
+    pub fn should_update_diz(&self) -> bool {
+        dizlist::should_update_descriptions(&self.opt.diz, self.is_diz_displayed())
+    }
+
+    /// Re-read before editing so a disabled panel reader cannot overwrite an existing list.
+    pub fn edit_description(
+        &mut self,
+        name: &str,
+        short_name: &str,
+        text: &str,
+        confirm_read_only: impl FnOnce(&Path) -> bool,
+    ) -> Result<FlushOutcome, String> {
+        let Place::Dir(dir) = &self.place else {
+            return Err("descriptions require a directory panel".into());
+        };
+        let mut diz = DizList::new();
+        diz.read(dir, None, &self.opt.diz, true)
+            .map_err(|err| format!("description: {err}"))?;
+        if text.is_empty() {
+            diz.erase(name, short_name);
+        } else {
+            diz.set(name, short_name, text, &self.opt.diz);
+        }
+        let outcome = diz
+            .flush(dir, None, &self.opt.diz, confirm_read_only)
+            .map_err(|err| format!("description: {err}"))?;
+        if outcome == FlushOutcome::Saved {
+            self.reload(Some(name));
+        }
+        Ok(outcome)
+    }
+
     pub fn open(place: Place, opt: ListOpt, mode: u8) -> Self {
         let mut list = Self {
             place,
@@ -268,6 +306,8 @@ impl FileList {
             mode,
             opt,
             error: None,
+            description_error: None,
+            diz: DizList::new(),
         };
         list.reload(None);
         list
@@ -289,7 +329,9 @@ impl FileList {
         let current = keep_name
             .map(|s| s.to_string())
             .or_else(|| self.current().map(|e| e.info.name.clone()));
-        match load_entries(&self.place, &self.opt) {
+        let mut diz = DizList::new();
+        let mut description_error = None;
+        match load_entries(&self.place, &self.opt, &mut diz, &mut description_error) {
             Ok(entries) => {
                 self.entries = entries;
                 self.error = None;
@@ -299,6 +341,8 @@ impl FileList {
                 self.entries = parent_for(&self.place, &self.opt).into_iter().collect();
             }
         }
+        self.diz = diz;
+        self.description_error = description_error;
         for ent in &mut self.entries {
             if let Some(selected) = previous
                 .get_mut(&(
@@ -640,16 +684,19 @@ impl FileList {
     }
 }
 
-fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
+fn load_entries(
+    place: &Place,
+    opt: &ListOpt,
+    diz: &mut DizList,
+    description_error: &mut Option<String>,
+) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
     match place {
         Place::Dir(path) => {
             let listed = fs::read_directory(path).map_err(|e| e.to_string())?;
-            let descriptions = if opt.read_descriptions {
-                load_descriptions(path, &opt.description_names)
-            } else {
-                std::collections::HashMap::new()
-            };
+            if let Err(err) = diz.read(path, None, &opt.diz, opt.read_descriptions) {
+                *description_error = Some(format!("description: {err}"));
+            }
             for (position, info) in listed.into_iter().enumerate() {
                 if info.name == "."
                     || info.name == ".."
@@ -662,7 +709,10 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                 {
                     continue;
                 }
-                let description = descriptions.get(&info.name).cloned().unwrap_or_default();
+                let description = diz
+                    .get(&info.name, &info.alt_name, info.size as i64)
+                    .unwrap_or_default()
+                    .to_string();
                 entries.push(Entry {
                     info,
                     selected: false,
@@ -934,72 +984,6 @@ fn cmp_time(a: Option<SystemTime>, b: Option<SystemTime>) -> Ordering {
     a.cmp(&b)
 }
 
-/// Comma and semicolon. Empty tokens are skipped. Quotes are kept.
-fn description_list_tokens(list: &str) -> impl Iterator<Item = &str> {
-    list.split([',', ';']).filter(|token| !token.is_empty())
-}
-
-fn load_descriptions(dir: &Path, list_names: &str) -> std::collections::HashMap<String, String> {
-    for name in description_list_tokens(list_names) {
-        let path = dir.join(name);
-        if fs::exists(&path) {
-            return read_description_file(&path);
-        }
-    }
-    std::collections::HashMap::new()
-}
-
-fn read_description_file(path: &Path) -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
-    let text = match fs::read_bytes(path) {
-        Ok(b) => String::from_utf8_lossy(&b).to_string(),
-        Err(_) => return map,
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(';') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('"') {
-            if let Some(end) = rest.find('"') {
-                let name = rest[..end].to_string();
-                let desc = rest[end + 1..].trim().to_string();
-                map.insert(name, desc);
-            }
-        } else if let Some((name, desc)) = line.split_once([' ', '\t']) {
-            map.insert(name.to_string(), desc.trim().to_string());
-        }
-    }
-    map
-}
-
-pub fn save_description(
-    dir: &Path,
-    list_names: &str,
-    name: &str,
-    description: &str,
-) -> Result<(), String> {
-    let Some(file_name) = description_list_tokens(list_names).next() else {
-        return Err("no description list name".into());
-    };
-    let path = dir.join(file_name);
-    let mut map = read_description_file(&path);
-    if description.is_empty() {
-        map.remove(name);
-    } else {
-        map.insert(name.to_string(), description.to_string());
-    }
-    let mut text = String::new();
-    for (n, d) in map {
-        if n.contains(' ') {
-            text.push_str(&format!("\"{n}\" {d}\n"));
-        } else {
-            text.push_str(&format!("{n} {d}\n"));
-        }
-    }
-    fs::write_bytes(&path, text.as_bytes()).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1022,6 +1006,58 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_tree(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn ordered_diz_load_and_decode_error_preserve_directory_rows() {
+        let scratch = Scratch::new("diz-model");
+        fs::write_bytes(&scratch.0.join("note.txt"), b"abc").unwrap();
+        fs::write_bytes(&scratch.0.join("descript.ion"), b"note.txt 3 first\n note continued\n").unwrap();
+        let mut opt = ListOpt::default();
+        opt.diz.ansi_by_default = true;
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), opt, 7);
+        assert_eq!(list.entries.iter().find(|e| e.info.name == "note.txt").unwrap().description, "first");
+        assert_eq!(list.diz.lines("note.txt", "").unwrap().len(), 2);
+        assert!(list.description_error.is_none());
+
+        fs::write_bytes(&scratch.0.join("descript.ion"), b"\xff\xff\n").unwrap();
+        list.reload(None);
+        assert!(list.entries.iter().any(|e| e.info.name == "note.txt"));
+        assert!(list.description_error.as_deref().is_some_and(|s| s.contains("description")));
+        assert!(list.error.is_none());
+    }
+
+    #[test]
+    fn description_edit_round_trips_and_respects_update_policy() {
+        let scratch = Scratch::new("diz-edit");
+        fs::write_bytes(&scratch.0.join("note.txt"), b"abc").unwrap();
+        let mut opt = ListOpt::default();
+        opt.diz.ansi_by_default = true;
+        opt.diz.update_mode = 1;
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), opt, 3);
+        assert!(!list.should_update_diz());
+        list.mode = 7;
+        assert!(list.should_update_diz());
+        let result = list.edit_description("note.txt", "", "new", |_| false).unwrap();
+        assert_eq!(result, FlushOutcome::Saved);
+        assert_eq!(list.entries.iter().find(|e| e.info.name == "note.txt").unwrap().description, "new");
+        assert!(fs::read_bytes(&scratch.0.join("Descript.ion")).unwrap().ends_with(b"new\r\n"));
+    }
+
+    #[test]
+    fn edit_with_panel_read_disabled_preserves_other_descriptions() {
+        let scratch = Scratch::new("diz-disabled-edit");
+        fs::write_bytes(&scratch.0.join("a.txt"), b"a").unwrap();
+        fs::write_bytes(&scratch.0.join("b.txt"), b"b").unwrap();
+        fs::write_bytes(&scratch.0.join("Descript.ion"), b"a.txt old\r\nb.txt keep\r\n").unwrap();
+        let mut opt = ListOpt::default();
+        opt.read_descriptions = false;
+        opt.diz.ansi_by_default = true;
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), opt, 3);
+        assert!(list.diz.diz_name().is_none());
+        assert_eq!(list.edit_description("a.txt", "", "new", |_| false).unwrap(), FlushOutcome::Saved);
+        let bytes = fs::read_bytes(&scratch.0.join("Descript.ion")).unwrap();
+        assert!(bytes.windows(b"b.txt keep".len()).any(|w| w == b"b.txt keep"));
     }
 
     #[test]
