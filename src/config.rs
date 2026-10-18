@@ -218,7 +218,7 @@ pub struct HighlightRule {
     pub hard_links_above: u32,
     #[serde(skip)]
     pub hard_links_below: u32,
-    #[serde(skip)]
+    #[serde(skip, default = "highlight_legacy_fg")]
     pub(crate) legacy_fg: bool,
     #[serde(skip)]
     pub(crate) raw_colors: [Option<Vec<u8>>; 8],
@@ -227,6 +227,7 @@ pub struct HighlightRule {
 }
 
 fn highlight_mask_enabled() -> bool { true }
+fn highlight_legacy_fg() -> bool { true }
 
 impl Default for HighlightRule {
     fn default() -> Self {

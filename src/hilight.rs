@@ -412,6 +412,13 @@ mod tests {
     }
 
     #[test]
+    fn json_import_keeps_legacy_numeric_foreground() {
+        let rule: HighlightRule = serde_json::from_str(r#"{"mask":"*.log","fg":10}"#).unwrap();
+        let result = get_hi_color(&file("a.log", 0), &[rule], SystemTime::UNIX_EPOCH);
+        assert_eq!(result.states[0].file.foreground, Some(10));
+    }
+
+    #[test]
     fn get_hi_color_blends_partial_alpha_and_replaces_noninherited_style() {
         const BOLD: u64 = 0x1000_0000_0000_0000;
         let mut first = HighlightRule { mask: "*.log".into(),
