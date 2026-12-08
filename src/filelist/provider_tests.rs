@@ -361,3 +361,25 @@ fn provider_filter_edit_survives_return_to_disk_panel() {
     assert_eq!(app.left.files.len_view(), 2);
     assert_eq!(app.left.files.get_item(1).unwrap().info.name, "on-disk.log");
 }
+
+#[test]
+fn swap_follows_provider_focus_and_restores_disk_panel_on_the_new_side() {
+    let left = fs::TestScratchDir::new();
+    let right = fs::TestScratchDir::new();
+    fs::write_bytes(&left.file("selected.txt"), b"source").unwrap();
+    let mut app = App::fresh(left.0.clone(), right.0.clone());
+    app.left.files.position_on("selected.txt");
+    let panel = Arc::new(MemoryPanel::new("Feed", listing(true, vec![item(91, "virtual", 0)])));
+    app.set_panel_provider(SideId::Left, panel.clone());
+    app.left.files.position_on("virtual");
+    input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Insert)));
+    input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('u'), ctrl: true, alt: false, shift: false }));
+    assert_eq!(app.active, SideId::Right);
+    assert!(app.active_side().files.is_provider());
+    assert_eq!(panel.selected_keys(), [91]);
+    app.right.files.position_on("..");
+    input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
+    assert_eq!(app.active_side().files.current().unwrap().info.name, "selected.txt");
+    assert_eq!(app.right.files.opt.filter_area, crate::filefilterparams::FilterArea::PanelRight);
+    assert_eq!(app.work_dir(), left.0);
+}
