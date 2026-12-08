@@ -82,6 +82,7 @@ pub struct Side {
     pub view: PanelView,
     pub visible: bool,
     pub auxiliary: crate::auxpanel::PanelContent,
+    pub visible_before_hide: bool,
     pub tree: TreePanel,
     pub procs: ProcList,
 }
@@ -94,6 +95,7 @@ impl Side {
             view: PanelView::Files,
             visible: true,
             auxiliary: Default::default(),
+            visible_before_hide: false,
             tree,
             procs: ProcList {
                 rows: Vec::new(),
@@ -123,114 +125,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct CmdLine {
-    pub text: String,
-    pub cursor: usize,
-    history_pos: Option<usize>,
-    history_draft: String,
-}
-
-impl CmdLine {
-    pub fn new() -> Self {
-        Self {
-            text: String::new(),
-            cursor: 0,
-            history_pos: None,
-            history_draft: String::new(),
-        }
-    }
-    pub fn clear(&mut self) {
-        self.text.clear();
-        self.cursor = 0;
-        self.history_pos = None;
-        self.history_draft.clear();
-    }
-    pub fn step_history(&mut self, entries: &[String], older: bool) {
-        if entries.is_empty() {
-            return;
-        }
-        self.history_pos = match (self.history_pos, older) {
-            (None, true) => {
-                self.history_draft.clone_from(&self.text);
-                Some(0)
-            }
-            (None, false) => return,
-            (Some(pos), true) => Some((pos + 1).min(entries.len() - 1)),
-            (Some(pos), false) => pos.checked_sub(1),
-        };
-        if let Some(line) = self.history_pos.and_then(|pos| entries.get(pos)) {
-            self.text.clone_from(line);
-        } else {
-            self.text = std::mem::take(&mut self.history_draft);
-        }
-        self.cursor = self.text.chars().count();
-    }
-    pub fn insert(&mut self, s: &str) {
-        let i = byte_at(&self.text, self.cursor);
-        self.text.insert_str(i, s);
-        self.cursor += s.chars().count();
-    }
-    pub fn backspace(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        let c = self.cursor - 1;
-        let s = byte_at(&self.text, c);
-        let e = byte_at(&self.text, c + 1);
-        self.text.replace_range(s..e, "");
-        self.cursor = c;
-    }
-    pub fn delete(&mut self) {
-        if self.cursor >= self.text.chars().count() {
-            return;
-        }
-        let s = byte_at(&self.text, self.cursor);
-        let e = byte_at(&self.text, self.cursor + 1);
-        self.text.replace_range(s..e, "");
-    }
-    /// Far Edit uses punctuation boundaries and the transition out of a blank run.
-    pub fn move_word(&mut self, forward: bool, dividers: &str) {
-        let chars: Vec<_> = self.text.chars().collect();
-        let divides = |c| c == '\0' || dividers.contains(c);
-        let at_boundary = |i: usize| {
-            let prev = chars[i - 1];
-            let next = chars[i];
-            if !next.is_whitespace() && prev.is_whitespace() {
-                return true;
-            }
-            if forward {
-                divides(next) && !divides(prev)
-            } else {
-                !next.is_whitespace() && !divides(next) && divides(prev)
-            }
-        };
-        self.cursor = if forward {
-            (self.cursor.saturating_add(1)..chars.len()).find(|&i| at_boundary(i))
-                .unwrap_or(chars.len())
-        } else {
-            (1..self.cursor.min(chars.len())).rev().find(|&i| at_boundary(i)).unwrap_or(0)
-        };
-    }
-    pub fn left(&mut self) {
-        self.cursor = self.cursor.saturating_sub(1);
-    }
-    pub fn right(&mut self) {
-        if self.cursor < self.text.chars().count() {
-            self.cursor += 1;
-        }
-    }
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
-    }
-}
-
-fn byte_at(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len())
-}
+pub use crate::cmdline::CmdLine;
 
 #[derive(Clone, Debug)]
 pub struct ShellCmd {
@@ -244,8 +139,6 @@ pub struct App {
     pub left: Side,
     pub right: Side,
     pub active: SideId,
-    pub split: u16,
-    pub gap: u16,
     pub cmdline: CmdLine,
     pub modal: Vec<Modal>,
     pub screens: Vec<Screen>,
@@ -284,11 +177,9 @@ impl App {
         let left_opt = list_opt(&config, true);
         let right_opt = list_opt(&config, false);
         Self {
-            split: config.split.clamp(15, 85),
             left: Side::open(left_path, left_opt, config.left_mode),
             right: Side::open(right_path, right_opt, config.right_mode),
             active: SideId::Left,
-            gap: 0,
             cmdline: CmdLine::new(),
             modal: Vec::new(),
             screens: Vec::new(),
@@ -344,6 +235,70 @@ impl App {
         self.side_mut(id)
     }
 
+    pub fn focus_other_panel(&mut self) {
+        let other = self.active.other();
+        if self.side(other).visible {
+            self.active = other;
+            self.fast.clear();
+        }
+    }
+
+    pub fn toggle_panel(&mut self, id: SideId) {
+        self.side_mut(id).visible = !self.side(id).visible;
+        if self.side(id).visible && !self.side(id.other()).visible {
+            self.active = id;
+        } else if !self.side(id).visible && self.side(id.other()).visible {
+            self.active = id.other();
+        }
+    }
+
+    pub fn toggle_panels(&mut self) {
+        if self.left.visible || self.right.visible {
+            for side in [&mut self.left, &mut self.right] {
+                side.visible_before_hide = side.visible;
+                side.visible = false;
+            }
+        } else {
+            let show_both = !self.left.visible_before_hide && !self.right.visible_before_hide;
+            for side in [&mut self.left, &mut self.right] {
+                side.visible = show_both || side.visible_before_hide;
+            }
+            if !self.active_side().visible {
+                self.focus_other_panel();
+            }
+        }
+    }
+
+    pub fn width_decrement(&self, cols: u16) -> i32 {
+        let center = i32::from(cols.div_ceil(2));
+        let decrement = self.config.width_decrement.unwrap_or_else(|| {
+            // Older setup documents store the divider as a percentage.
+            let percent = i32::from(self.config.split.clamp(15, 85));
+            center - (i32::from(cols) * percent + 50) / 100
+        });
+        Self::clamp_width(cols, decrement)
+    }
+
+    fn clamp_width(cols: u16, decrement: i32) -> i32 {
+        let limit = i32::from((cols.saturating_sub(1) / 2).saturating_sub(10));
+        decrement.clamp(-limit, limit)
+    }
+
+    pub fn resize_width(&mut self, delta: i32) {
+        let width = Self::clamp_width(self.cols, self.width_decrement(self.cols) + delta);
+        self.config.width_decrement = Some(width);
+    }
+
+    pub fn resize_height(&mut self, shrink: bool, active_only: bool) {
+        let max = self.rows.saturating_sub(8);
+        for id in [SideId::Left, SideId::Right] {
+            if !active_only || self.active == id {
+                let h = &mut self.config.height_decrements[id as usize];
+                *h = if shrink { h.saturating_add(1).min(max) } else { h.saturating_sub(1) };
+            }
+        }
+    }
+
     pub fn sync_config_from_panels(&mut self) {
         let left = self.left.files.startup_panel();
         let right = self.right.files.startup_panel();
@@ -358,7 +313,6 @@ impl App {
         self.config.left_hidden = left.opt.show_hidden;
         self.config.right_hidden = right.opt.show_hidden;
         self.config.panel.show_hidden = self.config.left_hidden;
-        self.config.split = self.split;
         self.config.dirs_first = left.opt.dirs_first;
         self.config.select_on_top = left.opt.selected_first;
         self.config.sort_groups = left.opt.group_sort;

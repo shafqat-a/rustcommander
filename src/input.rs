@@ -20,8 +20,13 @@ pub fn on_input(app: &mut App, input: Input) {
         Input::Resize(w, h) => {
             app.cols = w;
             app.rows = h;
-            ensure_file_visible(app, SideId::Left);
-            ensure_file_visible(app, SideId::Right);
+            if app.config.width_decrement.is_some() {
+                app.config.width_decrement = Some(app.width_decrement(w));
+            }
+            for height in &mut app.config.height_decrements {
+                *height = (*height).min(h.saturating_sub(8));
+            }
+            ensure_panel_cursors_visible(app);
         }
         Input::Paste(text) => paste(app, &text),
         Input::Mouse(mouse) => {
@@ -360,6 +365,9 @@ fn panel_key(app: &mut App, key: Key) {
     if crate::auxpanel::handle_key(app,key) {return;}
     let page = panel_page(app);
     if !key.shift { app.active_side_mut().files.end_shift_selection(); }
+    if command_edit_key(app, key) {
+        return;
+    }
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
         (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
@@ -429,9 +437,9 @@ fn panel_key(app: &mut App, key: Key) {
             actions::run_menu(app, "togglepanels")
         }
         (true, false, false, BaseKey::Char('p') | BaseKey::Char('P')) => {
-            let other = app.active.other();
-            let vis = &mut app.side_mut(other).visible;
-            *vis = !*vis;
+            if app.active_side().visible {
+                app.toggle_panel(app.active.other());
+            }
         }
         (true, false, false, BaseKey::Char('r') | BaseKey::Char('R')) => {
             app.active_side_mut().files.reload(None)
@@ -448,38 +456,13 @@ fn panel_key(app: &mut App, key: Key) {
             let files = &mut app.active_side_mut().files;
             files.opt.short_names = !files.opt.short_names;
         }
-        (true, false, false, BaseKey::Char('l') | BaseKey::Char('L')) => {
-            let side = app.active;
-            let view = app.side(side).view;
-            if view == PanelView::Info {
-                app.side_mut(side).view = PanelView::Files;
-            } else {
-                app.side_mut(side).view = PanelView::Info;
-            }
-        }
-        (true, false, false, BaseKey::Char('q') | BaseKey::Char('Q')) => {
-            let side = app.active;
-            let view = app.side(side).view;
-            app.side_mut(side).view = if view == PanelView::Quick {
-                PanelView::Files
-            } else {
-                PanelView::Quick
-            };
-        }
-        (true, false, false, BaseKey::Char('t') | BaseKey::Char('T')) => {
-            let side = app.active;
-            if app.side(side).view == PanelView::Tree {
-                app.side_mut(side).view = PanelView::Files;
-            } else {
-                actions::run_menu(
-                    app,
-                    if side == SideId::Left {
-                        "left.tree"
-                    } else {
-                        "right.tree"
-                    },
-                );
-            }
+        (true, false, false, BaseKey::Char('l') | BaseKey::Char('L')) => actions::toggle_auxiliary(app, PanelView::Info),
+        (true, false, false, BaseKey::Char('q') | BaseKey::Char('Q')) => actions::toggle_auxiliary(app, PanelView::Quick),
+        (true, false, false, BaseKey::Char('t') | BaseKey::Char('T')) => actions::toggle_auxiliary(app, PanelView::Tree),
+        (true, false, false, BaseKey::Char('b') | BaseKey::Char('B')) => {
+            app.config.show_keybar = !app.config.show_keybar;
+            app.config.interface.key_bar = app.config.show_keybar;
+            ensure_panel_cursors_visible(app);
         }
         (true, false, false, BaseKey::Char('a') | BaseKey::Char('A')) => {
             actions::run_menu(app, "attr")
@@ -513,19 +496,23 @@ fn panel_key(app: &mut App, key: Key) {
             app.active_side_mut().view = PanelView::Files;
             ensure_active_file_visible(app);
         }
-        (true, false, false, BaseKey::Left | BaseKey::Right)
-            if !app.cmdline.is_empty() || (!app.left.visible && !app.right.visible) =>
-        {
-            app.cmdline.move_word(key.base == BaseKey::Right, &app.config.cmdline.word_dividers);
+        (true, false, false, base @ (BaseKey::Left | BaseKey::Right))
+            if app.cmdline.is_empty() && (app.left.visible || app.right.visible) => {
+            app.resize_width(if base == BaseKey::Left { 1 } else { -1 });
+            ensure_panel_cursors_visible(app);
         }
-        (true, false, false, BaseKey::Left) if app.cmdline.is_empty() => {
-            app.split = app.split.saturating_sub(5).max(15);
+        (true, false, active_only, base @ (BaseKey::Up | BaseKey::Down)) => {
+            app.resize_height(base == BaseKey::Up, active_only);
+            ensure_panel_cursors_visible(app);
         }
-        (true, false, false, BaseKey::Right) if app.cmdline.is_empty() => {
-            app.split = (app.split + 5).min(85);
+        (true, false, false, BaseKey::KeypadBegin) => {
+            app.config.width_decrement = Some(0);
+            ensure_panel_cursors_visible(app);
         }
-        (true, false, false, BaseKey::Up) => app.gap = (app.gap + 1).min(app.rows / 3),
-        (true, false, false, BaseKey::Down) => app.gap = app.gap.saturating_sub(1),
+        (true, true, false, BaseKey::KeypadBegin) => {
+            app.config.height_decrements = [0; 2];
+            ensure_panel_cursors_visible(app);
+        }
         (true, false, false, BaseKey::Enter) => insert_name(app, false),
         (true, false, false, BaseKey::Char('f') | BaseKey::Char('F')) => insert_name(app, true),
         (false, true, false, BaseKey::Char(c)) if c.is_ascii_alphanumeric() => {
@@ -538,12 +525,11 @@ fn panel_key(app: &mut App, key: Key) {
             if app.config.tab_complete && !app.cmdline.is_empty() {
                 complete(app);
             } else {
-                app.active = app.active.other();
-                app.fast.clear();
+                app.focus_other_panel();
             }
         }
         (false, false, false, BaseKey::BackTab) => {
-            app.active = app.active.other();
+            app.focus_other_panel();
         }
         (false, false, false, BaseKey::Esc) => {
             if !app.fast.is_empty() {
@@ -708,7 +694,7 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Char(c)) if !key.ctrl && !key.alt => {
             app.fast.clear();
-            app.cmdline.insert(&c.to_string());
+            insert_command_text(app, &c.to_string());
         }
         _ => {}
     }
@@ -759,6 +745,60 @@ fn jump_ends(app: &mut App, home: bool) {
             }
         }
     }
+}
+
+fn command_edit_key(app: &mut App, key: Key) -> bool {
+    let hidden = !app.left.visible && !app.right.visible;
+    if hidden && key.ctrl && !key.alt && !key.shift && matches!(key.base, BaseKey::Char('u' | 'U')) {
+        app.cmdline.clear_mark();
+        return true;
+    }
+    if !hidden && app.cmdline.is_empty() {
+        return false;
+    }
+    let arrows = matches!(key.base, BaseKey::Left | BaseKey::Right);
+    let ends = matches!(key.base, BaseKey::Home | BaseKey::End);
+    let edit_move = if key.shift {
+        (key.alt || key.ctrl || hidden || (arrows && panel_stripes(app) == 1)) && (arrows || ends)
+    } else {
+        !key.alt && (arrows || (!key.ctrl && ends))
+    };
+    if edit_move {
+        let edit = &mut app.cmdline;
+        let before = edit.cursor;
+        match key.base {
+            BaseKey::Left | BaseKey::Right if key.ctrl => {
+                edit.move_word(key.base == BaseKey::Right, &app.config.cmdline.word_dividers);
+            }
+            BaseKey::Left => edit.left(),
+            BaseKey::Right => edit.right(),
+            BaseKey::Home => edit.cursor = 0,
+            BaseKey::End => edit.cursor = edit.text.chars().count(),
+            _ => unreachable!(),
+        }
+        if key.shift {
+            edit.extend_mark(before);
+        } else if !app.config.cmdline.edit_block {
+            edit.clear_mark();
+        }
+        return true;
+    }
+    if !key.alt && !key.ctrl && !key.shift && matches!(key.base, BaseKey::Backspace | BaseKey::Delete) {
+        if app.config.cmdline.del_removes_blocks && app.cmdline.remove_marked_text() {
+            return true;
+        }
+        if !app.config.cmdline.edit_block {
+            app.cmdline.clear_mark();
+        }
+    }
+    false
+}
+
+fn insert_command_text(app: &mut App, text: &str) {
+    if !app.config.cmdline.edit_block {
+        app.cmdline.remove_marked_text();
+    }
+    app.cmdline.insert(text);
 }
 
 fn history_step(app: &mut App, older: bool) {
@@ -817,9 +857,10 @@ fn complete(app: &mut App) {
     app.complete_at += 1;
     if let Some(pos) = app.cmdline.text.rfind(|c: char| c.is_whitespace()) {
         let keep = app.cmdline.text[..=pos].to_string();
-        app.cmdline.text = keep;
+        app.cmdline.clear();
+        app.cmdline.insert(&keep);
     } else {
-        app.cmdline.text.clear();
+        app.cmdline.clear();
     }
     let quoted = if app.config.quote_names {
         crate::platform::path::quote_if_needed(&name)
@@ -839,7 +880,7 @@ fn paste(app: &mut App, text: &str) {
         return;
     }
     if app.screens.is_empty() {
-        app.cmdline.insert(text);
+        insert_command_text(app, text);
     }
 }
 
@@ -930,7 +971,8 @@ fn in_rect(mouse: Mouse, rect: Rect) -> bool {
 
 fn panel_page(app: &App) -> usize {
     let key = if app.config.show_keybar { 1 } else { 0 };
-    let height = app.rows.saturating_sub(key + 1 + app.gap);
+    let gap = app.config.height_decrements[app.active as usize].min(app.rows.saturating_sub(8));
+    let height = app.rows.saturating_sub(key + 1 + gap);
     if app.active_side().view == PanelView::Files {
         draw::file_rows(Rect::new(0, 0, app.cols, height), &app.config.panel)
     } else {
@@ -951,6 +993,11 @@ fn panel_stripes(app: &App) -> usize {
             .columns_count(r.width.saturating_sub(2) as usize)
     })
     .unwrap_or(1)
+}
+
+pub(crate) fn ensure_panel_cursors_visible(app: &mut App) {
+    ensure_file_visible(app, SideId::Left);
+    ensure_file_visible(app, SideId::Right);
 }
 
 pub(crate) fn ensure_active_file_visible(app: &mut App) {
@@ -1280,7 +1327,7 @@ mod command_history_tests {
         let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
         let key = |base| Input::Key(Key { base, ctrl: true, alt: false, shift: false });
         app.cmdline.insert("é/aβ c");
-        let split = app.split;
+        let split = app.width_decrement(app.cols);
         on_input(&mut app, key(BaseKey::Left));
         assert_eq!(app.cmdline.cursor, 5);
         on_input(&mut app, key(BaseKey::Left));
@@ -1299,7 +1346,40 @@ mod command_history_tests {
         app.right.visible = false;
         app.cmdline.clear();
         on_input(&mut app, key(BaseKey::Left));
-        assert_eq!(app.split, split);
+        assert_eq!(app.width_decrement(app.cols), split);
+    }
+
+    #[test]
+    fn command_edit_block_keys_replace_or_keep_marked_text() {
+        let scratch = TestScratchDir::new();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        let mark = |base| Input::Key(Key { base, ctrl: false, alt: true, shift: true });
+        app.cmdline.insert("Aβé");
+        on_input(&mut app, mark(BaseKey::Left));
+        on_input(&mut app, mark(BaseKey::Left));
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = "$g".into();
+        let area = Rect::new(0, 0, 90, 25);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        draw::render(&app, area, &mut buffer);
+        let y = draw::layout(&app, area).cmd.y;
+        assert_eq!(buffer[(3, y)].symbol(), "é");
+        assert_eq!(buffer[(3, y)].style().bg, app.config.palette().cmdline_sel.bg);
+        on_input(&mut app, Input::Paste("界".into()));
+        assert_eq!(app.cmdline.text, "A界");
+        app.config.cmdline.edit_block = true;
+        on_input(&mut app, mark(BaseKey::Home));
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::End)));
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Backspace)));
+        assert!(app.cmdline.is_empty());
+        app.cmdline.insert("one two");
+        on_input(&mut app, mark(BaseKey::Home));
+        app.left.visible = false;
+        app.right.visible = false;
+        on_input(&mut app, Input::Key(Key { base: BaseKey::Char('u'), ctrl: true, alt: false, shift: false }));
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Delete)));
+        assert_eq!(app.cmdline.text, "ne two");
+
     }
 
     #[test]
@@ -1316,3 +1396,6 @@ mod command_history_tests {
         assert_eq!(app.active_side().view, PanelView::Tree);
     }
 }
+
+#[cfg(test)]
+mod panel_shell_tests;

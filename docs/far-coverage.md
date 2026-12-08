@@ -3404,8 +3404,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FilePanels::SetScreenPosition`
 - [ ] `FilePanels::RedrawKeyBar`
 - [ ] `FilePanels::CreatePanel`
-- [ ] `FilePanels::SetAnotherPanelFocus`
-- [ ] `FilePanels::SwapPanels`
+- [x] `FilePanels::SetAnotherPanelFocus`
+- [x] `FilePanels::SwapPanels`
 - [ ] `FilePanels::VMProcess`
 - [ ] `FilePanels::ProcessKey`
 - [ ] `IsVisible`

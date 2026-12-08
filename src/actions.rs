@@ -187,14 +187,13 @@ pub fn run_menu(app: &mut App, id: &str) {
             &app.config.history_folder,
         ))),
         "swap" => {
-            std::mem::swap(&mut app.left, &mut app.right);
-            crate::filtermenu::swap_panels(app);
+            if app.left.visible || app.right.visible {
+                std::mem::swap(&mut app.left, &mut app.right);
+                app.active = app.active.other();
+                crate::filtermenu::swap_panels(app);
+            }
         }
-        "togglepanels" => {
-            let hide = app.left.visible || app.right.visible;
-            app.left.visible = !hide;
-            app.right.visible = !hide;
-        }
+        "togglepanels" => app.toggle_panels(),
         "compare" => compare(app, false),
         "usermenu" => edit_user_menu(app),
         "assoc" => assoc_menu(app),
@@ -205,8 +204,9 @@ pub fn run_menu(app: &mut App, id: &str) {
         "procs" => open_procs(app, app.active),
         "hotplug" => hotplug(app),
         "restore-size" => {
-            app.split = 50;
-            app.gap = 0;
+            app.config.width_decrement = Some(0);
+            app.config.height_decrements = [0; 2];
+            crate::input::ensure_panel_cursors_visible(app);
         }
         "save" => match app.save() {
             Ok(()) => info(app, "Save setup", "Setup saved."),
@@ -270,14 +270,27 @@ fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
             let files = &mut app.side_mut(side).files;
             files.opt.short_names = !files.opt.short_names;
         }
-        "toggle" => {
-            let vis = &mut app.side_mut(side).visible;
-            *vis = !*vis;
-        }
+        "toggle" => app.toggle_panel(side),
         "reread" => app.side_mut(side).files.reload(None),
         "drive" => app.modal.push(Modal::List(menus::drive_menu(side))),
         _ => {}
     }
+}
+
+pub fn toggle_auxiliary(app: &mut App, view: PanelView) {
+    if !app.active_side().visible {
+        return;
+    }
+    let id = if app.active_side().view == view { app.active } else { app.active.other() };
+    if app.side(id).view == view {
+        app.side_mut(id).view = PanelView::Files;
+    } else if view == PanelView::Tree {
+        open_tree(app, id);
+    } else {
+        app.side_mut(id).view = view;
+    }
+    app.side_mut(id).visible = true;
+    crate::input::ensure_file_visible(app, id);
 }
 
 fn open_tree(app: &mut App, side: SideId) {
@@ -1266,8 +1279,8 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         "drive.left" => open_on_side(app, SideId::Left, PathBuf::from(item)),
         "drive.right" => open_on_side(app, SideId::Right, PathBuf::from(item)),
         "history.cmd" => {
-            app.cmdline.text = item.to_string();
-            app.cmdline.cursor = app.cmdline.text.chars().count();
+            app.cmdline.clear();
+            app.cmdline.insert(item);
         }
         "history.folder" | "hotplug" => {
             let path = PathBuf::from(item);

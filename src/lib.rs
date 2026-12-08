@@ -5,6 +5,7 @@ pub mod actions;
 pub mod archive;
 pub mod auxpanel;
 pub mod colors;
+pub mod cmdline;
 pub mod config;
 pub mod configdb;
 pub mod draw;

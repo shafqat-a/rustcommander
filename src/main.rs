@@ -24,8 +24,7 @@ fn main() {
 
     let mut app = App::boot();
     if let Ok(size) = ui.size() {
-        app.cols = size.width;
-        app.rows = size.height;
+        input::on_input(&mut app, rustcommander::keys::Input::Resize(size.width, size.height));
     }
 
     let result = event_loop(&mut ui, &mut app);
