@@ -6,7 +6,6 @@ use ratatui::style::Style;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::filelist::{Col, FileList};
-use crate::filemasks::Mask;
 use crate::helptext::Topic;
 use crate::interf::{self, pad_fit, truncate};
 use crate::keys::{KeyArea, group_labels};
@@ -203,8 +202,7 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
             &side.files,
             rect,
             active,
-            &app.config.panel,
-            &app.config.highlights,
+            &app.config,
             buf,
             pal,
         ),
@@ -219,14 +217,14 @@ fn draw_files(
     list: &FileList,
     rect: Rect,
     active: bool,
-    panel: &crate::config::PanelSettings,
-    rules: &[crate::config::HighlightRule],
+    config: &crate::config::Config,
     buf: &mut Buffer,
     pal: &Palette,
 ) {
     if rect.height < 5 || rect.width < 6 {
         return;
     }
+    let panel = &config.panel;
     let mode = list.panel_mode();
     let inner_w = rect.width.saturating_sub(2) as usize;
     let rows = file_rows(rect, panel);
@@ -248,48 +246,49 @@ fn draw_files(
             );
         }
     }
-    for row in 0..rows {
-        for (column, (kind, offset, width)) in layout.columns.iter().enumerate() {
-            let stripe = column / layout.columns_per_stripe;
+    let now = chrono::now();
+    let rules = crate::hilight::HighlightRules::new(config.highlights.iter()
+        .chain(&config.trailing_highlights).take_while(|_| panel.highlight));
+    for (stripe, columns) in layout.columns.chunks(layout.columns_per_stripe).enumerate() {
+        for row in 0..rows {
             let idx = list.scroll + stripe * rows + row;
-            let Some(&entry_index) = list.view.get(idx) else {
-                continue;
-            };
+            let Some(&entry_index) = list.view.get(idx) else { break };
             let entry = &list.entries[entry_index];
-            let current = active && idx == list.cursor;
-            let spec = crate::filelist::PanelColumn {
-                kind: *kind,
-                width: crate::filelist::ColumnWidth::Fixed(*width),
-                flags: layout.flags[column],
-            };
-            let text = list.formatted_column_text(entry, &spec, *width, false, &mode);
-            let style = if column % layout.columns_per_stripe == 0 {
-                row_style(entry, current, rules, pal)
-            } else if current {
-                if entry.selected {
-                    pal.panel_cursor_sel
-                } else {
-                    pal.panel_cursor
+            let resolved = crate::hilight::resolve_row(entry, active && idx == list.cursor, &rules, pal, now);
+            let y = file_first_row(rect, panel) + row as u16;
+            for (col, &(kind, offset, width)) in columns.iter().enumerate() {
+                let mut spec = crate::filelist::PanelColumn {
+                    kind,
+                    width: crate::filelist::ColumnWidth::Fixed(width),
+                    flags: layout.flags[stripe * layout.columns_per_stripe + col],
+                };
+                let mut x = rect.x + 1 + offset as u16;
+                let mut available = width;
+                if kind == Col::Name {
+                    if spec.flags.mark && available > 2 {
+                        let check = if entry.selected { "√ " } else { "  " };
+                        interf::put_clip(buf, x, y, 2, check, resolved.file_style);
+                        x += 2;
+                        available -= 2;
+                    }
+                    spec.flags.mark = false;
+                    let mark_width = UnicodeWidthStr::width(resolved.mark.as_str());
+                    if available > 1 && mark_width != 0 && mark_width <= available {
+                        interf::put_clip(buf, x, y, mark_width as u16, &resolved.mark, resolved.mark_style);
+                        x += mark_width as u16;
+                        available -= mark_width;
+                    }
                 }
-            } else if entry.selected {
-                pal.panel_sel
-            } else {
-                pal.panel
-            };
-            let right = layout.flags[column].right_align
-                || !matches!(kind, Col::Name | Col::Desc | Col::Owner | Col::Extension);
-            interf::put_clip(
-                buf,
-                rect.x + 1 + *offset as u16,
-                file_first_row(rect, panel) + row as u16,
-                *width as u16,
-                &if *kind == Col::Name {
-                    fit_name_cell(&text, *width, right)
+                let text = list.formatted_column_text(entry, &spec, available, false, &mode);
+                let right = spec.flags.right_align
+                    || !matches!(kind, Col::Name | Col::Desc | Col::Owner | Col::Extension);
+                let text = if kind == Col::Name {
+                    fit_name_cell(&text, available, right)
                 } else {
-                    pad_fit(&text, *width, right)
-                },
-                style,
-            );
+                    pad_fit(&text, available, right)
+                };
+                interf::put_clip(buf, x, y, available as u16, &text, resolved.file_style);
+            }
         }
     }
     if panel.status_line {
@@ -383,39 +382,6 @@ pub(crate) fn file_rows(rect: Rect, panel: &crate::config::PanelSettings) -> usi
     rect.height
         .saturating_sub(3 + u16::from(panel.column_titles) + u16::from(panel.status_line))
         as usize
-}
-
-fn row_style(
-    entry: &crate::filelist::Entry,
-    current: bool,
-    rules: &[crate::config::HighlightRule],
-    pal: &Palette,
-) -> Style {
-    if current {
-        return if entry.selected {
-            pal.panel_cursor_sel
-        } else {
-            pal.panel_cursor
-        };
-    }
-    if entry.selected {
-        return pal.panel_sel;
-    }
-    if entry.is_up || entry.info.is_dir {
-        return pal.dir;
-    }
-    if entry.info.is_symlink {
-        return pal.link;
-    }
-    if entry.info.attributes.hidden {
-        return pal.hidden;
-    }
-    for rule in rules {
-        if Mask::new(&rule.mask).matches(&entry.info.name, entry.info.is_dir) {
-            return crate::palette::s(rule.fg, 1);
-        }
-    }
-    pal.panel
 }
 
 fn sort_col(list: &FileList) -> Option<Col> {
@@ -1220,6 +1186,62 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    /// Render the default name/size/date layout through the normal two-panel entry point.
+    fn highlight_frame(rules: Vec<crate::config::HighlightRule>, enabled: bool) -> (Buffer, u16, u16) {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-c7-frame-{stamp}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write_bytes(&dir.join("hello.log"), b"hi").unwrap();
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.right.visible = false;
+        app.left.files.mode = 3;
+        app.config.highlights = rules;
+        app.config.panel.highlight = enabled;
+        let area = Rect::new(0, 0, 80, 18);
+        let mut buf = Buffer::empty(area);
+        render(&app, area, &mut buf);
+        let rect = layout(&app, area).left.unwrap();
+        let columns = app.left.files.panel_mode().layout(rect.width as usize - 2);
+        let size_x = columns.columns.iter().find(|col| col.0 == Col::Size).unwrap().1 as u16 + 1;
+        let y = file_first_row(rect, &app.config.panel) + 1;
+        fs::remove_tree(&dir).unwrap();
+        (buf, size_x, y)
+    }
+
+    #[test]
+    fn highlight_composed_mark_and_style_reach_name_and_size_columns() {
+        use ratatui::style::{Color, Modifier};
+        use crate::config::HighlightRule;
+        let mut base = HighlightRule { mask: "*.log".into(), continue_processing: true,
+            ..HighlightRule::default() };
+        base.colors.mark = "A".into();
+        base.colors.inherit_mark = false;
+        base.colors.states[0].file.foreground = Some(2);
+        let mut overlay = HighlightRule { mask: "*.log".into(), ..HighlightRule::default() };
+        overlay.colors.states[0].file.foreground = Some(0x8000_00ff);
+        overlay.colors.states[0].file.underline = Some(0xff00_000e);
+        overlay.colors.states[0].file.flags = 0x1000_0000_0000_0000 | 0x0040_0000_0000_0000 | 8;
+        overlay.colors.states[0].mark.foreground = Some(14);
+        overlay.colors.mark = "B".into();
+        overlay.colors.inherit_mark = false;
+        let (buf, size_x, y) = highlight_frame(vec![base.clone(), overlay.clone()], true);
+        assert_eq!(buf.cell((1, y)).unwrap().symbol(), "B");
+        assert_eq!(buf.cell((1, y)).unwrap().fg, crate::palette::ansi(14));
+        assert_eq!(buf.cell((2, y)).unwrap().symbol(), "h");
+        for x in [2, size_x] {
+            let cell = buf.cell((x, y)).unwrap();
+            assert_eq!(cell.fg, Color::Rgb(128, 63, 0));
+            assert!(cell.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED));
+            assert_eq!(cell.underline_color, crate::palette::ansi(14));
+        }
+        overlay.colors.inherit_mark = true;
+        let (inherited, _, y) = highlight_frame(vec![base.clone(), overlay.clone()], true);
+        assert_eq!(inherited.cell((1, y)).unwrap().symbol(), "A");
+        let (disabled, _, y) = highlight_frame(vec![base, overlay], false);
+        assert_eq!(disabled.cell((1, y)).unwrap().symbol(), "h");
+        assert_eq!(disabled.cell((1, y)).unwrap().fg, crate::palette::scheme("default").panel.fg.unwrap());
     }
 
     #[test]

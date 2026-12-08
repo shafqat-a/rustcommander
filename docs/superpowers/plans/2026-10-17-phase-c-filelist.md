@@ -109,6 +109,12 @@ The Linux model and job changes are in `src/filelist.rs`, `src/actions.rs` and `
 
 **Ledger:** Relevant existing `FileFilterParams::SetMask`, `SetDate`, `SetSize`, `SetAttr`, `SetColors`, `FileInFilter` rows and the named `highlight::configuration` rows only after their behavior is fully represented. Do not re-check B23's already checked `HiEdit` or claim every `hilight.cpp` helper is done.
 
+**C7 Linux review (2026-12-09).** The C7 branch at `25e32a7` supplied the filter and color model, B23 persistence and composition tests. The original painter targeted the pre-C3 layout. In the integrated buffer test, a continued rule should replace mark A with B, but the pre-C7 painter displayed the filename's first letter. The current painter prepares the predicates once per panel draw, resolves each visible item once and applies its colors across the stripe. A selection check precedes a separately colored highlight mark.
+
+The pinned defaults in `old/far/hilight.cpp` cover hidden, system and directory attributes plus executable, archive and temporary masks. On disk, paint order is `Highlight/GroupN`, `SortGroups/UpperGroupN`, `SortGroups/LowerGroupN`, then `Highlight/LastGroupN`. The GroupN editor preserves the other sections and refreshes both panels while retaining selection. Tests exercise all four sections, transparent and inherited marks, legacy colors, four row states, persisted predicates, and the extended indexed palette. The edits are in `src/hilight.rs`, `config.rs`, `filefilterparams.rs`, `filelist.rs`, `filemasks.rs`, `actions.rs` and `draw.rs`, with a module declaration in `lib.rs`.
+
+The ledger checks the six tested filter methods plus `GetGroup` and `GetHiColor`. `ApplyFinalColor` and `GetShowColor` retain partial evidence for Linux terminal color rendering. `UpdateHighlighting` retains partial evidence for the live panel refresh. Editing custom mask group definitions at runtime and the native plugin panel flags need further integration.
+
 ### Task C8: Ctrl+I Far panel filter
 
 **Far:** `filters::EditFilters`, `multifilter::FileInFilterEx`, `FileInFilter`, `IsEnabledOnPanel`, `filters::LoadFilter`, `SaveFilter` (`filefilter.cpp`); `FileFilterConfig` (`filefilterparams.cpp:862`); `FileList::EditFilter`, `FilterIsEnabled`, `FileInFilter`, `GetFilteredExtensions` (`filelist.cpp:3695–3707, 4707–4895`).
