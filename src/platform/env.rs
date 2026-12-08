@@ -98,6 +98,23 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
+pub fn cache_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        var("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".cache"))
+            .join("rustcommander")
+    }
+    #[cfg(windows)]
+    {
+        var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(home)
+            .join("rustcommander")
+    }
+}
+
 pub fn config_file() -> PathBuf {
     config_dir().join("config.json")
 }

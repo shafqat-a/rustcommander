@@ -47,6 +47,7 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
             actions::finish_if_done(app, done);
         }
         actions::poll_job_prompt(app);
+        let tree_busy = rustcommander::tree::poll(app);
         if let Some(cmd) = app.shell.take() {
             console::suspend();
             match process::run_inherit(&cmd.line, &cmd.cwd) {
@@ -68,7 +69,7 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
         console::set_title(&title);
         let timeout = if app.job.is_some() {
             Duration::from_millis(0)
-        } else if scanning {
+        } else if scanning || tree_busy {
             Duration::from_millis(20)
         } else if app.config.show_clock {
             Duration::from_millis(200)

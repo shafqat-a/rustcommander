@@ -163,7 +163,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
                 interf::box_single(buf, rect, pal.menu_box);
                 interf::title_on_top(buf, rect, "Find folder", pal.menu_title);
                 draw_tree_rows(&picker.tree, rect, buf, &pal);
-                if rect.height >= 3 {
+                if rect.height >= 3 && picker.tree.status().is_none() {
                     interf::put_clip(buf, rect.x+1, rect.bottom()-2, rect.width.saturating_sub(2), &picker.search, pal.dialog);
                 }
             }
@@ -428,6 +428,11 @@ fn draw_tree(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
 }
 
 fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, pal: &Palette) {
+    if rect.height >= 3 {
+        if let Some(status) = tree.status() {
+            interf::put_clip(buf, rect.x + 1, rect.bottom() - 2, rect.width.saturating_sub(2), &status, pal.panel);
+        }
+    }
     let rows = rect.height.saturating_sub(3) as usize;
     for (i, row) in tree
         .rows

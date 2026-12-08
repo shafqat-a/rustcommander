@@ -16,6 +16,7 @@ fn scratch() -> (fs::TestScratchDir, fs::TestScratchDir, App) {
         fs::create_dir(&right.0.join(sub)).unwrap();
     }
     let mut app = App::fresh(left.0.clone(), right.0.clone());
+    app.tree_cache_dir = Some(left.0.join("private-cache"));
     app.tree_mount_roots = Some(vec![left.0.clone(), right.0.clone()]);
     let db = ConfigDb::open_at(&left.0.join("opt.db")).unwrap();
     db.set_bool("Panel.Tree", "TurnOffCompletely", false)
@@ -133,6 +134,7 @@ fn picker_search_mouse_and_refresh_stay_modal() {
     assert_eq!(picker.tree.current().unwrap().name, "one");
     fs::create_dir(&left.0.join("zero")).unwrap();
     key(&mut app, BaseKey::F(2));
+    wait(&mut app);
     key(&mut app, BaseKey::End);
     key(&mut app, BaseKey::Enter);
     assert_eq!(fs_dir(&app.left.files), Some(left.0.join("zero")));
@@ -389,4 +391,294 @@ fn longest_volume_boundary_excludes_nested_mount_contents_and_keeps_other_branch
     assert_eq!(app.left.tree.current().unwrap().path, child_mount);
     key(&mut app, BaseKey::Down);
     assert_eq!(app.left.tree.current().unwrap().name, "deep");
+}
+
+#[test]
+fn ctrl_r_completes_a_volume_index_and_writes_far_tree_file() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    input::on_input(
+        &mut app,
+        Input::Key(Key {
+            base: BaseKey::Char('r'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+        }),
+    );
+    wait(&mut app);
+    let cache = right.0.join("tree3.far");
+    let bytes = fs::read_bytes(&cache).expect("completed index should be saved");
+    let units: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    assert_eq!(
+        String::from_utf16(&units).unwrap(),
+        "/\n/alpha\n/alpha/nested\n/beta\n"
+    );
+}
+
+#[test]
+fn cancel_scan_keeps_existing_cache_and_picker_location() {
+    let (left, _right, mut app) = scratch();
+    fs::create_dir(&left.0.join("kept")).unwrap();
+    let cache = left.0.join("tree3.far");
+    let saved: Vec<u8> = "/\n/kept\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write_bytes(&cache, &saved).unwrap();
+    f10(&mut app, true, false);
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::F(2));
+    key(&mut app, BaseKey::Esc);
+    let Some(Modal::Folder(picker)) = app.modal.last() else {
+        panic!("cancelled scan closed the picker")
+    };
+    assert_eq!(picker.tree.current().unwrap().name, "kept");
+    assert_eq!(fs::read_bytes(&cache).unwrap(), saved);
+}
+
+fn wait(app: &mut App) {
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while crate::tree::poll(app) {
+        assert!(std::time::Instant::now() < timeout);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn rescan(app: &mut App) {
+    input::on_input(
+        app,
+        Input::Key(Key {
+            base: BaseKey::Char('r'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+        }),
+    );
+}
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn cached_tree_round_trips_unicode_skips_nested_mounts_and_symlink_loops() {
+    let (_left, right, mut app) = scratch();
+    let special = right.0.join("Ångström 資料");
+    fs::create_dir(&special).unwrap();
+    fs::symlink(&right.0, &special.join("cycle"), true).unwrap();
+    fs::create_dir(&right.0.join("child-mount/other-volume")).unwrap();
+    app.tree_mount_roots
+        .as_mut()
+        .unwrap()
+        .push(right.0.join("child-mount"));
+    actions::run_menu(&mut app, "left.tree");
+    rescan(&mut app);
+    wait(&mut app);
+    let saved = fs::read_bytes(&right.0.join("tree3.far")).unwrap();
+    let units: Vec<_> = saved
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let text = String::from_utf16(&units).unwrap();
+    assert!(text.contains("/Ångström 資料\n"));
+    assert!(text.contains("/child-mount\n"));
+    assert!(
+        !text.contains("cycle")
+            && !text.contains("other-volume")
+            && !text.contains(&right.0.display().to_string())
+    );
+    fs::remove_tree(&special).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    assert!(
+        app.left.tree.rows.iter().any(|r| r.path == special),
+        "read the saved Unicode entry"
+    );
+    app.left.tree.cursor = app
+        .left
+        .tree
+        .rows
+        .iter()
+        .position(|r| r.path == special)
+        .unwrap();
+    key(&mut app, BaseKey::Enter);
+    assert!(app.left.tree.rows.iter().all(|r| r.path != special));
+    assert_eq!(fs_dir(&app.right.files), Some(right.0.clone()));
+}
+
+#[test]
+fn malformed_volume_cache_is_preserved_and_valid_profile_cache_is_reused() {
+    let (left, right, mut app) = scratch();
+    let cache = right.0.join("tree3.far");
+    let old = utf16("/\n/../../outside\n");
+    fs::write_bytes(&cache, &old).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    rescan(&mut app);
+    wait(&mut app);
+    assert_eq!(fs::read_bytes(&cache).unwrap(), old);
+    let profile = left.0.join("private-cache/tree3.cache");
+    assert_eq!(fs::read_directory(&profile).unwrap().len(), 1);
+    fs::remove_directory(&right.0.join("beta")).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    assert!(app.left.tree.rows.iter().any(|r| r.name == "beta"));
+}
+
+#[test]
+fn normal_scan_escape_keeps_previous_disk_cache_and_tree_usable() {
+    let (_left, right, mut app) = scratch();
+    let old = utf16("\\\r\n\\alpha\r\n");
+    fs::write_bytes(&right.0.join("tree3.far"), &old).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    assert_eq!(
+        app.left.tree.rows.len(),
+        2,
+        "pinned Windows separators and CRLF"
+    );
+    rescan(&mut app);
+    key(&mut app, BaseKey::Esc);
+    wait(&mut app);
+    assert!(app.left.tree.current().is_some());
+    assert_eq!(app.left.view, PanelView::Tree);
+    assert_eq!(fs::read_bytes(&right.0.join("tree3.far")).unwrap(), old);
+}
+
+#[test]
+fn cache_that_points_through_symlink_cannot_open_another_directory() {
+    let (left, right, mut app) = scratch();
+    fs::create_dir(&left.0.join("outside")).unwrap();
+    fs::symlink(&left.0, &right.0.join("alias"), true).unwrap();
+    fs::write_bytes(
+        &right.0.join("tree3.far"),
+        &utf16("/\n/alias\n/alias/outside\n"),
+    )
+    .unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::End);
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(fs_dir(&app.right.files), Some(right.0.clone()));
+    assert!(app.left.tree.rows.iter().all(|r| r.name != "alias"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_volume_file_uses_profile_and_retains_permissions_and_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (left, right, mut app) = scratch();
+    let cache = right.0.join("tree3.far");
+    fs::write_bytes(&cache, b"unrelated content").unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o000)).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    rescan(&mut app);
+    wait(&mut app);
+    assert_eq!(
+        std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+        0
+    );
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_bytes(&cache).unwrap(), b"unrelated content");
+    assert_eq!(
+        fs::read_directory(&left.0.join("private-cache/tree3.cache"))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn below_minimum_and_search_only_scans_do_not_store_an_index() {
+    let (left, right, mut app) = scratch();
+    app.config.tree.min_tree_count = 100;
+    actions::run_menu(&mut app, "left.tree");
+    rescan(&mut app);
+    wait(&mut app);
+    assert!(!right.0.join("tree3.far").exists());
+    assert!(!left.0.join("private-cache").exists());
+    for i in 0..36 {
+        fs::create_dir(&left.0.join(format!("dir{i:02}"))).unwrap();
+    }
+    fs::create_dir(&left.0.join("dir35/unique")).unwrap();
+    app.config.tree.min_tree_count = 1;
+    f10(&mut app, true, false);
+    key(&mut app, BaseKey::Char('u'));
+    wait(&mut app);
+    let Some(Modal::Folder(p)) = app.modal.last() else {
+        panic!("missing picker")
+    };
+    assert_eq!(p.tree.current().unwrap().name, "unique");
+    assert!(!left.0.join("tree3.far").exists());
+}
+
+#[test]
+fn last_accepted_save_wins_when_two_panels_index_the_same_volume() {
+    let root = fs::TestScratchDir::new();
+    let profile = fs::TestScratchDir::new();
+    let cache = cache::Cache::new(&root.0, Some(profile.0.clone()));
+    let base = TreePanel::from_root(&root.0).rows[0].clone();
+    let mut large = vec![base.clone()];
+    for i in 0..4000 {
+        large.push(Row::child(root.0.join(format!("old-{i:04}")), 1));
+    }
+    let latest = vec![base, Row::child(root.0.join("latest"), 1)];
+    let first = scan::Task::save(cache.clone(), vec![root.0.clone()], Arc::new(large));
+    let second = scan::Task::save(cache, vec![root.0.clone()], Arc::new(latest));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for task in [first, second] {
+        loop {
+            if let Some(outcome) = task.poll() {
+                assert!(matches!(outcome, scan::Result::Saved));
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let data = fs::read_bytes(&root.0.join("tree3.far")).unwrap();
+    assert_eq!(data.len(), utf16("/\n/latest\n").len());
+    assert_eq!(data, utf16("/\n/latest\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn newer_profile_snapshot_survives_readable_volume_cache_that_cannot_be_replaced() {
+    let (_left, right, mut app) = scratch();
+    let primary = right.0.join("tree3.far");
+    let old = utf16("/\n/alpha\n");
+    fs::write_bytes(&primary, &old).unwrap();
+    std::fs::hard_link(&primary, right.0.join("original-alias")).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    assert_eq!(app.left.tree.rows.len(), 2);
+    rescan(&mut app);
+    wait(&mut app);
+    assert_eq!(fs::read_bytes(&primary).unwrap(), old);
+    fs::remove_directory(&right.0.join("beta")).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    assert!(
+        app.left.tree.rows.iter().any(|r| r.name == "beta"),
+        "newer fallback snapshot must be reachable"
+    );
+}
+
+#[test]
+fn passive_picker_uses_active_volume_when_other_side_is_hidden() {
+    let (left, right, mut app) = scratch();
+    fs::create_dir(&left.0.join("active-marker")).unwrap();
+    app.refresh_both();
+    app.left.files.position_on("active-marker");
+    app.right.visible = false;
+    key(&mut app, BaseKey::F(5));
+    f10(&mut app, true, false);
+    let Some(Modal::Folder(picker)) = app.modal.last() else {
+        panic!("no destination picker")
+    };
+    assert_eq!(picker.tree.root, left.0);
+    assert_ne!(picker.tree.root, right.0);
 }

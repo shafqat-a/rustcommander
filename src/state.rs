@@ -146,6 +146,8 @@ pub struct App {
     pub config: Config,
     /// An embedded host can supply its volume boundaries instead of the system mount table.
     pub tree_mount_roots: Option<Vec<PathBuf>>,
+    /// Optional profile cache directory for embedded hosts.
+    pub tree_cache_dir: Option<PathBuf>,
     pub left: Side,
     pub right: Side,
     pub active: SideId,
@@ -189,6 +191,7 @@ impl App {
         let right_opt = list_opt(&config, false);
         Self {
             tree_mount_roots: None,
+            tree_cache_dir: None,
             left: Side::open(left_path, left_opt, config.left_mode),
             right: Side::open(right_path, right_opt, config.right_mode),
             active: SideId::Left,

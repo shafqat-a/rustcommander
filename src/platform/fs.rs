@@ -910,6 +910,56 @@ pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Stable volume / mount identity for the per-user folder tree index.
+pub fn tree_cache_identity(root: &Path) -> (String, bool) {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &b in root.as_os_str().as_encoded_bytes() {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::metadata(root) else {
+            return (format!("{hash:016x}"), true);
+        };
+        let dev = meta.dev();
+        let sys = PathBuf::from(format!(
+            "/sys/dev/block/{}:{}",
+            libc::major(dev),
+            libc::minor(dev)
+        ));
+        let removable = [sys.join("removable"), sys.join("../removable")]
+            .iter()
+            .any(|p| std::fs::read_to_string(p).is_ok_and(|s| s.trim() == "1"));
+        (format!("{dev:x}.{hash:016x}"), removable)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (format!("{hash:016x}"), false)
+    }
+}
+
+pub fn read_tree_cache_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let f = options.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "tree cache is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut reader = std::io::BufReader::new(f);
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// All mount boundaries, including bind and virtual mounts omitted from the drive menu.
 pub fn tree_mount_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
@@ -955,10 +1005,38 @@ fn mountinfo_roots(bytes: &[u8]) -> Vec<PathBuf> {
     roots
 }
 
+/// Check a selected cache entry against the active volume without following symlink ancestors.
+pub fn tree_directory_is_current(root: &Path, selected: &Path) -> bool {
+    let Ok(relative) = selected.strip_prefix(root) else {
+        return false;
+    };
+    let mut dir = root.to_owned();
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    for part in relative.components() {
+        let std::path::Component::Normal(part) = part else {
+            return false;
+        };
+        dir.push(part);
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Read immediate child directories using directory-entry types without following links.
 pub fn tree_children(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    tree_children_until(dir, || false)
+}
+
+pub fn tree_children_until(dir: &Path, cancelled: impl Fn() -> bool) -> io::Result<Vec<PathBuf>> {
     let mut children = Vec::new();
     for item in std::fs::read_dir(dir)? {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let Ok(item) = item else { continue };
         if item.file_type().is_ok_and(|k| k.is_dir()) {
             children.push(item.path());

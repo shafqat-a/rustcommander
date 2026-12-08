@@ -6806,8 +6806,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `WriteTree`
 - [ ] `TreeList::ReadTree`
 - [ ] `TreeList::SaveTreeFile`
-- [ ] `TreeList::GetRoot`
-- [ ] `TreeList::GetRootPanel`
+- [x] `TreeList::GetRoot`
+- [x] `TreeList::GetRootPanel`
 - [ ] `TreeList::SyncDir`
 - [ ] `TreeList::FillLastData`
 - [ ] `FOR_RANGE`
