@@ -30,7 +30,7 @@ impl Cache {
             profile_only,
         }
     }
-    fn decode(&self, bytes: &[u8], mounts: &[PathBuf]) -> io::Result<Vec<Row>> {
+    fn decode(&self, bytes: &[u8], mounts: &[PathBuf], replacing: bool) -> io::Result<Vec<Row>> {
         if bytes.len() % 2 != 0 {
             return Err(invalid());
         }
@@ -46,6 +46,8 @@ impl Cache {
                 name.to_owned()
             } else if let Some(name) = line.strip_prefix('\\') {
                 name.replace('\\', "/")
+            } else if replacing && !line.is_empty() {
+                return Err(invalid());
             } else {
                 continue;
             };
@@ -87,13 +89,13 @@ impl Cache {
         Ok(rows)
     }
 
-    fn read_file(&self, path: &Path, mounts: &[PathBuf]) -> io::Result<Vec<Row>> {
-        self.decode(&fs::read_tree_cache_bytes(path)?, mounts)
+    fn read_file(&self, path: &Path, mounts: &[PathBuf], replacing: bool) -> io::Result<Vec<Row>> {
+        self.decode(&fs::read_tree_cache_bytes(path)?, mounts, replacing)
     }
 
     pub fn read(&self, mounts: &[PathBuf]) -> Option<Vec<Row>> {
         if self.profile_only {
-            return self.read_file(&self.profile, mounts).ok();
+            return self.read_file(&self.profile, mounts, false).ok();
         }
         // A readable volume may reject replacement (for example, a read-only mount).
         // Prefer a newer complete profile snapshot in that case.
@@ -107,12 +109,12 @@ impl Cache {
         };
         candidates
             .into_iter()
-            .find_map(|p| self.read_file(p, mounts).ok())
+            .find_map(|p| self.read_file(p, mounts, false).ok())
     }
 
     fn write_file(&self, path: &Path, bytes: &[u8], mounts: &[PathBuf]) -> io::Result<()> {
         // A collision with a user's file or a special file must survive a rescan.
-        match self.read_file(path, mounts) {
+        match self.read_file(path, mounts, true) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),

@@ -125,7 +125,9 @@ fn picker_search_mouse_and_refresh_stay_modal() {
             x: rect.x + 2,
             y: rect.y + 2,
             kind: MouseKind::Down(MouseButton::Left),
-            ctrl: false, alt: false, shift: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
         }),
     );
     let Some(Modal::Folder(picker)) = app.modal.last() else {
@@ -158,7 +160,9 @@ fn tree_mouse_hit_autochanges_and_provider_roots_never_read_host_paths() {
             x: rect.x + 2,
             y: rect.y + 2,
             kind: MouseKind::Down(MouseButton::Left),
-            ctrl: false, alt: false, shift: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
         }),
     );
     assert_eq!(fs_dir(&app.right.files), Some(right.0.join("alpha")));
@@ -526,6 +530,25 @@ fn malformed_volume_cache_is_preserved_and_valid_profile_cache_is_reused() {
     actions::run_menu(&mut app, "left.tree");
     wait(&mut app);
     assert!(app.left.tree.rows.iter().any(|r| r.name == "beta"));
+}
+
+#[test]
+fn foreign_records_after_valid_root_survive_cache_replacement() {
+    let (left, right, mut app) = scratch();
+    let cache = right.0.join("tree3.far");
+    let old = utf16("/\nuser record\n");
+    fs::write_bytes(&cache, &old).unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    rescan(&mut app);
+    wait(&mut app);
+    assert_eq!(fs::read_bytes(&cache).unwrap(), old);
+    assert_eq!(
+        fs::read_directory(&left.0.join("private-cache/tree3.cache"))
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
