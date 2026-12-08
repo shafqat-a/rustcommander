@@ -15,6 +15,7 @@ use crate::viewer::ViewerOut;
 use crate::widgets::{Modal, WidgetOut};
 
 pub fn on_input(app: &mut App, input: Input) {
+    let editing = matches!(app.screens.last(),Some(Screen::Editor(_)));
     match input {
         Input::Resize(w, h) => {
             app.cols = w;
@@ -35,6 +36,8 @@ pub fn on_input(app: &mut App, input: Input) {
         }
         Input::Key(key) => on_key(app, key),
     }
+    if editing && app.screens.is_empty() {crate::auxpanel::invalidate(app);}
+    crate::auxpanel::refresh(app);
 }
 
 fn on_key(app: &mut App, key: Key) {
@@ -359,6 +362,7 @@ fn switch_view_file(app: &mut App, next: bool) {
 }
 
 fn panel_key(app: &mut App, key: Key) {
+    if crate::auxpanel::handle_key(app,key) {return;}
     let page = panel_page(app);
     if !key.shift { app.active_side_mut().files.end_shift_selection(); }
     if command_edit_key(app, key) {
@@ -965,7 +969,7 @@ fn in_rect(mouse: Mouse, rect: Rect) -> bool {
         && mouse.y < rect.y + rect.height
 }
 
-fn panel_page(app: &App) -> usize {
+pub(crate) fn panel_page(app: &App) -> usize {
     let key = if app.config.show_keybar { 1 } else { 0 };
     let gap = app.config.height_decrements[app.active as usize].min(app.rows.saturating_sub(8));
     let height = app.rows.saturating_sub(key + 1 + gap);

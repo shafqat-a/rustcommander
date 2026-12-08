@@ -377,6 +377,29 @@ pub fn read_bytes_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>
     Ok(buf)
 }
 
+/// A bounded snapshot for an automatically displayed file. Check the opened handle
+/// so switching a selected path to a pipe cannot hang the terminal.
+pub fn read_preview(path: &Path, offset:u64, length:u64) -> io::Result<(Vec<u8>, u64)> {
+    use std::io::{Seek,SeekFrom};
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("Not a regular file"));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = opts.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() { return Err(io::Error::other("Not a regular file")); }
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(offset))?;
+    file.take(length).read_to_end(&mut bytes)?;
+    Ok((bytes, metadata.len()))
+}
+
 pub fn open_read(path: &Path) -> io::Result<File> {
     File::open(path)
 }

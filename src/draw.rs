@@ -171,7 +171,7 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
         PanelView::Files => side.files.place.title(),
         PanelView::Info => "Information".into(),
         PanelView::Tree => "Tree".into(),
-        PanelView::Quick => "Quick view".into(),
+        PanelView::Quick => side.auxiliary.quick_title(),
         PanelView::Procs => "Processes".into(),
     };
     let title_style = if active {
@@ -194,9 +194,8 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
             buf,
             pal,
         ),
-        PanelView::Info => draw_info(app, id, rect, buf, pal),
+        PanelView::Info | PanelView::Quick => draw_auxiliary(side, rect, buf, pal),
         PanelView::Tree => draw_tree(side, rect, buf, pal),
-        PanelView::Quick => draw_quick(app, id, rect, buf, pal),
         PanelView::Procs => draw_procs(side, rect, buf, pal),
     }
 }
@@ -399,63 +398,12 @@ fn sort_col(list: &FileList) -> Option<Col> {
     }
 }
 
-fn draw_info(app: &App, id: SideId, rect: Rect, buf: &mut Buffer, pal: &Palette) {
-    let other = app.side(id.other());
-    let entry = other.files.current();
-    let mut lines = Vec::new();
-    if let Some(e) = entry {
-        lines.push(e.info.name.clone());
-        lines.push(if e.info.is_dir {
-            "Folder".into()
-        } else {
-            format!("{} bytes", interf::thousands(e.info.size))
-        });
-        lines.push(crate::platform::security::summary(&e.info.attributes));
-        if !e.info.attributes.owner.is_empty() {
-            lines.push(format!("Owner {}", e.info.attributes.owner));
-        }
-        lines.push(chrono::format_stamp(e.info.written));
-        if let Some(t) = &e.info.link_target {
-            lines.push(format!("-> {t}"));
-        }
-        if !e.description.is_empty() {
-            lines.push(e.description.clone());
-        }
-    }
-    if let Some(dir) = crate::state::fs_dir(&app.side(id).files) {
-        if let Some((total, free)) = crate::platform::fs::disk_space(&dir) {
-            lines.push(format!(
-                "Free {} / {}",
-                interf::thousands(free),
-                interf::thousands(total)
-            ));
-        }
-    }
-    paint_lines(&lines, rect, app.side(id).info_scroll, buf, pal.panel);
-}
-
-fn draw_quick(app: &App, id: SideId, rect: Rect, buf: &mut Buffer, pal: &Palette) {
-    let Some(entry) = app.side(id.other()).files.current() else {
-        return;
-    };
-    if !entry.is_file_target() || entry.info.is_dir || entry.inner.is_some() {
-        paint_lines(&["(no preview)".into()], rect, 0, buf, pal.panel);
-        return;
-    }
-    let bytes = crate::platform::fs::read_bytes_at(&entry.info.path, 0, 4096).unwrap_or_default();
-    if bytes.iter().take(200).any(|b| *b == 0) {
-        paint_lines(
-            &["Binary file".into(), format!("{} bytes", entry.info.size)],
-            rect,
-            0,
-            buf,
-            pal.panel,
-        );
-        return;
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
-    paint_lines(&lines, rect, app.side(id).quick_scroll, buf, pal.panel);
+fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
+    let lines = side.auxiliary.visible_lines(
+        usize::from(rect.height.saturating_sub(2)),
+        usize::from(rect.width.saturating_sub(2)),
+    );
+    paint_lines(&lines, rect, 0, buf, pal.panel);
 }
 
 fn draw_tree(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {

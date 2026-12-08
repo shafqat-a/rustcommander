@@ -59,6 +59,8 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
             console::resume();
             let _ = ui.clear();
         }
+        rustcommander::auxpanel::refresh(app);
+        let scanning = rustcommander::auxpanel::advance(app);
         ui.draw(|frame| {
             draw::render(app, frame.area(), frame.buffer_mut());
         })?;
@@ -66,6 +68,8 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
         console::set_title(&title);
         let timeout = if app.job.is_some() {
             Duration::from_millis(0)
+        } else if scanning {
+            Duration::from_millis(20)
         } else if app.config.show_clock {
             Duration::from_millis(200)
         } else {

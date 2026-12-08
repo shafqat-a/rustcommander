@@ -3,6 +3,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Topic {
     Main,
+    InfoPanel,
+    QuickView,
     Keys,
     Panels,
     Menus,
@@ -18,6 +20,8 @@ impl Topic {
     pub fn title(self) -> &'static str {
         match self {
             Self::Main => "rustcommander",
+            Self::InfoPanel => "Information panel",
+            Self::QuickView => "Quick view panel",
             Self::Keys => "Keys",
             Self::Panels => "Panels",
             Self::Menus => "Menus",
@@ -33,6 +37,8 @@ impl Topic {
     pub fn body(self) -> &'static str {
         match self {
             Self::Main => MAIN,
+            Self::InfoPanel => "Ctrl+F12 chooses information sections. F3 views the opposite directory description and F4 edits it.",
+            Self::QuickView => "Browse the opposite file with the viewer keys. + and - change the file. F3 opens the file viewer.",
             Self::Keys => KEYS,
             Self::Panels => PANELS,
             Self::Menus => MENUS,
@@ -57,6 +63,8 @@ impl Topic {
             Self::Find,
             Self::Plugins,
             Self::Options,
+            Self::InfoPanel,
+            Self::QuickView,
         ]
     }
 }

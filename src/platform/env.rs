@@ -37,6 +37,34 @@ pub fn host_name() -> String {
         .unwrap_or_else(|| "localhost".to_string())
 }
 
+/// Far groups virtual/physical host name formats into short, domain and full names.
+pub fn panel_host_name(format: i64) -> String {
+    let name = host_name();
+    let (short,domain)=name.split_once('.').unwrap_or((&name,""));
+    match format {
+        0|1|4|5=>short.to_owned(),
+        2|6 if !domain.is_empty()=>domain.to_owned(),
+        _=>name,
+    }
+}
+
+/// Use the local login when the requested directory-service format is unavailable.
+pub fn panel_user_name(format: i64) -> String {
+    let login=user_name();
+    #[cfg(unix)]
+    if format==3 {
+        if let Ok(passwd)=std::fs::read_to_string("/etc/passwd") {
+            if let Some(name)=passwd.lines().filter_map(|line|{
+                let mut fields=line.split(':');
+                if fields.next()?!=login{return None}
+                fields.nth(3)?.split(',').next().filter(|s|!s.is_empty())
+            }).next(){return name.to_owned();}
+        }
+    }
+    let _=format;
+    login
+}
+
 pub fn temp_dir() -> PathBuf {
     std::env::temp_dir()
 }

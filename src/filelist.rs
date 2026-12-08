@@ -591,6 +591,7 @@ impl Default for ListOpt {
 
 #[derive(Clone, Debug)]
 pub struct FileList {
+    pub(crate) revision: u64,
     pub place: Place,
     pub entries: Vec<Entry>,
     pub view: Vec<usize>,
@@ -714,6 +715,7 @@ impl FileList {
 
     pub fn open(place: Place, opt: ListOpt, mode: u8) -> Self {
         let mut list = Self {
+            revision: 0,
             place,
             entries: Vec::new(),
             filtered_extensions: Default::default(),
@@ -765,6 +767,7 @@ impl FileList {
     }
 
     pub fn reload(&mut self, keep_name: Option<&str>) {
+        self.revision = self.revision.wrapping_add(1);
         self.selection_order = Default::default();
         self.selection_start = None;
         self.last_selected = None;

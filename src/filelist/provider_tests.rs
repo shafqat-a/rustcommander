@@ -196,6 +196,7 @@ fn provider_row_highlight_uses_supplied_metadata_and_quick_view_avoids_host_file
     app.left.files.position_on("large.txt");
     app.right.view = crate::state::PanelView::Quick;
     fs::write_bytes(&dir.file("secret"), b"private fixture").unwrap();
+    crate::auxpanel::refresh(&mut app);
     let rect = ratatui::layout::Rect::new(0, 0, 100, 18);
     let mut buf = ratatui::buffer::Buffer::empty(rect);
     draw::render(&app, rect, &mut buf);
@@ -204,7 +205,7 @@ fn provider_row_highlight_uses_supplied_metadata_and_quick_view_avoids_host_file
         text.contains("!large") && !text.contains("!small"),
         "{text}"
     );
-    assert!(text.contains("(no preview)") && !text.contains("private fixture"));
+    assert!(text.contains("Preview unavailable") && !text.contains("private fixture"));
 }
 
 #[test]

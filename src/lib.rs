@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod archive;
+pub mod auxpanel;
 pub mod colors;
 pub mod cmdline;
 pub mod config;
