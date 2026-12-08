@@ -1,9 +1,8 @@
 //! Linux recycle operations keep existing trash entries, including dangling links.
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,30 +19,16 @@ pub(super) fn move_to_trash_in(source: &Path, trash: &Path) -> io::Result<()> {
 }
 
 fn move_unique(source: &Path, trash: &Path, name: &OsStr) -> io::Result<PathBuf> {
-    let source = CString::new(source.as_os_str().as_bytes())?;
     for suffix in 0u64.. {
         let mut candidate = name.to_owned();
         if suffix != 0 {
             candidate.push(format!(".{suffix}"));
         }
         let dest = trash.join(candidate);
-        let dst = CString::new(dest.as_os_str().as_bytes())?;
-        // The kernel checks the destination in the same operation as the rename.
-        let result = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                source.as_ptr(),
-                libc::AT_FDCWD,
-                dst.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if result == 0 {
-            return Ok(dest);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Err(error);
+        match crate::platform::fs_move::rename_noreplace(source, &dest) {
+            Ok(()) => return Ok(dest),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
     }
     Err(io::Error::other("out of recycle names"))

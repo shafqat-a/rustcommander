@@ -34,30 +34,37 @@ pub(crate) fn same_transfer_entry(src: &Path, dst: &Path) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let a = CString::new(src.as_os_str().as_bytes())?;
+    let b = CString::new(dst.as_os_str().as_bytes())?;
+    // Both C strings live across the call. NOREPLACE protects a competing creator.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0
+    {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
+}
+
 pub(crate) fn rename_new(src: &Path, dst: &Path) -> io::Result<RenameOutcome> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
     #[cfg(target_os = "linux")]
     {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let a = CString::new(src.as_os_str().as_bytes())?;
-        let b = CString::new(dst.as_os_str().as_bytes())?;
-        // Both C strings live across the call. NOREPLACE protects a competing creator.
-        if unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                a.as_ptr(),
-                libc::AT_FDCWD,
-                b.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        } == 0
-        {
+        let Err(err) = rename_noreplace(src, dst) else {
             return Ok(RenameOutcome::Moved);
-        }
-        let err = io::Error::last_os_error();
+        };
         if err.kind() == io::ErrorKind::CrossesDevices {
             return Ok(RenameOutcome::CrossDevice);
         }
