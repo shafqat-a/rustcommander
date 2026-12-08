@@ -550,6 +550,7 @@ pub struct ListOpt {
     pub group_sort: bool,
     pub sort_layers: Vec<Vec<SortLayer>>,
     pub allow_reverse_sort: bool,
+    pub mask_groups: crate::filemasks::MaskGroups,
     pub sort_group_rules: Vec<FileFilterParams>,
     pub sort_folder_ext: bool,
     pub show_hidden: bool,
@@ -575,6 +576,7 @@ impl Default for ListOpt {
             sort_layers: SortBy::ALL.into_iter().map(default_sort_layers).collect(),
             allow_reverse_sort: true,
             sort_group_rules: Vec::new(),
+            mask_groups: Default::default(),
             sort_folder_ext: false,
             show_hidden: false,
             treat_dot_files_as_hidden: false,
@@ -926,6 +928,12 @@ impl FileList {
 
     pub fn read_sort_groups(&mut self, db: &crate::configdb::ConfigDb) {
         self.opt.sort_group_rules = read_sort_group_rules(db);
+        if let Ok(rows) = db.list_strings(crate::config::MASKS_KEY) {
+            let groups = crate::filemasks::MaskGroups::from_rows(rows);
+            for rule in &mut self.opt.sort_group_rules {
+                rule.compile_mask(&groups);
+            }
+        }
         self.rebuild_view();
     }
 
@@ -1142,7 +1150,7 @@ impl FileList {
     pub fn select_mask(&mut self, spec: &str, select: bool, select_folders: bool) -> bool {
         if !valid_selection_mask(spec) { return false; }
         let mut mask = FileMasks::new();
-        if !mask.set(spec) { return false; }
+        if !mask.set_with_groups(spec, &self.opt.mask_groups) { return false; }
         self.apply_selection(select, select_folders, |ent| mask.matches(&ent.info.name, ent.info.is_dir));
         true
     }

@@ -252,8 +252,8 @@ fn draw_files(
         }
     }
     let now = chrono::now();
-    let rules = crate::hilight::HighlightRules::new(config.highlights.iter()
-        .chain(&config.trailing_highlights).take_while(|_| panel.highlight));
+    let rules = crate::hilight::HighlightRules::with_groups(config.highlights.iter()
+        .chain(&config.trailing_highlights).take_while(|_| panel.highlight), &config.mask_groups);
     for (stripe, columns) in layout.columns.chunks(layout.columns_per_stripe).enumerate() {
         for row in 0..rows {
             let idx = list.scroll + stripe * rows + row;

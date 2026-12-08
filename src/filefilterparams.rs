@@ -253,6 +253,11 @@ impl FileFilterParams {
             self.compiled_mask.set(mask);
         }
     }
+    pub(crate) fn compile_mask(&mut self, groups: &crate::filemasks::MaskGroups) {
+        if self.mask_used && !self.mask.is_empty() {
+            self.compiled_mask.set_with_groups(&self.mask, groups);
+        }
+    }
     pub fn set_date(&mut self, used: bool, date_type: DateType, dates: FilterDates) {
         self.date_used = used;
         self.date_type = date_type;

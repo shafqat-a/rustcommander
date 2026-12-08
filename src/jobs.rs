@@ -128,6 +128,7 @@ pub struct DeleteJob {
 #[derive(Clone, Debug)]
 pub struct FindJob {
     query: FindQuery,
+    mask: Mask,
     stack: Vec<PathBuf>,
     hold: Vec<Hit>,
     pub current: String,
@@ -322,7 +323,12 @@ pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
 }
 
 pub fn plan_find(query: FindQuery) -> FindJob {
+    plan_find_with_groups(query, &crate::filemasks::MaskGroups::default())
+}
+
+pub fn plan_find_with_groups(query: FindQuery, groups: &crate::filemasks::MaskGroups) -> FindJob {
     FindJob {
+        mask: Mask::with_groups(&query.mask, groups),
         stack: vec![query.root.clone()],
         hold: Vec::new(),
         current: crate::platform::path::display(&query.root),
@@ -685,7 +691,7 @@ fn step_find(f: &mut FindJob) -> Option<Hit> {
             return None;
         }
     };
-    let mask = Mask::new(&f.query.mask);
+    let mask = &f.mask;
     for info in list {
         if info.is_dir && !info.is_symlink {
             f.stack.push(info.path.clone());

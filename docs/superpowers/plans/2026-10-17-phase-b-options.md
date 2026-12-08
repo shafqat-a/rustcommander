@@ -213,7 +213,9 @@ Defaults written under general config key `Masks`:
 - `temp` = `*.bak,*.tmp`
 - `exec` = `*.exe,*.cmd,*.bat,*.com,%PATHEXT%`
 
-Insert adds a name and a mask. Delete removes that name. Ctrl+R restores the three defaults. F7 filters the list with `FileMasks::compare`. File masks from Phase A are the comparer. `%PATHEXT%` stays literal until a later phase expands it.
+Insert adds a name and a mask. Delete removes that name. Ctrl+R restores the three defaults. F7 filters the list with `FileMasks::compare`. The active profile supplies named groups to selection, panel filters, sort groups, highlighting, associations and Find Files. Insert, edit, delete and restore refresh both panels. The stored defaults keep their original values. Linux matches shell scripts for the default executable group and recognizes an undefined `<dir>` as a directory predicate.
+
+Far expands groups before parsing the mask list. Unknown names and references to previously expanded names contribute empty text. The Rust implementation rejects expansions above 256 KiB or 512 substitution passes. The regression tests cover nested exclusions, cycles, growth limits, two isolated profiles, and live panel updates.
 
 - [ ] **Step 1:** Test insert `mine` / `*.mine`, reopen, compare `a.mine` true, delete `mine`, and Ctrl+R restores `exec`.
 - [ ] **Step 2:** Run `cargo test --lib config::tests::mask_groups`. Expected: fail.

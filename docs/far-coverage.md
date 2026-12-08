@@ -3375,7 +3375,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `extract_masks`
 - [ ] `std::ranges::find_if`
 - [ ] `extract_re`
-- [ ] `get_mask_group`
+- [x] `get_mask_group`
 - [x] `filemasks::assign`
 - [ ] `filemasks::clear`
 - [x] `filemasks::check`

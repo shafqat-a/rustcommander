@@ -1,7 +1,75 @@
 //! Far-style file masks: `*`, `?`, lists separated by `,` `;` or space, and `|` exclusions.
-//! Built-in groups: `<exec>`, `<arc>`, `<dir>`.
+//! Named groups expand from the active profile before the include/exclude split.
 
 use crate::platform::fs::names_case_sensitive;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+
+#[derive(Clone, Debug)]
+pub struct MaskGroups(Arc<HashMap<String, String>>);
+
+impl Default for MaskGroups {
+    fn default() -> Self {
+        static DEFAULTS: LazyLock<MaskGroups> = LazyLock::new(|| {
+            MaskGroups::from_rows([
+                ("arc".into(), crate::config::MASK_GROUP_ARC.into()),
+                ("temp".into(), crate::config::MASK_GROUP_TEMP.into()),
+                ("exec".into(), crate::config::MASK_GROUP_EXEC.into()),
+            ])
+        });
+        DEFAULTS.clone()
+    }
+}
+
+impl MaskGroups {
+    pub fn from_rows(rows: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self(Arc::new(rows.into_iter().collect()))
+    }
+
+    // Far replaces all exact occurrences of each group before choosing the next
+    // name. An unknown or previously expanded group has an empty replacement.
+    fn expand<'a>(&self, spec: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
+        const MAX_BYTES: usize = 256 * 1024;
+        const MAX_PASSES: usize = 512;
+        let mut text = Cow::Borrowed(spec);
+        let mut used = HashSet::new();
+        let mut start = 0;
+        let mut passes = 0;
+        while let Some(left) = text[start..].find('<').map(|i| start + i) {
+            let Some(right) = text[left..].find('>').map(|i| left + i) else {
+                break;
+            };
+            let name = &text[left + 1..right];
+            if name.eq_ignore_ascii_case("dir") && !self.0.contains_key(name) {
+                start = right + 1;
+                continue;
+            }
+            passes += 1;
+            if passes > MAX_PASSES || text.len() > MAX_BYTES {
+                return None;
+            }
+            let value = if used.insert(name.to_owned()) {
+                self.0.get(name).map(String::as_str).unwrap_or("")
+            } else {
+                ""
+            };
+            let token = &text[left..=right];
+            let count = text.matches(token).count();
+            if value
+                .len()
+                .saturating_sub(token.len())
+                .saturating_mul(count)
+                > MAX_BYTES - text.len()
+            {
+                return None;
+            }
+            text = Cow::Owned(text.replace(token, value));
+            start = 0;
+        }
+        Some(text)
+    }
+}
 
 /// Far `filemasks`. `set` rejects a blank mask. `compare` is the name check.
 #[derive(Clone, Debug)]
@@ -18,9 +86,6 @@ pub struct Mask(FileMasks);
 #[derive(Clone, Debug)]
 enum Pattern {
     Glob(String),
-    Exec,
-    Arc,
-    Temp,
     Dir,
 }
 
@@ -34,12 +99,19 @@ impl FileMasks {
     }
 
     pub fn set(&mut self, text: &str) -> bool {
+        self.set_with_groups(text, &MaskGroups::default())
+    }
+
+    pub fn set_with_groups(&mut self, text: &str, groups: &MaskGroups) -> bool {
         self.include.clear();
         self.exclude.clear();
         self.valid = false;
-        let (include, exclude) = split_exclude(text);
-        self.include = parse_list(&include);
-        self.exclude = parse_list(&exclude);
+        let Some(text) = groups.expand(text) else {
+            return false;
+        };
+        let (include, exclude) = split_exclude(&text);
+        self.include = parse_list(include);
+        self.exclude = parse_list(exclude);
         if self.include.is_empty() && self.exclude.is_empty() {
             return false;
         }
@@ -73,11 +145,14 @@ impl Default for FileMasks {
 
 impl Mask {
     pub fn new(spec: &str) -> Self {
+        Self::with_groups(spec, &MaskGroups::default())
+    }
+    pub fn with_groups(spec: &str, groups: &MaskGroups) -> Self {
         let mut masks = FileMasks::new();
         if spec.trim().is_empty() {
             let _ = masks.set("*");
         } else {
-            let _ = masks.set(spec);
+            let _ = masks.set_with_groups(spec, groups);
         }
         Self(masks)
     }
@@ -124,9 +199,7 @@ fn parse_list(spec: &str) -> Vec<Pattern> {
 impl Pattern {
     fn parse(raw: &str) -> Self {
         match raw.to_ascii_lowercase().as_str() {
-            "<exec>" => return Self::Exec,
-            "<arc>" => return Self::Arc,
-            "<temp>" => return Self::Temp,
+            "%pathext%" if cfg!(unix) => return Self::Glob("*.sh".into()),
             "<dir>" => return Self::Dir,
             _ => {}
         }
@@ -137,9 +210,6 @@ impl Pattern {
     fn matches(&self, name: &str, is_dir: bool) -> bool {
         match self {
             Self::Dir => is_dir,
-            Self::Exec => is_exec_name(name),
-            Self::Arc => is_archive_name(name),
-            Self::Temp => cmp_name_folded("*.tmp", name) || cmp_name_folded("*.bak", name),
             Self::Glob(pattern) => cmp_name_folded(pattern, name),
         }
     }
@@ -344,6 +414,43 @@ mod tests {
         let m = Mask::new("<arc>");
         assert!(m.matches("x.zip", false));
         assert!(!m.matches("x.txt", false));
+    }
+
+    #[test]
+    fn profile_groups_expand_as_far_text_and_bound_recursive_growth() {
+        let mut rows: Vec<(String, String)> = [
+            ("letters", "a,b"),
+            ("again", "<letters>"),
+            ("cycle", "<cycle>,c"),
+            ("left", "<right>,d"),
+            ("right", "<left>,e"),
+            ("dir", "*.directory"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        for i in 0..24 {
+            rows.push((format!("x{i}"), format!("<x{}>,<x{}>", i + 1, i + 1)));
+        }
+        let groups = MaskGroups::from_rows(rows);
+        let mut mask = FileMasks::new();
+        assert!(mask.set_with_groups(
+            "<letters>,<again>,<letters>,<cycle>,<left>,<unknown>|b",
+            &groups
+        ));
+        for name in ["a", "c", "d", "e"] {
+            assert!(mask.compare(name), "{name}");
+        }
+        assert!(!mask.compare("b"));
+        assert!(!mask.compare("<unknown>"));
+        assert!(mask.set_with_groups("<dir>", &groups));
+        assert!(!mask.matches("folder", true));
+        assert!(mask.compare("name.directory"));
+        assert!(!mask.set_with_groups("<arc>", &groups));
+        assert!(!mask.set_with_groups("<x0>", &groups));
+        assert!(!mask.compare("a"));
+        assert!(mask.set_with_groups("<dir>", &MaskGroups::default()));
+        assert!(mask.matches("folder", true));
     }
 
     fn must_set(spec: &str) -> FileMasks {

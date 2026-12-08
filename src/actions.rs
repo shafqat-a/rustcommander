@@ -68,6 +68,54 @@ mod mode_live_tests {
     use crate::platform::{env, fs};
 
     #[test]
+    fn live_group_edits_recompile_both_panels_and_keep_other_profiles_isolated() {
+        use crate::filefilterparams::{FilterArea, FileFilterParams, FFF_INCLUDE, DEFAULT_SORT_GROUP};
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-live-masks-{stamp}"));
+        let files = dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        for name in ["a.old", "z.new"] { std::fs::write(files.join(name), []).unwrap(); }
+        let db = ConfigDb::open_at(&dir.join("primary.db")).unwrap();
+        let other_db = ConfigDb::open_at(&dir.join("other.db")).unwrap();
+        let mut app = App::fresh(files.clone(), files.clone());
+        let mut other = App::fresh(files.clone(), files);
+        config::insert_mask_group(&other_db, "mine", "*.old").unwrap();
+        refresh_mask_groups(&mut other, &other_db).unwrap();
+        let mut rule = FileFilterParams::default();
+        rule.set_mask(true, "<mine>");
+        rule.set_flags(FilterArea::PanelLeft, FFF_INCLUDE);
+        rule.set_flags(FilterArea::PanelRight, FFF_INCLUDE);
+        std::sync::Arc::make_mut(&mut app.config.panel_filters).rules.push(rule.clone());
+        rule.sort_group = 7;
+        app.config.sort_group_rules = vec![rule];
+        let highlight = config::HighlightRule { mask: "<mine>".into(), ..Default::default() };
+        for (pattern, visible) in [("*.old", "a.old"), ("*.new", "z.new")] {
+            config::insert_mask_group(&db, "mine", pattern).unwrap();
+            refresh_mask_groups(&mut app, &db).unwrap();
+            let highlighted = highlight.filter_params_with_groups(&app.config.mask_groups);
+            let now = std::time::SystemTime::now();
+            for side in [&mut app.left, &mut app.right] {
+                let list = &mut side.files;
+                list.opt.group_sort = true;
+                list.rebuild_view();
+                let names: Vec<_> = list.view.iter().map(|&i| &list.entries[i])
+                    .filter(|e| !e.is_up).map(|e| e.info.name.as_str()).collect();
+                assert_eq!(names, [visible]);
+                for entry in list.entries.iter().filter(|e| !e.is_up) {
+                    let file = crate::filefilterparams::FilterFile::from_file_info(&entry.info);
+                    let matches = file.name == visible;
+                    assert_eq!(highlighted.file_in_filter(&file, now), matches);
+                    assert_eq!(entry.sort_group, if matches { 7 } else { DEFAULT_SORT_GROUP });
+                }
+            }
+        }
+        assert!(other.left.files.select_mask("<mine>", true, false));
+        let marked: Vec<_> = other.left.files.entries.iter().filter(|e| e.selected).map(|e| &e.info.name).collect();
+        assert_eq!(marked, ["a.old"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn update_highlighting_after_save_refreshes_both_panels_and_keeps_selection() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = env::temp_dir().join(format!("rc-highlight-update-{stamp}"));
@@ -1565,17 +1613,11 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
         }
         "opt.masks.delete" if button == 0 => {
             if let Some(name) = selected_mask_name(app) {
-                if let Ok(db) = crate::configdb::ConfigDb::open() {
-                    let _ = config::delete_mask_group(&db, &name);
-                    refill_mask_menu(app);
-                }
+                change_mask_groups(app, |db| config::delete_mask_group(db, &name));
             }
         }
         "opt.masks.restore" if button == 0 => {
-            if let Ok(db) = crate::configdb::ConfigDb::open() {
-                let _ = config::restore_mask_groups(&db);
-                refill_mask_menu(app);
-            }
+            change_mask_groups(app, config::restore_mask_groups);
         }
         "proc.kill" if button == 0 => {
             if let Some(pid) = app.active_side().procs.current().map(|p| p.pid) {
@@ -1641,7 +1683,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             };
             let session = crate::findfile::FindSession::start(&query);
             app.screens.push(Screen::Find(session));
-            app.job = Some(Job::Find(jobs::plan_find(query)));
+            app.job = Some(Job::Find(jobs::plan_find_with_groups(query, &app.config.mask_groups)));
         }
         "panel.filter.new" | "panel.filter.edit" => crate::filtermenu::submit(app, id, texts, checks, combos),
         "apply" => {
@@ -1809,13 +1851,12 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             } else {
                 None
             };
-            if let Ok(db) = crate::configdb::ConfigDb::open() {
-                if let Some(old) = old.as_deref() {
-                    let _ = config::delete_mask_group(&db, old);
+            change_mask_groups(app, |db| {
+                if let Some(old) = old.as_deref().filter(|old| *old != name) {
+                    config::delete_mask_group(db, old)?;
                 }
-                let _ = config::insert_mask_group(&db, name, value);
-                refill_mask_menu(app);
-            }
+                config::insert_mask_group(db, name, value)
+            });
         }
         "opt.masks.find" => apply_mask_filter(app, texts.first().map(String::as_str).unwrap_or("")),
         "opt.confirm" => {
@@ -2182,7 +2223,7 @@ pub fn run_current_or_insert(app: &mut App) {
 fn association_for(app: &App, entry: &Entry) -> Option<String> {
     let mask_name = &entry.info.name;
     for assoc in &app.config.associations {
-        if crate::filemasks::Mask::new(&assoc.mask).matches(mask_name, entry.info.is_dir) {
+        if crate::filemasks::Mask::with_groups(&assoc.mask, &app.config.mask_groups).matches(mask_name, entry.info.is_dir) {
             return Some(assoc.command.clone());
         }
     }
@@ -2893,7 +2934,7 @@ fn selected_mode_slot(app: &App) -> Option<config::PanelModeSlot> {
 }
 
 fn mask_groups_menu(app: &mut App) {
-    let items = mask_group_items();
+    let items = existing_config_db().and_then(|db| mask_group_items(&db).ok()).unwrap_or_default();
     app.modal.push(Modal::List(VMenu::new(
         "opt.masks",
         &crate::lang::msg("MMaskGroupTitle"),
@@ -3002,7 +3043,7 @@ fn apply_mask_filter(app: &mut App, typed: &str) {
         for name in &names {
             let stored = db.get_string(config::MASKS_KEY, name).unwrap_or_default();
             let mut masks = crate::filemasks::FileMasks::new();
-            let show = masks.set(&stored) && masks.compare(typed);
+            let show = masks.set_with_groups(&stored, &app.config.mask_groups) && masks.compare(typed);
             hide.push(!show);
         }
     } else {
@@ -3013,23 +3054,36 @@ fn apply_mask_filter(app: &mut App, typed: &str) {
     }
 }
 
-fn refill_mask_menu(app: &mut App) {
-    let Some(items) = mask_group_items_if_open() else {
-        return;
-    };
-    if let Some(menu) = mask_menu_mut(app) {
-        menu.replace_items(items);
+fn change_mask_groups(
+    app: &mut App,
+    write: impl FnOnce(&crate::configdb::ConfigDb) -> std::io::Result<()>,
+) {
+    let result = crate::configdb::ConfigDb::open().and_then(|db| {
+        db.atomic(|| write(&db))?;
+        refresh_mask_groups(app, &db)
+    });
+    if let Err(err) = result {
+        warn(app, "File mask groups", &err.to_string());
     }
 }
 
-fn mask_group_items() -> Vec<VItem> {
-    mask_group_items_if_open().unwrap_or_default()
+fn refresh_mask_groups(app: &mut App, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+    app.config.reload_mask_groups(db)?;
+    for side in [&mut app.left, &mut app.right] {
+        side.files.opt.mask_groups = app.config.mask_groups.clone();
+        side.files.opt.filters = app.config.panel_filters.clone();
+        side.files.opt.sort_group_rules.clone_from(&app.config.sort_group_rules);
+        side.files.rebuild_view();
+    }
+    if let Some(menu) = mask_menu_mut(app) {
+        menu.replace_items(mask_group_items(db)?);
+    }
+    Ok(())
 }
 
-fn mask_group_items_if_open() -> Option<Vec<VItem>> {
-    let db = existing_config_db()?;
-    let rows = db.list_strings(config::MASKS_KEY).ok()?;
-    Some(
+fn mask_group_items(db: &crate::configdb::ConfigDb) -> std::io::Result<Vec<VItem>> {
+    let rows = db.list_strings(config::MASKS_KEY)?;
+    Ok(
         rows.into_iter()
             .map(|(name, value)| VItem::item(&name, &mask_group_label(&name, &value), ""))
             .collect(),

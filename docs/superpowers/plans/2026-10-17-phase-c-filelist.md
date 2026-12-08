@@ -119,7 +119,7 @@ Linux preserves the configured list filename. A leading dot controls native hidd
 
 The pinned defaults in `old/far/hilight.cpp` cover hidden, system and directory attributes plus executable, archive and temporary masks. On disk, paint order is `Highlight/GroupN`, `SortGroups/UpperGroupN`, `SortGroups/LowerGroupN`, then `Highlight/LastGroupN`. The GroupN editor preserves the other sections and refreshes both panels while retaining selection. Tests exercise all four sections, transparent and inherited marks, legacy colors, four row states, persisted predicates, and the extended indexed palette. The edits are in `src/hilight.rs`, `config.rs`, `filefilterparams.rs`, `filelist.rs`, `filemasks.rs`, `actions.rs` and `draw.rs`, with a module declaration in `lib.rs`.
 
-The ledger checks the six tested filter methods plus `GetGroup` and `GetHiColor`. `ApplyFinalColor` and `GetShowColor` retain partial evidence for Linux terminal color rendering. `UpdateHighlighting` retains partial evidence for the live panel refresh. Editing custom mask group definitions at runtime and the native plugin panel flags need further integration.
+The ledger checks the six tested filter methods plus `GetGroup` and `GetHiColor`. `ApplyFinalColor` and `GetShowColor` retain partial evidence for Linux terminal color rendering. `UpdateHighlighting` retains partial evidence for the live panel refresh. B14 now refreshes profile mask groups in both panels after group edits. Native plugin panel flags need further integration.
 
 ### Task C8: Ctrl+I Far panel filter
 
@@ -178,4 +178,4 @@ On 2026-12-09 the combined tree passed 240 offline tests and a warning-free offl
 
 Regenerating the checklist from pinned Far `9d4608d` produced 6,537 rows identical to the tracked ledger after normalizing marks. There are 111 checked rows, up 56 since B24. The catalog currently scans `old/far`; it omits the plugin trees and its signature heuristic needs review. These counts measure recorded coverage of the core catalog.
 
-The original Ctrl+I mask field, fixed three-rule painter, raw target enumerator and direct Compare selection writes are gone. Outstanding work includes custom mask-group expansion, full filter dialog controls, native plugin flags such as `OPIF_DISABLEFILTER`, recursive job semantics, viewer/editor internals and the deferred B-phase settings UI. The C10 gate covers the Linux contracts in this plan. The full-roadmap criteria also require reviewing and covering the remaining method rows.
+The original Ctrl+I mask field, fixed three-rule painter, raw target enumerator and direct Compare selection writes are gone. Outstanding work includes full filter dialog controls, native plugin flags such as `OPIF_DISABLEFILTER`, recursive job semantics, viewer/editor internals and the deferred B-phase settings UI. The C10 gate covers the Linux contracts in this plan. The full-roadmap criteria also require reviewing and covering the remaining method rows.

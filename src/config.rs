@@ -19,6 +19,8 @@ pub struct Config {
     #[serde(skip, default = "default_all_sort_layers")]
     pub sort_layers: Vec<Vec<SortLayer>>,
     #[serde(skip)]
+    pub mask_groups: crate::filemasks::MaskGroups,
+    #[serde(skip)]
     pub sort_group_rules: Vec<crate::filefilterparams::FileFilterParams>,
     #[serde(skip, default = "default_panel_sort_flags")]
     pub left_sort_flags: (bool, bool, bool),
@@ -266,9 +268,14 @@ impl Default for HighlightRule {
 
 impl HighlightRule {
     pub fn filter_params(&self) -> crate::filefilterparams::FileFilterParams {
+        self.filter_params_with_groups(&crate::filemasks::MaskGroups::default())
+    }
+    pub(crate) fn filter_params_with_groups(&self, groups: &crate::filemasks::MaskGroups) -> crate::filefilterparams::FileFilterParams {
         let mut params = crate::filefilterparams::FileFilterParams::default();
         params.title = self.title.clone();
-        params.set_mask(self.mask_used, &self.mask);
+        params.mask = self.mask.clone();
+        params.mask_used = self.mask_used;
+        params.compile_mask(groups);
         params.set_size(self.size_used, &self.size_above, &self.size_below);
         params.set_date(self.date_used, self.date_type, self.dates);
         params.set_attr(self.attr_used, self.attr_set, self.attr_clear);
@@ -1863,6 +1870,16 @@ const COLOR_SCHEME_NAME: &str = "Scheme";
 const SORT_LAYERS_KEY: &str = "Panel.SortLayers";
 
 impl Config {
+    pub(crate) fn reload_mask_groups(&mut self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.mask_groups = crate::filemasks::MaskGroups::from_rows(db.list_strings(MASKS_KEY)?);
+        let filters = std::sync::Arc::make_mut(&mut self.panel_filters);
+        for rule in filters.rules.iter_mut().chain(&mut filters.extensions)
+            .chain(std::iter::once(&mut filters.folders)).chain(&mut self.sort_group_rules) {
+            rule.compile_mask(&self.mask_groups);
+        }
+        Ok(())
+    }
+
     pub fn read_panel_sort_state(&mut self, db: &crate::configdb::ConfigDb) {
         for (key, sort, reverse, flags) in [
             ("Panel.Left", &mut self.left_sort, &mut self.left_reverse, &mut self.left_sort_flags),
@@ -1941,6 +1958,7 @@ impl Default for Config {
             right_reverse: false,
             sort_layers: SortBy::ALL.into_iter().map(default_sort_layers).collect(),
             sort_group_rules: Vec::new(),
+            mask_groups: Default::default(),
             left_sort_flags: (true, false, false),
             right_sort_flags: (true, false, false),
             left_hidden: false,
@@ -2096,6 +2114,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
             }
         }
         ensure_default_mask_groups(db);
+        let _ = cfg.reload_mask_groups(db);
     } else {
         // No far.db: keep the dialog aligned with the fields the app already uses.
         cfg.system.delete_to_recycle_bin = cfg.use_trash;
@@ -5846,6 +5865,24 @@ mod tests {
                     && *value == 0
                     && items.iter().any(|(item, text)| *item == 0 && text == "NetBIOS"))
         }));
+    }
+
+    #[test]
+    fn profile_group_selection_follows_nested_exclusion_and_ignores_unknown_groups() {
+        use crate::filelist::{FileList, Place};
+        let scratch = Scratch::new("mask-group-profile");
+        let db = ConfigDb::open_at(&scratch.0.join("far.db")).unwrap();
+        insert_mask_group(&db, "mine", "<ext>|bad*").unwrap();
+        insert_mask_group(&db, "ext", "*.mine,<unknown>").unwrap();
+        for name in ["good.mine", "bad.mine", "other"] {
+            std::fs::write(scratch.0.join(name), "").unwrap();
+        }
+        let cfg = load_with(Some(&db), &scratch.0.join("config.json"));
+        let mut panel = FileList::open(Place::Dir(scratch.0.clone()), crate::state::list_opt(&cfg, true), 3);
+        assert!(panel.select_mask("<mine>", true, false));
+        let marked: Vec<_> = panel.entries.iter().filter(|e| e.selected).map(|e| &e.info.name).collect();
+        assert_eq!(marked, ["good.mine"]);
+        assert!(!panel.select_mask("<unknown>", true, true));
     }
 
     #[test]

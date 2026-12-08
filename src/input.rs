@@ -115,7 +115,7 @@ fn on_key(app: &mut App, key: Key) {
                 }
             }
             WidgetOut::Done(done) => {
-                if let Some(error) = crate::filtermenu::validation_error(&done) {
+                if let Some(error) = crate::filtermenu::validation_error(&app.config.mask_groups, &done) {
                     actions::warn(app,"File filters",&error);
                     return;
                 }

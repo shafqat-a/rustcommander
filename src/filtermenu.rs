@@ -488,6 +488,7 @@ fn parse_age(s: &str) -> Result<Option<Duration>, String> {
 }
 
 fn set_conditions(
+    groups: &crate::filemasks::MaskGroups,
     rule: &mut FileFilterParams,
     texts: &[String],
     checks: &[bool],
@@ -497,7 +498,7 @@ fn set_conditions(
     let mask = get(1);
     if checks[0]
         && (!crate::filelist::valid_selection_mask(mask)
-            || !crate::filemasks::FileMasks::new().set(mask))
+            || !crate::filemasks::FileMasks::new().set_with_groups(mask, groups))
     {
         return Err("Enter a valid file mask.".into());
     }
@@ -525,7 +526,9 @@ fn set_conditions(
         dates.unwrap_or(rule.dates)
     };
     rule.title = get(0).into();
-    rule.set_mask(checks[0], mask);
+    rule.mask_used = checks[0];
+    rule.mask = mask.to_owned();
+    rule.compile_mask(groups);
     rule.set_size(checks[1], get(2), get(3));
     let kind = match combos[1] {
         1 => DateType::Created,
@@ -554,7 +557,7 @@ fn set_conditions(
     Ok(())
 }
 
-pub(crate) fn validation_error(done: &crate::widgets::Done) -> Option<String> {
+pub(crate) fn validation_error(groups: &crate::filemasks::MaskGroups, done: &crate::widgets::Done) -> Option<String> {
     if let crate::widgets::Done::Form {
         id,
         texts,
@@ -564,13 +567,14 @@ pub(crate) fn validation_error(done: &crate::widgets::Done) -> Option<String> {
     } = done
     {
         if id == "panel.filter.new" || id == "panel.filter.edit" {
-            return set_conditions(&mut FileFilterParams::default(), texts, checks, combos).err();
+            return set_conditions(groups, &mut FileFilterParams::default(), texts, checks, combos).err();
         }
     }
     None
 }
 
 pub fn submit(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &[i64]) {
+    let groups = app.config.mask_groups.clone();
     let Some(menu) = menu(app) else { return };
     let cursor = menu.cursor;
     let editor = menu.filter_editor.as_mut().unwrap();
@@ -578,7 +582,7 @@ pub fn submit(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos
     let Some(mut rule) = editor.editing.take() else {
         return;
     };
-    if let Err(error) = set_conditions(&mut rule, texts, checks, combos) {
+    if let Err(error) = set_conditions(&groups, &mut rule, texts, checks, combos) {
         warn(app, "File filters", &error);
         return;
     }

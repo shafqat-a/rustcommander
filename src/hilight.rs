@@ -46,10 +46,13 @@ pub struct HighlightRules<'a>(Vec<(&'a HighlightRule, crate::filefilterparams::F
 
 impl<'a> HighlightRules<'a> {
     pub fn new(rules: impl IntoIterator<Item = &'a HighlightRule>) -> Self {
+        Self::with_groups(rules, &crate::filemasks::MaskGroups::default())
+    }
+    pub fn with_groups(rules: impl IntoIterator<Item = &'a HighlightRule>, groups: &crate::filemasks::MaskGroups) -> Self {
         Self(
             rules
                 .into_iter()
-                .map(|rule| (rule, rule.filter_params()))
+                .map(|rule| (rule, rule.filter_params_with_groups(groups)))
                 .collect(),
         )
     }
