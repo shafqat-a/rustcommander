@@ -85,6 +85,9 @@ pub struct Mouse {
     pub x: u16,
     pub y: u16,
     pub kind: MouseKind,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +107,7 @@ pub enum MouseButton {
 }
 
 /// Which function-key group the key bar is showing. Same groups as Far's `keybar.cpp`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyGroup {
     Main,
     Shift,
@@ -113,12 +116,14 @@ pub enum KeyGroup {
     AltShift,
     CtrlShift,
     CtrlAlt,
+    CtrlAltShift,
 }
 
 impl KeyGroup {
     pub fn from_mods(ctrl: bool, alt: bool, shift: bool) -> Self {
         match (ctrl, alt, shift) {
-            (true, true, _) => Self::CtrlAlt,
+            (true, true, false) => Self::CtrlAlt,
+            (true, true, true) => Self::CtrlAltShift,
             (true, false, true) => Self::CtrlShift,
             (false, true, true) => Self::AltShift,
             (true, false, false) => Self::Ctrl,
@@ -129,73 +134,8 @@ impl KeyGroup {
     }
 }
 
-pub fn group_labels(area: KeyArea, group: KeyGroup) -> [&'static str; 12] {
-    match area {
-        KeyArea::Shell => shell_labels(group),
-        KeyArea::Viewer => viewer_labels(group),
-        KeyArea::Editor => editor_labels(group),
-        KeyArea::Help => help_labels(),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyArea {
-    Shell,
-    Viewer,
-    Editor,
-    Help,
-}
-
-fn shell_labels(group: KeyGroup) -> [&'static str; 12] {
-    match group {
-        KeyGroup::Main => [
-            "Help", "UserMn", "View", "Edit", "Copy", "RenMov", "MkFold", "Delete", "ConfMn",
-            "Quit", "Plugin", "Screen",
-        ],
-        KeyGroup::Shift => [
-            "Add", "Extrct", "ArcCmd", "Edit…", "Copy", "Rename", "", "Delete", "Save", "Last",
-            "Group", "SelUp",
-        ],
-        KeyGroup::Alt => [
-            "Left", "Right", "View…", "Edit…", "Print", "MkLink", "Find", "Histry", "Video",
-            "Tree", "ViewHs", "FoldHs",
-        ],
-        KeyGroup::Ctrl => [
-            "Left", "Right", "Name", "Extens", "Write", "Size", "Unsort", "Creatn", "Access",
-            "Descr", "Owner", "Sort",
-        ],
-        KeyGroup::AltShift => ["", "", "", "", "", "", "", "", "ConfPl", "", "", ""],
-        KeyGroup::CtrlShift => ["", "", "View", "Edit", "", "", "", "", "", "", "", ""],
-        KeyGroup::CtrlAlt => ["", "", "", "", "", "", "", "", "", "", "", ""],
-    }
-}
-
-fn viewer_labels(group: KeyGroup) -> [&'static str; 12] {
-    match group {
-        KeyGroup::Main => [
-            "Help", "Wrap", "Quit", "Hex", "", "Edit", "Search", "CodePg", "", "Quit", "", "Screen",
-        ],
-        KeyGroup::Shift => ["", "WrapW", "", "", "", "", "Next", "", "", "", "", ""],
-        KeyGroup::Alt => ["", "", "", "", "", "", "", "Goto", "", "", "", ""],
-        _ => ["", "", "", "", "", "", "", "", "", "", "", ""],
-    }
-}
-
-fn editor_labels(group: KeyGroup) -> [&'static str; 12] {
-    match group {
-        KeyGroup::Main => [
-            "Help", "Save", "Quit", "", "", "View", "Search", "Replac", "", "Quit", "", "Screen",
-        ],
-        KeyGroup::Shift => ["", "SaveAs", "", "", "", "", "Next", "", "", "", "", ""],
-        _ => ["", "", "", "", "", "", "", "", "", "", "", ""],
-    }
-}
-
-fn help_labels() -> [&'static str; 12] {
-    [
-        "Help", "", "Quit", "", "", "", "Search", "", "", "Quit", "", "Screen",
-    ]
-}
+pub mod keybar;
+pub use keybar::{KeyArea, group_labels};
 
 /// English key name in Far's order: Ctrl, Alt, Shift, then the key. `Ctrl+M` stays a chord.
 pub fn far_name(key: &Key) -> String {

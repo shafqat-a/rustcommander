@@ -16,6 +16,7 @@ use crate::widgets::{Modal, WidgetOut};
 
 pub fn on_input(app: &mut App, input: Input) {
     let editing = matches!(app.screens.last(),Some(Screen::Editor(_)));
+    if !matches!(input, Input::Mouse(_)) { app.pressed_keybar = None; }
     match input {
         Input::Resize(w, h) => {
             app.cols = w;
@@ -49,17 +50,19 @@ fn on_key(app: &mut App, key: Key) {
         app.left.files.end_shift_selection();
         app.right.files.end_shift_selection();
     }
+    let mut ctrl = key.ctrl;
+    let mut alt = key.alt;
+    let mut shift = key.shift;
     match key.base {
-        BaseKey::ModifierCtrl => app.group = KeyGroup::Ctrl,
-        BaseKey::ModifierAlt => app.group = KeyGroup::Alt,
-        BaseKey::ModifierShift => app.group = KeyGroup::Shift,
-        BaseKey::ModifierReleasedCtrl
-        | BaseKey::ModifierReleasedAlt
-        | BaseKey::ModifierReleasedShift => {
-            app.group = KeyGroup::Main;
-        }
-        _ => app.group = KeyGroup::from_mods(key.ctrl, key.alt, key.shift),
+        BaseKey::ModifierCtrl => ctrl = true,
+        BaseKey::ModifierAlt => alt = true,
+        BaseKey::ModifierShift => shift = true,
+        BaseKey::ModifierReleasedCtrl => ctrl = false,
+        BaseKey::ModifierReleasedAlt => alt = false,
+        BaseKey::ModifierReleasedShift => shift = false,
+        _ => {}
     }
+    app.group = KeyGroup::from_mods(ctrl, alt, shift);
     if key.is_modifier_only() {
         return;
     }
@@ -879,9 +882,6 @@ fn paste(app: &mut App, text: &str) {
 }
 
 fn on_mouse(app: &mut App, mouse: Mouse) {
-    if crate::tree::picker_mouse(app, mouse) {
-        return;
-    }
     let area = Rect {
         x: 0,
         y: 0,
@@ -889,6 +889,34 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         height: app.rows,
     };
     let regions = draw::layout(app, area);
+    if !app.modal.is_empty() && !matches!(app.modal.last(), Some(Modal::Folder(_))) {
+        app.pressed_keybar = None;
+        return;
+    }
+    let hit = regions.keybar.filter(|r| in_rect(mouse, *r)).and_then(|r| {
+        let x = mouse.x - r.x;
+        crate::keys::keybar::cells(r.width).into_iter()
+            .find(|cell| x >= cell.start && x < cell.end)
+            .map(|cell| cell.number)
+    });
+    match mouse.kind {
+        MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) => {
+            app.pressed_keybar = hit.map(|n| (button, Key {
+                base: BaseKey::F(n), ctrl: mouse.ctrl, alt: mouse.alt || button == MouseButton::Right,
+                shift: mouse.shift,
+            }));
+            if hit.is_some() { return; }
+        }
+        MouseKind::Up(button) => {
+            if let Some((pressed, key)) = app.pressed_keybar.take() {
+                if pressed == button && hit == key.f() { on_key(app, key); }
+            }
+            return;
+        }
+        MouseKind::Drag(_) if app.pressed_keybar.is_some() => return,
+        _ => {}
+    }
+    if crate::tree::picker_mouse(app, mouse) || app.screens.last().is_some() || hit.is_some() { return; }
     match mouse.kind {
         MouseKind::ScrollUp | MouseKind::ScrollDown if !app.left.visible && !app.right.visible => {
             history_step(app, mouse.kind == MouseKind::ScrollUp);
@@ -896,22 +924,6 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         MouseKind::ScrollUp => move_panel(app, -3, panel_page(app)),
         MouseKind::ScrollDown => move_panel(app, 3, panel_page(app)),
         MouseKind::Down(MouseButton::Left) => {
-            if let Some(bar) = regions.keybar {
-                if mouse.y == bar.y && bar.width > 0 {
-                    let slot = (mouse.x - bar.x) as usize * 12 / bar.width as usize;
-                    let f = (slot as u8).saturating_add(1).min(12);
-                    on_key(
-                        app,
-                        Key {
-                            base: BaseKey::F(f),
-                            ctrl: false,
-                            alt: false,
-                            shift: false,
-                        },
-                    );
-                    return;
-                }
-            }
             if let Some(rect) = regions.left {
                 if in_rect(mouse, rect) {
                     app.active = SideId::Left;
@@ -1154,6 +1166,7 @@ mod mode_tests {
                 &mut app,
                 rect,
                 Mouse {
+                    ctrl: false, alt: false, shift: false,
                     x: second_x,
                     y: rect.y + 2,
                     kind: MouseKind::Down(MouseButton::Left),
@@ -1321,7 +1334,7 @@ mod command_history_tests {
         app.right.visible = false;
         on_input(&mut app, Input::Key(Key::plain(BaseKey::Up)));
         assert_eq!(app.cmdline.text, "newest");
-        on_input(&mut app, Input::Mouse(Mouse { x: 0, y: 0, kind: MouseKind::ScrollUp }));
+        on_input(&mut app, Input::Mouse(Mouse { x: 0, y: 0, kind: MouseKind::ScrollUp, ctrl: false, alt: false, shift: false }));
         assert_eq!(app.cmdline.text, "oldest");
         on_input(&mut app, Input::Key(Key::plain(BaseKey::Down)));
         let newer = Key { base: BaseKey::Char('x'), ctrl: true, alt: false, shift: false };
@@ -1471,3 +1484,6 @@ mod screen_switch_tests {
         assert_eq!(fs::read_bytes(&path).unwrap(), b"draft original");
     }
 }
+
+#[cfg(test)]
+mod keybar_tests;

@@ -123,6 +123,7 @@ fn picker_search_mouse_and_refresh_stay_modal() {
             x: rect.x + 2,
             y: rect.y + 2,
             kind: MouseKind::Down(MouseButton::Left),
+            ctrl: false, alt: false, shift: false,
         }),
     );
     let Some(Modal::Folder(picker)) = app.modal.last() else {
@@ -154,6 +155,7 @@ fn tree_mouse_hit_autochanges_and_provider_roots_never_read_host_paths() {
             x: rect.x + 2,
             y: rect.y + 2,
             kind: MouseKind::Down(MouseButton::Left),
+            ctrl: false, alt: false, shift: false,
         }),
     );
     assert_eq!(fs_dir(&app.right.files), Some(right.0.join("alpha")));

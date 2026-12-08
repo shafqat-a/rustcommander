@@ -68,6 +68,8 @@ pub struct Config {
     /// Far `Language` rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub language: LanguageSettings,
+    #[serde(skip)]
+    pub keybar_labels: crate::keys::keybar::CustomLabels,
     /// Far plugin manager rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub plugins_manager: PluginsManagerSettings,
@@ -1963,6 +1965,7 @@ impl Default for Config {
             tree: TreeSettings::default(),
             interface: InterfaceSettings::default(),
             language: LanguageSettings::default(),
+            keybar_labels: Default::default(),
             plugins_manager: PluginsManagerSettings::default(),
             dialog: DialogSettings::default(),
             vmenu: VMenuSettings::default(),
@@ -2338,6 +2341,7 @@ impl Config {
 
     pub(crate) fn read_language(&mut self, db: &crate::configdb::ConfigDb) {
         self.language = LanguageSettings::load(db);
+        self.keybar_labels = crate::keys::keybar::CustomLabels::load(db, &self.language.main);
     }
 
     pub(crate) fn write_language(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {

@@ -528,27 +528,63 @@ fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
 
 fn draw_keybar(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     interf::fill(buf, rect, pal.key_bg);
-    let area = match app.screens.last() {
-        Some(Screen::Viewer(_)) => KeyArea::Viewer,
-        Some(Screen::Editor(_)) => KeyArea::Editor,
-        Some(Screen::Help(_)) => KeyArea::Help,
-        _ => KeyArea::Shell,
+    let area = match (app.modal.last(), app.screens.last()) {
+        (Some(Modal::Folder(_)), _) => KeyArea::FolderTree,
+        (_, Some(Screen::Viewer(_))) => KeyArea::Viewer,
+        (_, Some(Screen::Editor(_))) => KeyArea::Editor,
+        (_, Some(Screen::Help(_))) => KeyArea::Help,
+        _ => match app.active_side().view {
+            PanelView::Info => KeyArea::Info,
+            PanelView::Tree => KeyArea::Tree,
+            PanelView::Quick => KeyArea::Quick,
+            _ => KeyArea::Shell,
+        },
     };
-    let labels = group_labels(area, app.group);
-    let slot = (rect.width / 12).max(1);
-    for i in 0..12 {
-        let x = rect.x + i as u16 * slot;
-        let num = format!("{}", i + 1);
-        interf::put(buf, x, rect.y, &num, pal.key_num);
-        let name = labels[i];
-        interf::put_clip(
-            buf,
-            x + num.len() as u16,
-            rect.y,
-            slot.saturating_sub(num.len() as u16),
-            name,
-            pal.key_text,
-        );
+    let mut labels = group_labels(area, app.group);
+    use crate::keys::KeyGroup;
+    let auxiliary_viewer = app.active_side().auxiliary.viewer();
+    let no_preview = matches!(area, KeyArea::Info | KeyArea::Quick) && auxiliary_viewer.is_none();
+    if no_preview {
+        match app.group {
+            KeyGroup::Main => {
+                labels[1] = crate::lang::msg("MF2");
+                labels[if area == KeyArea::Info { 2 } else { 3 }].clear();
+                labels[7].clear();
+            }
+            KeyGroup::Shift => { labels[1].clear(); labels[7].clear(); }
+            KeyGroup::Alt => labels[7] = crate::lang::msg("MAltF8"),
+            _ => {}
+        }
+    }
+    let viewer = match area {
+        KeyArea::Info | KeyArea::Quick => auxiliary_viewer,
+        KeyArea::Viewer => match app.screens.last() {
+            Some(Screen::Viewer(v)) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(v) = viewer {
+        if app.group == KeyGroup::Main {
+            if v.hex {
+                labels[1] = crate::lang::msg("MViewF4Dump");
+                labels[3] = crate::lang::msg("MViewF4Text");
+            } else if v.wrap {
+                labels[1] = crate::lang::msg("MViewF2Unwrap");
+            }
+            labels[7] = v.encoding.toggle().label().to_string();
+        }
+    }
+    app.config.keybar_labels.apply(area, app.group, &mut labels);
+    for cell in crate::keys::keybar::cells(rect.width) {
+        let x = rect.x + cell.start;
+        let number = cell.number.to_string();
+        interf::put_clip(buf, x, rect.y, cell.end - cell.start, &number, pal.key_num);
+        if cell.label_width > 0 {
+            let label = crate::keys::keybar::fit_label(&labels[usize::from(cell.number - 1)], cell.label_width);
+            interf::put_clip(buf, x + number.len() as u16, rect.y, cell.label_width,
+                &pad_fit(&label, cell.label_width as usize, false), pal.key_text);
+        }
     }
 }
 

@@ -4125,12 +4125,12 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `KeyBar::DisplayObject`
 - [ ] `std::ranges::find_if`
 - [ ] `KeyBar::ClearKeyTitles`
-- [ ] `KeyBar::SetLabels`
+- [x] `KeyBar::SetLabels`
 - [ ] `FnGroup`
 - [ ] `KeyBar::SetCustomLabels`
 - [ ] `KeyBar::ProcessKey`
 - [ ] `control_state_to_key`
-- [ ] `KeyBar::ProcessMouse`
+- [x] `KeyBar::ProcessMouse`
 - [ ] `KeyBar::RedrawIfChanged`
 - [ ] `KeyBar::Change`
 

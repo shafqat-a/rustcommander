@@ -103,9 +103,9 @@ fn map_key(key: KeyEvent) -> Option<Key> {
                 }
                 _ => return None,
             },
-            ctrl: false,
-            alt: false,
-            shift: false,
+            ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+            alt: key.modifiers.contains(KeyModifiers::ALT),
+            shift: key.modifiers.contains(KeyModifiers::SHIFT),
         });
     }
     if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
@@ -176,6 +176,9 @@ fn map_mouse(mouse: MouseEvent) -> Option<crate::keys::Mouse> {
     Some(crate::keys::Mouse {
         x: mouse.column,
         y: mouse.row,
+        ctrl: mouse.modifiers.contains(crossterm::event::KeyModifiers::CONTROL),
+        alt: mouse.modifiers.contains(crossterm::event::KeyModifiers::ALT),
+        shift: mouse.modifiers.contains(crossterm::event::KeyModifiers::SHIFT),
         kind,
     })
 }

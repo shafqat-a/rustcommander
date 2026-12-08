@@ -279,7 +279,7 @@ impl PanelContent {
             PanelModel::Closed => None,
         }
     }
-    fn viewer(&self) -> Option<&Viewer> {
+    pub(crate) fn viewer(&self) -> Option<&Viewer> {
         self.text()?.viewer.as_ref()
     }
     fn stats_mut(&mut self) -> Option<&mut DirectoryStats> {
