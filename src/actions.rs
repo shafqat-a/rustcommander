@@ -1257,6 +1257,7 @@ fn finish_quit(app: &mut App) {
 
 pub fn on_done(app: &mut App, done: Done) {
     match done {
+        Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),
         Done::Menu { id } => {
             app.last_menu = Some(id.clone());
             run_menu(app, &id);
@@ -3159,36 +3160,16 @@ fn vmenu_click_items() -> Vec<(i64, String)> {
 
 fn autocomplete_settings(app: &mut App) {
     let complete = &app.config.autocomplete;
-    let check = |id: &str, value: bool, disabled: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.complete".into(),
-        title: crate::lang::msg("MConfigAutoCompleteTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MConfigAutoCompleteShowList", complete.show_list, false),
-            check(
-                "MConfigAutoCompleteModalList",
-                complete.modal_list,
-                !complete.show_list,
-            ),
-            check("MConfigAutoCompleteAutoAppend", complete.append, false),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new(
+        "opt.complete", &crate::lang::msg("MConfigAutoCompleteTitle"), 56,
+    );
+    let show = dialog.checkbox(&crate::lang::msg("MConfigAutoCompleteShowList"), complete.show_list);
+    let modal = dialog.checkbox(&crate::lang::msg("MConfigAutoCompleteModalList"), complete.modal_list);
+    dialog.indent(modal, 4);
+    dialog.link_disable(show, modal);
+    dialog.checkbox(&crate::lang::msg("MConfigAutoCompleteAutoAppend"), complete.append);
+    dialog.ok_cancel();
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn cmdline_settings(app: &mut App) {

@@ -169,6 +169,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             }
             Modal::Menu(menu) => draw_hmenu(menu, area, buf, &pal),
             Modal::List(menu) => draw_vmenu(menu, area, buf, &pal),
+            Modal::Dialog(dialog) => crate::dialog::render(dialog, area, buf, &pal),
             Modal::Form(form) => draw_form(form, area, buf, &pal),
             Modal::Ask(msg) => draw_message(msg, area, buf, &pal),
         }

@@ -9,6 +9,7 @@ pub mod cmdline;
 pub mod config;
 pub mod configdb;
 pub mod draw;
+pub mod dialog;
 pub mod dizlist;
 pub mod editor;
 pub mod filelist;

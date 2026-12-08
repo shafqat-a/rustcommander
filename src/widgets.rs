@@ -878,48 +878,13 @@ impl Form {
     }
 
     fn toggle_focused(&mut self) {
-        let flipped = match self.focused_edit_mut() {
-            Some(Field::Check {
-                value, disabled, ..
-            }) if !*disabled => {
-                *value = !*value;
-                true
-            }
-            _ => false,
-        };
-        if flipped {
-            self.sync_autocomplete_modal();
+        if let Some(Field::Check { value, disabled: false, .. }) = self.focused_edit_mut() {
+            *value = !*value;
             self.sync_viewer_save_codepage();
         }
     }
 
-    /// Far `LinkFlags`: a clear ShowList disables ModalList and leaves its value.
-    fn sync_autocomplete_modal(&mut self) {
-        if self.id != "opt.complete" {
-            return;
-        }
-        let show = crate::lang::msg("MConfigAutoCompleteShowList");
-        let modal = crate::lang::msg("MConfigAutoCompleteModalList");
-        let show_list = self.fields.iter().find_map(|field| match field {
-            Field::Check { label, value, .. } if label == &show => Some(*value),
-            _ => None,
-        });
-        let Some(show_list) = show_list else {
-            return;
-        };
-        for field in &mut self.fields {
-            if let Field::Check {
-                label, disabled, ..
-            } = field
-            {
-                if label == &modal {
-                    *disabled = !show_list;
-                }
-            }
-        }
-    }
-
-    /// Checked SavePos forces SaveCodepage on and disables it. Only `opt.viewer`.
+    /// Checked SavePos forces SaveCodepage on and disables it.
     fn sync_viewer_save_codepage(&mut self) {
         if self.id != "opt.viewer" {
             return;
@@ -1070,6 +1035,7 @@ pub enum Modal {
     Menu(HMenu),
     List(VMenu),
     Form(Form),
+    Dialog(crate::dialog::Dialog),
     Ask(Message),
 }
 
@@ -1080,6 +1046,7 @@ impl Modal {
             Self::Menu(m) => m.on_key(key),
             Self::List(m) => m.on_key(key),
             Self::Form(f) => f.on_key(key),
+            Self::Dialog(d) => d.on_key(key),
             Self::Ask(m) => m.on_key(key),
         }
     }
@@ -1126,6 +1093,7 @@ pub enum HighlightCmd {
 
 #[derive(Clone, Debug)]
 pub enum Done {
+    Dialog(crate::dialog::DialogResult),
     Filter(crate::filtermenu::Command),
     Pick {
         menu: String,

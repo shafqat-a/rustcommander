@@ -40,7 +40,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `DialogBuilder::LinkFlags`
 - [ ] `DialogBuilder::AddOK`
 - [ ] `AddButtons`
-- [ ] `DialogBuilder::AddOKCancel`
+- [x] `DialogBuilder::AddOKCancel`
 - [ ] `DialogBuilder::AddButtons`
 - [ ] `DialogBuilder::SetDialogMode`
 - [ ] `DialogBuilder::SetScrObjFlags`

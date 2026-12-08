@@ -5398,15 +5398,19 @@ mod tests {
             "opt.complete must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
-            other => panic!("opt.complete must push a form, got {other:?}"),
+            Some(crate::widgets::Modal::Dialog(form)) => form.clone(),
+            other => panic!("opt.complete must push a dialog, got {other:?}"),
         };
         assert_eq!(form.id, "opt.complete");
         assert_eq!(form.title, crate::lang::msg("MConfigAutoCompleteTitle"));
         assert_eq!(form.title, "AutoComplete settings");
         assert_ne!(form.title, "Autocomplete");
-        assert!(form.edits().is_empty());
-        assert!(form.combos().is_empty());
+        fn check_field(dialog:&crate::dialog::Dialog,label:&str)->(bool,bool) {
+            dialog.items().find_map(|(id,item)|match item.control {
+                crate::dialog::Control::Checkbox(value) if item.label==label=>Some((value,!dialog.enabled(id))),
+                _=>None,
+            }).unwrap()
+        }
         assert_eq!(form.checks(), vec![false, true, false]);
         let show = crate::lang::msg("MConfigAutoCompleteShowList");
         let modal = crate::lang::msg("MConfigAutoCompleteModalList");
@@ -5421,9 +5425,7 @@ mod tests {
             "a clear ShowList disables ModalList and keeps its value"
         );
         assert_eq!(check_field(&form, &append), (false, false));
-        assert!(form.fields.iter().all(|field| {
-            !matches!(field, crate::widgets::Field::Check { label, .. } if label.contains("Tab completes"))
-        }));
+        assert!(form.items().all(|(_,item)| !item.label.contains("Tab completes")));
         assert!(app.config.tab_complete);
 
         let area = ratatui::layout::Rect::new(0, 0, 80, 24);
@@ -5458,7 +5460,7 @@ mod tests {
             shift: false,
         };
         let mut form = form;
-        assert_eq!(form.focus, 0);
+        assert_eq!(form.focus(), form.items().next().map(|(id,_)|id));
         form.on_key(tab);
         form.on_key(space);
         assert_eq!(
@@ -5540,8 +5542,8 @@ mod tests {
 
         crate::actions::run_menu(&mut app, "opt.complete");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
-            other => panic!("opt.complete must push a form, got {other:?}"),
+            Some(crate::widgets::Modal::Dialog(form)) => form,
+            other => panic!("opt.complete must push a dialog, got {other:?}"),
         };
         assert_eq!(shown.id, "opt.complete");
         assert_eq!(shown.title, crate::lang::msg("MConfigAutoCompleteTitle"));
