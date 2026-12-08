@@ -173,6 +173,8 @@ fn f7_from_tree_targets_the_current_directory_and_virtual_sources_are_inert() {
         let subtree = dir.join("selected");
         fs::create_dir(&subtree).unwrap();
         fs::create_dir(&subtree.join("child")).unwrap();
+        app.tree_mount_roots = Some(vec![dir.to_path_buf()]);
+        app.tree_cache_dir = Some(dir.join("private-cache"));
         app.config.tree.turn_off_completely = false;
         rustcommander::actions::run_menu(app, "left.tree");
         press(app, BaseKey::Down);
