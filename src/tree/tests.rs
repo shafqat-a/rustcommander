@@ -705,3 +705,120 @@ fn passive_picker_uses_active_volume_when_other_side_is_hidden() {
     assert_eq!(picker.tree.root, left.0);
     assert_ne!(picker.tree.root, right.0);
 }
+
+#[test]
+fn file_panel_mutations_update_open_tree_and_its_saved_cache() {
+    let (left, _right, mut app) = scratch();
+    let cache = left.0.join("tree3.far");
+    fs::create_dir(&left.0.join("keeper")).unwrap();
+    fs::write_bytes(&cache, &utf16("/\n/keeper\n")).unwrap();
+    actions::run_menu(&mut app, "right.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::F(7));
+    for ch in "new/child".chars() {
+        key(&mut app, BaseKey::Char(ch));
+    }
+    key(&mut app, BaseKey::Enter);
+    wait(&mut app);
+    assert!(fs::is_dir(&left.0.join("new/child")));
+    assert!(app
+        .right
+        .tree
+        .rows
+        .iter()
+        .any(|r| r.path == left.0.join("new/child")));
+    assert_eq!(
+        fs::read_bytes(&cache).unwrap(),
+        utf16("/\n/keeper\n/new\n/new/child\n")
+    );
+
+    app.left.files.position_on("new");
+    key(&mut app, BaseKey::F(6));
+    let Some(Modal::Form(form)) = app.modal.last_mut() else {
+        panic!("missing F6 form")
+    };
+    let Some(Field::Edit { value, .. }) = form
+        .fields
+        .iter_mut()
+        .find(|f| matches!(f, Field::Edit { .. }))
+    else {
+        unreachable!()
+    };
+    *value = left.0.join("renamed").to_str().unwrap().into();
+    key(&mut app, BaseKey::Enter);
+    while app.job.is_some() {
+        let done = crate::jobs::step(&mut app);
+        actions::finish_if_done(&mut app, done);
+    }
+    wait(&mut app);
+    assert_eq!(
+        fs::read_bytes(&cache).unwrap(),
+        utf16("/\n/keeper\n/renamed\n/renamed/child\n")
+    );
+    assert!(app
+        .right
+        .tree
+        .rows
+        .iter()
+        .any(|r| r.path == left.0.join("renamed/child")));
+
+    app.left.files.position_on("renamed");
+    app.config.use_trash = false;
+    key(&mut app, BaseKey::F(8));
+    key(&mut app, BaseKey::Enter);
+    while app.job.is_some() {
+        let done = crate::jobs::step(&mut app);
+        actions::finish_if_done(&mut app, done);
+    }
+    wait(&mut app);
+    assert!(!fs::exists(&left.0.join("renamed")));
+    assert_eq!(fs::read_bytes(&cache).unwrap(), utf16("/\n/keeper\n"));
+    assert!(!app
+        .right
+        .tree
+        .rows
+        .iter()
+        .any(|r| r.path.starts_with(left.0.join("renamed"))));
+}
+
+#[test]
+fn partial_delete_updates_closed_volume_cache_and_preserves_prefix_neighbors() {
+    let (left, right, mut app) = scratch();
+    let cache = left.0.join("tree3.far");
+    for dir in ["deletable/child", "deletable-other", "absent"] {
+        fs::create_dir(&left.0.join(dir)).unwrap();
+    }
+    fs::write_bytes(
+        &cache,
+        &utf16("/\n/absent\n/deletable\n/deletable/child\n/deletable-other\n"),
+    )
+    .unwrap();
+    app.left.files.reload(None);
+    let names = ["deletable", "absent"];
+    let entries: Vec<_> = names
+        .into_iter()
+        .map(|name| {
+            app.left
+                .files
+                .entries
+                .iter()
+                .find(|e| e.info.name == name)
+                .unwrap()
+                .clone()
+        })
+        .collect();
+    fs::remove_directory(&left.0.join("absent")).unwrap();
+    app.job = Some(crate::jobs::Job::Delete(crate::jobs::plan_delete(
+        &entries, false, false,
+    )));
+    while app.job.is_some() {
+        let done = crate::jobs::step(&mut app);
+        actions::finish_if_done(&mut app, done);
+    }
+    wait(&mut app);
+    assert_eq!(
+        fs::read_bytes(&cache).unwrap(),
+        utf16("/\n/absent\n/deletable-other\n")
+    );
+    assert!(!fs::exists(&right.0.join("tree3.far")));
+}

@@ -205,19 +205,20 @@ impl Pending {
         self.parts.make_contiguous().reverse();
         true
     }
-    fn create(&self, path: &Path, leaf: bool) -> io::Result<()> {
+    /// True for a newly created real directory, including intermediate components.
+    fn create(&self, path: &Path, leaf: bool) -> io::Result<bool> {
         if !leaf {
             if fs::is_dir(path) {
-                return Ok(());
+                return Ok(false);
             }
             return match fs::create_directory(path) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::is_dir(path) => Ok(()),
-                result => result,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::is_dir(path) => Ok(false),
+                result => result.map(|()| true),
             };
         }
         match &self.link {
-            Link::None => fs::create_directory(path),
-            Link::Symbolic(target) => fs::create_symbolic_link(path, target, true),
+            Link::None => fs::create_directory(path).map(|()| true),
+            Link::Symbolic(target) => fs::create_symbolic_link(path, target, true).map(|()| false),
             Link::Junction => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Directory junctions require Windows reparse-point support",
@@ -259,8 +260,9 @@ pub fn resume(app: &mut App, button: usize) {
             .parts
             .front()
             .expect("a normalized directory has a root");
-        if let Err(err) = job.create(path, leaf) {
-            if !job.skip_errors {
+        match job.create(path, leaf) {
+            Ok(true) => crate::tree::directory_created(app, path),
+            Err(err) if !job.skip_errors => {
                 let description = if leaf && !matches!(job.link, Link::None) {
                     "MCopyCannotCreateLink"
                 } else {
@@ -281,6 +283,7 @@ pub fn resume(app: &mut App, button: usize) {
                 app.pending_mkdir = Some(job);
                 return;
             }
+            _ => {}
         }
         job.parts.pop_front();
     }

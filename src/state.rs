@@ -148,6 +148,7 @@ pub struct App {
     pub tree_mount_roots: Option<Vec<PathBuf>>,
     /// Optional profile cache directory for embedded hosts.
     pub tree_cache_dir: Option<PathBuf>,
+    pub(crate) tree_writes: crate::tree::Writes,
     pub left: Side,
     pub right: Side,
     pub active: SideId,
@@ -193,6 +194,7 @@ impl App {
         Self {
             tree_mount_roots: None,
             tree_cache_dir: None,
+            tree_writes: Default::default(),
             left: Side::open(left_path, left_opt, config.left_mode),
             right: Side::open(right_path, right_opt, config.right_mode),
             active: SideId::Left,

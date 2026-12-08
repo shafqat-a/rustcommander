@@ -28,6 +28,7 @@ fn main() {
     }
 
     let result = event_loop(&mut ui, &mut app);
+    rustcommander::tree::flush(&mut app);
     if app.config.auto_save {
         let _ = app.save();
     }

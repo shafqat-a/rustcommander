@@ -114,6 +114,7 @@ pub struct Transfer {
     skipped_in_item: bool,
     skip_count: u64,
     mounts: Option<Vec<PathBuf>>,
+    tree_change: Option<crate::tree::Change>,
     pub policy: Policy,
     pub follow_links: bool,
     pub current: String,
@@ -241,6 +242,7 @@ pub fn plan_transfer(
         skipped_in_item: false,
         skip_count: 0,
         mounts: None,
+        tree_change: None,
     })
 }
 
@@ -324,6 +326,7 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         skipped_in_item: false,
         skip_count: 0,
         mounts: None,
+        tree_change: None,
     }
 }
 
@@ -387,18 +390,20 @@ pub fn step(app: &mut App) -> bool {
         return true;
     };
     let mut completed = None;
+    let mut tree_change = None;
     let done = match job {
         Job::Transfer(t) => {
             if t.mounts.is_none() {
                 t.mounts = app.tree_mount_roots.clone();
             }
             let done = step_transfer(t);
+            tree_change = t.tree_change.take();
             if !done {
                 completed = complete_transfer_item(t);
             }
             done
         }
-        Job::Delete(d) => step_delete(d, &mut completed),
+        Job::Delete(d) => step_delete(d, &mut completed, &mut tree_change),
         Job::Find(_) => true,
         Job::Count(c) => step_count(c),
     };
@@ -415,6 +420,9 @@ pub fn step(app: &mut App) -> bool {
             let other = app.active.other();
             app.side_mut(other).files.clear_completed_item(item);
         }
+    }
+    if let Some(change) = tree_change {
+        crate::tree::record(app, change);
     }
     done
 }
@@ -520,6 +528,7 @@ fn step_transfer(t: &mut Transfer) -> bool {
                     && !exists
                     && fs_move::rename_new(&src, &dst)? == RenameOutcome::Moved
                 {
+                    t.tree_change = Some(crate::tree::Change::Moved(src.clone(), dst.clone()));
                     return Ok(());
                 }
                 let metadata = if !exists && t.moving {
@@ -528,6 +537,9 @@ fn step_transfer(t: &mut Transfer) -> bool {
                     None
                 };
                 fs::create_dir(&dst)?;
+                if !exists {
+                    t.tree_change = Some(crate::tree::Change::Created(dst.clone()));
+                }
                 if moving || t.follow_links {
                     t.stack.push(Node::FinishDir {
                         src: src.clone(),
@@ -585,6 +597,9 @@ fn step_transfer(t: &mut Transfer) -> bool {
             } else {
                 fs::remove_directory(&src)
             };
+            if result.is_ok() && !symlink {
+                t.tree_change = Some(crate::tree::Change::Removed(src));
+            }
             fail_transfer(t, result)
         }
         Node::File { src, dst, moving } => {
@@ -761,7 +776,11 @@ pub enum OverwriteChoice {
     Cancel,
 }
 
-fn step_delete(d: &mut DeleteJob, completed: &mut Option<SelectionItem>) -> bool {
+fn step_delete(
+    d: &mut DeleteJob,
+    completed: &mut Option<SelectionItem>,
+    tree_change: &mut Option<crate::tree::Change>,
+) -> bool {
     if d.cancel {
         return true;
     }
@@ -769,6 +788,7 @@ fn step_delete(d: &mut DeleteJob, completed: &mut Option<SelectionItem>) -> bool
         return true;
     };
     d.current = path.display().to_string();
+    let directory = fs::metadata(&path).is_ok_and(|m| m.is_dir && !m.is_symlink);
     let result = if d.trash {
         fs::move_to_trash(&path)
     } else if d.wipe {
@@ -778,6 +798,9 @@ fn step_delete(d: &mut DeleteJob, completed: &mut Option<SelectionItem>) -> bool
     };
     match result {
         Ok(()) => {
+            if directory {
+                *tree_change = Some(crate::tree::Change::Removed(path));
+            }
             *completed = Some(item);
             d.done += 1;
             false

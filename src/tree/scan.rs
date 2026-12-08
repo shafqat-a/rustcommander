@@ -63,7 +63,7 @@ impl Task {
         )
     }
     pub fn load(cache: Cache, mounts: Vec<PathBuf>) -> Self {
-        Self::start(Kind::Load, move |_, _| Result::Cache(cache.read(&mounts)))
+        Self::queued(Kind::Load, move || Result::Cache(cache.read(&mounts)))
     }
     pub fn scan(root: PathBuf, mounts: Vec<PathBuf>) -> Self {
         Self::start(Kind::Scan, move |stop, count| {
@@ -104,36 +104,34 @@ impl Task {
         })
     }
     pub fn save(cache: Cache, mounts: Vec<PathBuf>, rows: Arc<Vec<Row>>) -> Self {
-        // Both panels can accept scans of the same volume. Publish their complete
-        // snapshots in UI acceptance order, even when one snapshot is much larger.
-        struct Save {
-            cache: Cache,
-            mounts: Vec<PathBuf>,
-            rows: Arc<Vec<Row>>,
-            done: mpsc::Sender<Result>,
-        }
-        static WRITER: std::sync::OnceLock<mpsc::Sender<Save>> = std::sync::OnceLock::new();
+        Self::write(move || cache.write(&rows, &mounts))
+    }
+    pub fn write(run: impl FnOnce() -> io::Result<()> + Send + 'static) -> Self {
+        Self::queued(Kind::Save, move || match run() {
+            Ok(()) => Result::Saved,
+            Err(e) => Result::Error(format!("Tree cache: {e}")),
+        })
+    }
+    fn queued(kind: Kind, run: impl FnOnce() -> Result + Send + 'static) -> Self {
+        type Write = Box<dyn FnOnce() + Send>;
+        static WRITER: std::sync::OnceLock<mpsc::Sender<Write>> = std::sync::OnceLock::new();
         let writer = WRITER.get_or_init(|| {
-            let (sender, requests) = mpsc::channel::<Save>();
+            let (sender, requests) = mpsc::channel::<Write>();
             std::thread::spawn(move || {
-                for req in requests {
-                    let result = match req.cache.write(&req.rows, &req.mounts) {
-                        Ok(()) => Result::Saved,
-                        Err(e) => Result::Error(format!("Tree cache: {e}")),
-                    };
-                    let _ = req.done.send(result);
+                for write in requests {
+                    write();
                 }
             });
             sender
         });
-        let (task, done) = Self::channel(Kind::Save);
-        let _ = writer.send(Save {
-            cache,
-            mounts,
-            rows,
-            done,
-        });
+        let (task, done) = Self::channel(kind);
+        let _ = writer.send(Box::new(move || {
+            let _ = done.send(run());
+        }));
         task
+    }
+    pub fn wait(self) {
+        let _ = self.receiver.recv();
     }
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);

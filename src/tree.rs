@@ -1,6 +1,8 @@
 //! Directory trees shared by the normal panel and the modal folder picker.
 
 mod cache;
+mod change;
+pub(crate) use change::{directory_created, record, Change, Writes};
 mod scan;
 use crate::filelist::Place;
 use crate::keys::{BaseKey, Key};
@@ -46,6 +48,7 @@ pub struct TreePanel {
     min_count: usize,
     work: scan::Work,
     indexed: bool,
+    pending_changes: Vec<Change>,
     persist_scan: bool,
     pub notice: Option<String>,
 }
@@ -234,6 +237,7 @@ impl TreePanel {
         if self.rows.is_empty() {
             return;
         }
+        self.pending_changes.clear();
         self.persist_scan = persist;
         self.notice = None;
         self.work.0 = Some(scan::Task::scan(self.root.clone(), self.mounts.clone()));
@@ -271,7 +275,8 @@ impl TreePanel {
         let cancelled = task.cancelled();
         self.work.0 = None;
         let from_scan = matches!(result, scan::Result::Index(_));
-        let rows = match result {
+        let pending = std::mem::take(&mut self.pending_changes);
+        let mut rows = match result {
             scan::Result::Cache(Some(rows)) | scan::Result::Index(rows) => rows,
             scan::Result::Cache(None) | scan::Result::Saved => return,
             scan::Result::Error(error) => {
@@ -279,6 +284,9 @@ impl TreePanel {
                 return;
             }
         };
+        for change in pending {
+            change.apply(&self.root, &mut rows, !cancelled);
+        }
         if rows.is_empty() {
             return;
         }
@@ -718,7 +726,23 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
 
 /// Service tree workers from the terminal event loop. The return value requests a short poll interval.
 pub fn poll(app: &mut App) -> bool {
-    let mut busy = false;
+    if app.job.is_none() {
+        app.tree_writes.submit();
+    }
+    let mut write_error = None;
+    app.tree_writes.tasks.retain(|task| match task.poll() {
+        None => true,
+        Some(result) => {
+            if let scan::Result::Error(e) = result {
+                write_error = Some(e);
+            }
+            false
+        }
+    });
+    if let Some(error) = write_error {
+        crate::actions::warn(app, "Tree cache", &error);
+    }
+    let mut busy = !app.tree_writes.tasks.is_empty();
     let height = app.rows.saturating_sub(5) as usize;
     for side in [&mut app.left, &mut app.right] {
         if side.view == PanelView::Tree && side.visible {
@@ -744,6 +768,25 @@ pub fn poll(app: &mut App) -> bool {
         }
     }
     busy
+}
+
+/// Finish accepted cache writes when the terminal exits.
+pub fn flush(app: &mut App) {
+    app.tree_writes.submit();
+    for task in app.tree_writes.tasks.drain(..) {
+        task.wait();
+    }
+    for side in [&mut app.left, &mut app.right] {
+        if side
+            .tree
+            .work
+            .0
+            .as_ref()
+            .is_some_and(|task| task.kind == scan::Kind::Save)
+        {
+            side.tree.work.0.take().unwrap().wait();
+        }
+    }
 }
 
 #[cfg(test)]
