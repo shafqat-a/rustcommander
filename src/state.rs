@@ -149,7 +149,7 @@ pub struct App {
     pub active: SideId,
     pub cmdline: CmdLine,
     pub modal: Vec<Modal>,
-    pub screens: Vec<Screen>,
+    pub screens: crate::manager::ScreenManager,
     pub job: Option<crate::jobs::Job>,
     pub shell: Option<ShellCmd>,
     pub fast: String,
@@ -190,7 +190,7 @@ impl App {
             active: SideId::Left,
             cmdline: CmdLine::new(),
             modal: Vec::new(),
-            screens: Vec::new(),
+            screens: Default::default(),
             job: None,
             shell: None,
             fast: String::new(),
@@ -581,7 +581,11 @@ pub enum Activate {
 }
 
 pub fn topic_for_screen(screens: &[Screen]) -> Topic {
-    match screens.last() {
+    screen_topic(screens.last())
+}
+
+pub fn screen_topic(screen: Option<&Screen>) -> Topic {
+    match screen {
         Some(Screen::Viewer(_)) => Topic::Viewer,
         Some(Screen::Editor(_)) => Topic::Editor,
         Some(Screen::Find(_)) => Topic::Find,

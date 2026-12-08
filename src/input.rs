@@ -129,7 +129,7 @@ fn on_key(app: &mut App, key: Key) {
         return;
     }
 
-    if app.screens.is_empty() {
+    if app.screens.last().is_none() {
         panel_key(app, key);
     } else {
         let _ = screen_key(app, key);
@@ -144,7 +144,7 @@ fn screen_key(app: &mut App, key: Key) -> bool {
             return true;
         }
         BaseKey::F(1) if !key.ctrl && !key.alt && !key.shift => {
-            let topic = crate::state::topic_for_screen(&app.screens);
+            let topic = crate::state::screen_topic(app.screens.last());
             actions::help(app, topic);
             return true;
         }
@@ -547,7 +547,7 @@ fn panel_key(app: &mut App, key: Key) {
                 app.fast.clear();
             } else if !app.cmdline.is_empty() {
                 app.cmdline.clear();
-            } else if app.screens.is_empty() && app.active_side().view != PanelView::Files {
+            } else if app.screens.last().is_none() && app.active_side().view != PanelView::Files {
                 app.active_side_mut().view = PanelView::Files;
             }
         }
@@ -873,7 +873,7 @@ fn paste(app: &mut App, text: &str) {
         ed.insert_text(text);
         return;
     }
-    if app.screens.is_empty() {
+    if app.screens.last().is_none() {
         insert_command_text(app, text);
     }
 }
@@ -1408,3 +1408,66 @@ mod command_history_tests {
 
 #[cfg(test)]
 mod panel_shell_tests;
+
+#[cfg(test)]
+mod screen_switch_tests {
+    use super::*;
+    use crate::platform::fs::{self, TestScratchDir};
+
+    fn press(app: &mut App, base: BaseKey) {
+        on_input(app, Input::Key(Key::plain(base)));
+    }
+
+    fn switch(app: &mut App, row: BaseKey) {
+        press(app, BaseKey::F(12));
+        press(app, row);
+        press(app, BaseKey::Enter);
+    }
+
+    #[test]
+    fn window_menu_preserves_editor_buffer_when_panels_are_activated() {
+        let root = TestScratchDir::new();
+        let path = root.file("draft.txt");
+        fs::write_bytes(&path, b"tail").unwrap();
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        app.left.files.position_on("draft.txt");
+        press(&mut app, BaseKey::F(4));
+        on_input(&mut app, Input::Paste("one ".into()));
+        switch(&mut app, BaseKey::Home);
+        press(&mut app, BaseKey::F(12));
+        let Modal::List(menu) = app.modal.last().unwrap() else { panic!("expected window menu") };
+        assert_eq!(menu.items.len(), 2);
+        assert!(menu.items[1].label.contains('*'));
+        press(&mut app, BaseKey::End);
+        press(&mut app, BaseKey::Enter);
+        on_input(&mut app, Input::Paste("two ".into()));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"tail");
+        press(&mut app, BaseKey::F(2));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"one two tail");
+    }
+
+    #[test]
+    fn quitting_panels_checks_hidden_editors_for_unsaved_work() {
+        let root = TestScratchDir::new();
+        let path = root.file("unsaved.txt");
+        fs::write_bytes(&path, b"original").unwrap();
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        app.config.confirm_quit = false;
+        app.config.auto_save = false;
+        app.left.files.position_on("unsaved.txt");
+        press(&mut app, BaseKey::F(4));
+        on_input(&mut app, Input::Paste("draft ".into()));
+        switch(&mut app, BaseKey::Home);
+        press(&mut app, BaseKey::F(10));
+        assert!(!app.quit);
+        assert!(matches!(app.modal.last(), Some(Modal::Ask(_))));
+        press(&mut app, BaseKey::Esc);
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(e)) if e.dirty));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"original");
+        switch(&mut app, BaseKey::Home);
+        press(&mut app, BaseKey::F(10));
+        press(&mut app, BaseKey::Enter);
+        assert!(app.quit);
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"draft original");
+    }
+}

@@ -1227,6 +1227,13 @@ pub fn quit_ask(app: &mut App) {
 }
 
 fn finish_quit(app: &mut App) {
+    if let Some(index) = app.screens.iter().rposition(|screen| matches!(screen, Screen::Editor(e) if e.dirty)) {
+        app.screens.activate(Some(index));
+        let title = app.screens.last().unwrap().title();
+        ask(app, "quit.editor", "Save", vec![format!("Save changes to {title}?")],
+            &["&Save", "&Don't save", "&Cancel"], true);
+        return;
+    }
     if app.config.auto_save {
         let _ = app.save();
     }
@@ -1439,17 +1446,9 @@ fn sort_pick(app: &mut App, item: &str) {
 
 fn screen_pick(app: &mut App, item: &str) {
     if item == "panels" {
-        app.screens.clear();
-        return;
-    }
-    if let Some(i) = item
-        .strip_prefix("screen.")
-        .and_then(|s| s.parse::<usize>().ok())
-    {
-        if i < app.screens.len() {
-            let screen = app.screens.remove(i);
-            app.screens.push(screen);
-        }
+        app.screens.activate(None);
+    } else if let Some(index) = item.strip_prefix("screen.").and_then(|id| id.parse().ok()) {
+        app.screens.activate(Some(index));
     }
 }
 
@@ -1510,7 +1509,8 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
         "quit" if button == 0 => finish_quit(app),
         "delete" if button == 0 => start_delete(app, false),
         "wipe" if button == 0 => start_delete(app, true),
-        "editor.save" => {
+        "editor.save" | "quit.editor" => {
+            if button > 1 { return; }
             if button == 0 {
                 let saved = match app.screens.last_mut() {
                     Some(Screen::Editor(ed)) => ed.save(),
@@ -1524,6 +1524,9 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
                 app.refresh_both();
             } else if button == 1 {
                 app.screens.pop();
+            }
+            if id == "quit.editor" {
+                finish_quit(app);
             }
         }
         "overwrite" => {

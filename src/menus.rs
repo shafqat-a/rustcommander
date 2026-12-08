@@ -282,11 +282,17 @@ pub fn path_menu(id: &str, title: &str, rows: &[std::path::PathBuf]) -> VMenu {
 }
 
 pub fn screen_menu(app: &App) -> VMenu {
-    let mut items = vec![VItem::item("panels", "Panels", "")];
+    let mut items = vec![VItem::item("panels", "&0  Panels", "")];
     for (i, screen) in app.screens.iter().enumerate() {
-        items.push(VItem::item(&format!("screen.{i}"), &screen.title(), ""));
+        let accelerator = char::from_digit((i + 1) as u32, 36)
+            .map(|c| format!("&{}  ", c.to_ascii_uppercase())).unwrap_or_default();
+        let mark = if matches!(screen, crate::state::Screen::Editor(e) if e.dirty) { "*" } else { "" };
+        let title = screen.title().replace('&', "&&");
+        items.push(VItem::item(&format!("screen.{i}"), &format!("{accelerator}{mark}{title}"), ""));
     }
-    VMenu::new("screens", "Screens", items)
+    let mut menu = VMenu::new("screens", "Screens", items);
+    menu.cursor = app.screens.current_index().map_or(0, |i| i + 1);
+    menu
 }
 
 pub fn plugin_menu(app: &App) -> VMenu {

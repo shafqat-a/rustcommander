@@ -24,6 +24,7 @@ pub mod interf;
 pub mod jobs;
 pub mod keys;
 pub mod lang;
+pub mod manager;
 pub mod menus;
 pub mod palette;
 pub mod platform;
