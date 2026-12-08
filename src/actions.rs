@@ -1441,7 +1441,7 @@ fn plugin_pick(app: &mut App, item: &str) {
             side.view = PanelView::Files;
         }
         "tmp.add" => {
-            let extra: Vec<PathBuf> = app.active_side().files.targets().into_iter().map(|e| e.info.path).collect();
+            let extra: Vec<PathBuf> = app.active_side_mut().files.job_targets().into_iter().map(|e| e.info.path).collect();
             for path in extra {
                 if !app.temp_items.contains(&path) {
                     app.temp_items.push(path);
@@ -1611,7 +1611,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
         "panel.filter.new" | "panel.filter.edit" => crate::filtermenu::submit(app, id, texts, checks, combos),
         "apply" => {
             let tmpl = texts.first().cloned().unwrap_or_default();
-            let targets = app.active_side().files.targets();
+            let targets = app.active_side_mut().files.job_targets();
             let cwd = app.work_dir();
             let mut script = String::new();
             for ent in &targets {
@@ -1675,7 +1675,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 .first()
                 .map(|s| platform::path::parse_user(&app.work_dir(), s))
                 .unwrap_or_default();
-            let targets = app.active_side().files.targets();
+            let targets = app.active_side_mut().files.job_targets();
             app.job = Some(Job::Transfer(jobs::plan_zip_add(&targets, &dest)));
         }
         "newfile" => {

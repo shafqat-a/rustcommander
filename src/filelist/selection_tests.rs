@@ -305,3 +305,51 @@ fn file_in_filter_at_rechecks_panel_time_and_bounds() {
     assert!(!list.file_in_filter_at(index, later) && !list.view.contains(&index));
     assert!(list.filtered_extensions.contains(".log"));
 }
+
+#[test]
+fn marked_file_commands_use_only_visible_rows_in_panel_order() {
+    use crate::widgets::Done;
+
+    let src = Scratch::new("command-rows");
+    let dst = Scratch::new("command-dest");
+    for name in ["aa", ".private", "zz"] {
+        fs::write_bytes(&src.0.join(name), b"file").unwrap();
+    }
+
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    let list = &mut app.left.files;
+    list.opt.treat_dot_files_as_hidden = true;
+    list.opt.show_hidden = true;
+    list.rebuild_view();
+    list.select_all(false);
+    list.opt.show_hidden = false;
+    list.change_sort_order(true);
+    assert_eq!(list.real_selected_count(), 3);
+
+    actions::on_done(
+        &mut app,
+        Done::Pick {
+            menu: "plugins".into(),
+            item: "tmp.add".into(),
+        },
+    );
+    assert_eq!(app.temp_items, [src.0.join("zz"), src.0.join("aa")]);
+    let form = |id: &str, value: String| Done::Form {
+        id: id.into(),
+        texts: vec![value],
+        checks: vec![],
+        combos: vec![],
+        button: 0,
+    };
+    actions::on_done(&mut app, form("apply", "!@".into()));
+    assert_eq!(app.shell.take().unwrap().line, "zz\naa\n");
+    let zip = dst.0.join("files.zip");
+    actions::on_done(&mut app, form("zipadd", zip.to_str().unwrap().into()));
+    finish(&mut app);
+    let names: Vec<_> = crate::archive::list_all(&zip)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(names, ["zz", "aa"]);
+}

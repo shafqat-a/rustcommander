@@ -1246,26 +1246,6 @@ impl FileList {
         targets
     }
 
-    pub fn targets(&self) -> Vec<Entry> {
-        if self.is_provider() {
-            return Vec::new();
-        }
-        let selected: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| e.selected && !e.is_up)
-            .cloned()
-            .collect();
-        if !selected.is_empty() {
-            return selected;
-        }
-        self.current()
-            .filter(|e| !e.is_up)
-            .cloned()
-            .into_iter()
-            .collect()
-    }
-
     pub fn counts(&self) -> (usize, u64, usize, u64) {
         let mut files = 0usize;
         let mut bytes = 0u64;
