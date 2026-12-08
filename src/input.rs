@@ -33,6 +33,10 @@ pub fn on_input(app: &mut App, input: Input) {
 }
 
 fn on_key(app: &mut App, key: Key) {
+    if key.base == BaseKey::ModifierReleasedShift {
+        app.left.files.end_shift_selection();
+        app.right.files.end_shift_selection();
+    }
     match key.base {
         BaseKey::ModifierCtrl => app.group = KeyGroup::Ctrl,
         BaseKey::ModifierAlt => app.group = KeyGroup::Alt,
@@ -338,6 +342,7 @@ fn switch_view_file(app: &mut App, next: bool) {
 
 fn panel_key(app: &mut App, key: Key) {
     let page = panel_page(app);
+    if !key.shift { app.active_side_mut().files.end_shift_selection(); }
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
         (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
@@ -559,6 +564,27 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Up) => move_panel(app, -1, page),
         (false, false, false, BaseKey::Down) => move_panel(app, 1, page),
+        (false, false, true, BaseKey::Up) => shift_move_panel(app, -1, 1, false),
+        (false, false, true, BaseKey::Down) => shift_move_panel(app, 1, 1, false),
+        (false, false, true, BaseKey::Home) => {
+            let steps = app.active_side().files.cursor;
+            shift_move_panel(app, -1, steps, true);
+        }
+        (false, false, true, BaseKey::End) => {
+            let files = &app.active_side().files;
+            let steps = files.len_view().saturating_sub(files.cursor + 1);
+            shift_move_panel(app, 1, steps, true);
+        }
+        (false, false, true, BaseKey::PageUp) => shift_move_panel(app, -1, page.saturating_mul(panel_stripes(app)).saturating_sub(1), false),
+        (false, false, true, BaseKey::PageDown) => shift_move_panel(app, 1, page.saturating_mul(panel_stripes(app)).saturating_sub(1), false),
+        (false, false, true, BaseKey::Left | BaseKey::Right) => {
+            let delta = if key.base == BaseKey::Left { -1 } else { 1 };
+            if panel_stripes(app) > 1 {
+                shift_move_panel(app, delta, page, true);
+            } else if app.cmdline.is_empty() {
+                shift_move_panel(app, delta, page.saturating_sub(1), false);
+            }
+        }
         (false, false, false, BaseKey::PageUp) => move_panel(app, -(page as isize).max(1), page),
         (false, false, false, BaseKey::PageDown) => move_panel(app, page.max(1) as isize, page),
         (false, false, false, BaseKey::Home) => {
@@ -603,13 +629,32 @@ fn panel_key(app: &mut App, key: Key) {
                 app.cmdline.right();
             }
         }
-        (false, false, false, BaseKey::Insert) => {
+        (false, false, false, BaseKey::Insert | BaseKey::Numpad0) => {
+            app.active_side_mut().files.insert_selection();
+            ensure_active_file_visible(app);
+        }
+        (false, false, true, BaseKey::Char('+')) if app.cmdline.is_empty() => {
             let folders = app.config.select_folders;
+            app.active_side_mut().files.select_all(folders);
+        }
+        (false, false, true, BaseKey::Char('-')) if app.cmdline.is_empty() => {
             let files = &mut app.active_side_mut().files;
-            if files.toggle_select(folders) {
-                files.move_by(1);
-                ensure_active_file_visible(app);
-            }
+            files.save_selection();
+            files.clear_selection();
+        }
+        (true, false, false, BaseKey::Char('+') | BaseKey::Char('-')) if app.cmdline.is_empty() => {
+            let folders = app.config.select_folders;
+            app.active_side_mut().files.select_current_extension(key.base == BaseKey::Char('+'), folders);
+        }
+        (false, true, false, BaseKey::Char('+') | BaseKey::Char('-')) if app.cmdline.is_empty() => {
+            let folders = app.config.select_folders;
+            app.active_side_mut().files.select_current_basename(key.base == BaseKey::Char('+'), folders);
+        }
+        (true, false, false, BaseKey::Char('*')) if app.cmdline.is_empty() => {
+            app.active_side_mut().files.invert_selection_mode(true, true);
+        }
+        (false, true, false, BaseKey::Char('*')) if app.cmdline.is_empty() => {
+            app.active_side_mut().files.invert_selection_mode(false, false);
         }
         (false, false, false, BaseKey::Delete) if app.cmdline.is_empty() => {
             if app.active_side().view == PanelView::Procs {
@@ -657,6 +702,11 @@ fn move_panel(app: &mut App, delta: isize, page: usize) {
             app.active_side_mut().procs.move_by(delta);
         }
     }
+}
+
+fn shift_move_panel(app: &mut App, delta: isize, steps: usize, include_final: bool) {
+    app.active_side_mut().files.move_selection_range(delta, steps, include_final);
+    ensure_active_file_visible(app);
 }
 
 fn jump_ends(app: &mut App, home: bool) {
@@ -914,6 +964,94 @@ pub(crate) fn ensure_file_visible(app: &mut App, side: SideId) {
 mod mode_tests {
     use super::*;
     use crate::platform::{env, fs};
+
+    #[test]
+    fn shift_page_uses_all_painted_stripes_and_keeps_cursor_visible() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-selection-page-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 { fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(1);
+        app.left.files.position_on("item00");
+        assert_eq!(panel_page(&app), 8);
+        assert_eq!(panel_stripes(&app), 3);
+        on_input(&mut app, Input::Key(Key { base: BaseKey::PageDown, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item23");
+        assert_eq!(app.left.files.real_selected_count(), 23);
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + 24);
+        app.left.files.clear_selection();
+        app.left.files.set_view_mode(2);
+        app.left.files.position_on("item23");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierReleasedShift)));
+        assert_eq!(panel_stripes(&app), 2);
+        on_input(&mut app, Input::Key(Key { base: BaseKey::PageUp, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item08");
+        assert_eq!(app.left.files.real_selected_count(), 15);
+        assert!(app.left.files.cursor < app.left.files.scroll + 16);
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn shift_horizontal_uses_stripe_height_then_single_stripe_page() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-selection-horizontal-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 { fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(1);
+        app.left.files.position_on("item00");
+        let shift_right = Key { base: BaseKey::Right, ctrl: false, alt: false, shift: true };
+        on_input(&mut app, Input::Key(shift_right));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item08");
+        assert_eq!(app.left.files.real_selected_count(), 9);
+        on_input(&mut app, Input::Key(shift_right));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item16");
+        assert_eq!(app.left.files.real_selected_count(), 17);
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierReleasedShift)));
+        on_input(&mut app, Input::Key(Key { base: BaseKey::Left, ctrl: false, alt: false, shift: true }));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item08");
+        assert_eq!(app.left.files.real_selected_count(), 8);
+        app.left.files.clear_selection();
+        app.left.files.set_view_mode(3);
+        app.left.files.position_on("item00");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierReleasedShift)));
+        on_input(&mut app, Input::Key(shift_right));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item07");
+        assert_eq!(app.left.files.real_selected_count(), 7);
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn shift_end_and_home_keep_selected_cursor_in_viewport() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-selection-ends-{n}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..60 { fs::write_bytes(&dir.join(format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        app.left.files.set_view_mode(2);
+        app.left.files.position_on("item00");
+        let key = |base| Input::Key(Key { base, ctrl: false, alt: false, shift: true });
+        on_input(&mut app, key(BaseKey::End));
+        assert_eq!(app.left.files.current().unwrap().info.name, "item59");
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + 16);
+        on_input(&mut app, key(BaseKey::Home));
+        assert_eq!(app.left.files.current().unwrap().info.name, "..");
+        assert!(app.left.files.cursor >= app.left.files.scroll);
+        assert!(app.left.files.cursor < app.left.files.scroll + 16);
+        fs::remove_tree(&dir).unwrap();
+    }
 
     #[test]
     fn mouse_and_navigation_use_the_rendered_stripe_address() {

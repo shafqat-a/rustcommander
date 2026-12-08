@@ -129,8 +129,7 @@ pub fn run_menu(app: &mut App, id: &str) {
             app.active_side_mut().files.invert_selection(folders);
         }
         "restore" => {
-            let names = app.saved_selection.clone();
-            app.active_side_mut().files.restore_selection(&names);
+            app.active_side_mut().files.restore_previous_selection();
         }
         "find" => find_dialog(app),
         "history" => app.modal.push(Modal::List(menus::history_menu(
@@ -1428,7 +1427,6 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
         "select" | "unselect" => {
             let mask = texts.first().cloned().unwrap_or_else(|| "*.*".into());
             let folders = app.config.select_folders;
-            app.saved_selection = app.active_side().files.selected_snapshot();
             app.active_side_mut()
                 .files
                 .select_mask(&mask, id == "select", folders);
@@ -1788,7 +1786,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
 
 fn start_delete(app: &mut App, wipe: bool) {
     let targets = app.active_side().files.targets();
-    app.saved_selection = app.active_side().files.selected_snapshot();
+    app.active_side_mut().files.save_selection();
     app.job = Some(Job::Delete(jobs::plan_delete(
         &targets,
         wipe,
