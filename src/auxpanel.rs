@@ -32,6 +32,7 @@ struct Source {
     item: Option<(String, ItemSource)>,
     path: Option<PathBuf>,
     is_directory: bool,
+    provider: Option<(u64, String)>,
     revision: u64,
     stamp: Option<SystemTime>,
     size: u64,
@@ -79,9 +80,32 @@ impl DirectoryStats {
 #[derive(Clone, Debug, Default)]
 pub struct PanelContent {
     source: Option<Source>,
+    model: PanelModel,
+}
+
+#[derive(Clone, Debug, Default)]
+enum PanelModel {
+    #[default]
+    Closed,
+    Info(InfoList),
+    Quick(QuickView),
+}
+
+#[derive(Clone, Debug, Default)]
+struct PanelText {
     lines: Vec<String>,
+    viewer: Option<Viewer>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct InfoList {
+    text: PanelText,
+}
+
+#[derive(Clone, Debug, Default)]
+struct QuickView {
+    text: PanelText,
     stats: Option<DirectoryStats>,
-    pub(crate) viewer: Option<Viewer>,
 }
 
 fn sections(value: &str) -> [bool; 5] {
@@ -92,27 +116,43 @@ fn source(app: &App, id: SideId) -> Source {
     let view = app.side(id).view;
     let other = app.side(id.other());
     let files = &other.files;
-    let directory = match &files.place {
-        Place::Dir(path) => Some(path.clone()),
-        _ => None,
+    let tree_dir = if other.view == PanelView::Tree {
+        other.tree.current().map(|row| row.path.clone())
+    } else {
+        None
+    };
+    let directory = if other.view == PanelView::Tree {
+        tree_dir.clone()
+    } else {
+        match &files.place {
+            Place::Dir(path) => Some(path.clone()),
+            _ => None,
+        }
     };
     let entry = (view == PanelView::Quick && other.view == PanelView::Files)
         .then(|| files.current())
         .flatten();
-    let path = entry.and_then(|entry| match entry.source {
-        ItemSource::Parent => directory.clone(),
-        ItemSource::Disk | ItemSource::Temporary if entry.inner.is_none() => {
-            Some(entry.info.path.clone())
-        }
-        _ => None,
+    let path = tree_dir.clone().or_else(|| {
+        entry.and_then(|entry| match (&files.place, entry.source) {
+            (Place::Dir(_), ItemSource::Parent) => directory.clone(),
+            (Place::Dir(_), ItemSource::Disk) | (Place::Temp { .. }, ItemSource::Temporary)
+                if entry.inner.is_none() =>
+            {
+                Some(entry.info.path.clone())
+            }
+            _ => None,
+        })
     });
     Source {
         view,
-        location: files.place.title(),
+        location: tree_dir
+            .as_ref()
+            .map_or_else(|| files.place.title(), |p| p.display().to_string()),
         directory,
         item: entry.map(|e| (e.info.name.clone(), e.source)),
         path,
-        is_directory: entry.is_some_and(|e| e.is_up || e.info.is_dir),
+        is_directory: tree_dir.is_some() || entry.is_some_and(|e| e.is_up || e.info.is_dir),
+        provider: entry.and_then(|e| e.provider.as_ref().map(|p| (p.key, e.description.clone()))),
         revision: files.revision,
         stamp: entry.and_then(|e| e.info.written),
         size: entry.map_or(0, |e| e.info.size),
@@ -125,33 +165,7 @@ fn source(app: &App, id: SideId) -> Source {
     }
 }
 
-impl PanelContent {
-    fn load(&mut self, key: Source, config: &Config) {
-        *self = Self::default();
-        if key.view == PanelView::Info {
-            self.info(&key, config);
-        } else if let Some(path) = &key.path {
-            self.lines.push(
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-            if key.is_directory {
-                self.stats = Some(DirectoryStats {
-                    pending: vec![path.clone()],
-                    ..Default::default()
-                });
-            } else {
-                self.open(path, config);
-            }
-        } else if let Some((name, _)) = &key.item {
-            self.lines
-                .extend([name.clone(), "Preview unavailable for this item".into()]);
-        }
-        self.source = Some(key);
-    }
-
+impl PanelText {
     fn open(&mut self, path: &Path, cfg: &Config) {
         match Viewer::preview(
             path,
@@ -163,9 +177,11 @@ impl PanelContent {
             Err(e) => self.lines.push(format!("Cannot read: {e}")),
         }
     }
-
-    fn info(&mut self, key: &Source, config: &Config) {
-        self.lines.extend([
+}
+impl InfoList {
+    fn new(key: &Source, config: &Config) -> Self {
+        let mut text = PanelText::default();
+        text.lines.extend([
             format!("Computer: {}", env::panel_host_name(key.computer_format)),
             format!("User: {}", env::panel_user_name(key.user_format)),
             key.location.clone(),
@@ -173,39 +189,106 @@ impl PanelContent {
         if let Some(dir) = &key.directory {
             if key.section_bits[0] {
                 if let Some((total, free)) = fs::disk_space(dir) {
-                    self.lines
+                    text.lines
                         .push(format!("Disk: {} of {} bytes free", free, total));
                 }
                 if key.show_cd {
-                    self.lines.extend(platform::cd_info());
+                    text.lines.extend(platform::cd_info());
                 }
             }
         } else if key.section_bits[3] {
-            self.lines.push("Virtual panel".into());
+            text.lines.push("Virtual panel".into());
         }
         if key.section_bits[1] {
-            self.lines.extend(platform::memory_status());
+            text.lines.extend(platform::memory_status());
         }
         if key.show_power && key.section_bits[4] {
-            self.lines.extend(platform::power_status());
+            text.lines.extend(platform::power_status());
         }
         if key.section_bits[2] {
             if let Some(dir) = &key.directory {
                 match description(dir, &key.folder_masks) {
                     Ok(Some(path)) => {
-                        self.lines.push(format!(
+                        text.lines.push(format!(
                             "Directory description: {}",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         ));
-                        self.open(&path, config);
+                        text.open(&path, config);
                     }
                     Ok(None) => {}
-                    Err(e) => self.lines.push(format!("{}: {e}", dir.display())),
+                    Err(e) => text.lines.push(format!("{}: {e}", dir.display())),
                 }
             }
         }
+        Self { text }
     }
-
+}
+impl QuickView {
+    fn new(key: &Source, config: &Config) -> Self {
+        let mut panel = Self::default();
+        if let Some(path) = &key.path {
+            panel.text.lines.push(
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            if key.is_directory {
+                panel.stats = Some(DirectoryStats {
+                    pending: vec![path.clone()],
+                    ..Default::default()
+                });
+            } else {
+                panel.text.open(path, config);
+            }
+        } else if let Some((name, _)) = &key.item {
+            panel.text.lines.push(name.clone());
+            if let Some(metadata) = &key.provider {
+                if !metadata.1.is_empty() {
+                    panel.text.lines.push(metadata.1.clone());
+                }
+            }
+            panel
+                .text
+                .lines
+                .push("Preview unavailable for this item".into());
+        }
+        panel
+    }
+}
+impl PanelContent {
+    fn load(&mut self, key: Source, cfg: &Config) {
+        self.model = match key.view {
+            PanelView::Info => PanelModel::Info(InfoList::new(&key, cfg)),
+            PanelView::Quick => PanelModel::Quick(QuickView::new(&key, cfg)),
+            _ => PanelModel::Closed,
+        };
+        self.source = Some(key);
+    }
+    fn text(&self) -> Option<&PanelText> {
+        match &self.model {
+            PanelModel::Info(p) => Some(&p.text),
+            PanelModel::Quick(p) => Some(&p.text),
+            PanelModel::Closed => None,
+        }
+    }
+    pub(crate) fn viewer_mut(&mut self) -> Option<&mut Viewer> {
+        match &mut self.model {
+            PanelModel::Info(p) => p.text.viewer.as_mut(),
+            PanelModel::Quick(p) => p.text.viewer.as_mut(),
+            PanelModel::Closed => None,
+        }
+    }
+    fn viewer(&self) -> Option<&Viewer> {
+        self.text()?.viewer.as_ref()
+    }
+    fn stats_mut(&mut self) -> Option<&mut DirectoryStats> {
+        if let PanelModel::Quick(p) = &mut self.model {
+            p.stats.as_mut()
+        } else {
+            None
+        }
+    }
     pub(crate) fn quick_title(&self) -> String {
         let name = self
             .source
@@ -219,8 +302,14 @@ impl PanelContent {
     }
 
     pub(crate) fn visible_lines(&self, rows: usize, width: usize) -> Vec<String> {
-        let mut lines = self.lines.clone();
-        if let Some(stats) = &self.stats {
+        let Some(text) = self.text() else {
+            return vec![];
+        };
+        let mut lines = text.lines.clone();
+        if let PanelModel::Quick(QuickView {
+            stats: Some(stats), ..
+        }) = &self.model
+        {
             lines.extend([
                 format!("Folders: {}", stats.folders),
                 format!("Files: {}", stats.files),
@@ -234,7 +323,7 @@ impl PanelContent {
             }
             lines.extend(stats.error.clone());
         }
-        if let Some(v) = &self.viewer {
+        if let Some(v) = self.viewer() {
             let space = rows.saturating_sub(lines.len());
             if v.hex {
                 lines.extend(v.hex_lines(space));
@@ -263,8 +352,6 @@ impl PanelContent {
 }
 
 fn description(dir: &Path, patterns: &str) -> std::io::Result<Option<PathBuf>> {
-    let mut entries = fs::read_directory(dir)?;
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
     let mut quoted = false;
     for pattern in patterns
         .split(|c| {
@@ -276,7 +363,28 @@ fn description(dir: &Path, patterns: &str) -> std::io::Result<Option<PathBuf>> {
         .map(|s| s.trim().trim_matches('"'))
         .filter(|s| !s.is_empty())
     {
-        let mask = Mask::new(pattern);
+        let relative = Path::new(pattern);
+        if relative.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(relative);
+        if fs::is_file(&candidate) {
+            return Ok(Some(candidate));
+        }
+        let Some(leaf) = relative.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !leaf.contains(['*', '?', '[']) {
+            continue;
+        }
+        let parent = dir.join(relative.parent().unwrap_or_else(|| Path::new("")));
+        let mut entries = match fs::read_directory(&parent) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let mask = Mask::new(&format!("\"{leaf}\""));
         if let Some(e) = entries
             .iter()
             .find(|e| !e.is_dir && mask.matches(&e.name, false) && fs::is_file(&e.path))
@@ -308,7 +416,8 @@ pub fn refresh(app: &mut App) {
                     && old.stamp == key.stamp
                     && old.size == key.size
                     && old.item == key.item
-            }) && app.side(id).auxiliary.viewer.is_some()
+                    && old.provider == key.provider
+            }) && app.side(id).auxiliary.viewer().is_some()
             {
                 app.side_mut(id).auxiliary.source = Some(key);
                 continue;
@@ -323,7 +432,7 @@ pub fn refresh(app: &mut App) {
 pub fn advance(app: &mut App) -> bool {
     let mut pending = false;
     for id in [SideId::Left, SideId::Right] {
-        if let Some(scan) = &mut app.side_mut(id).auxiliary.stats {
+        if let Some(scan) = app.side_mut(id).auxiliary.stats_mut() {
             scan.step();
             pending |= !scan.pending.is_empty();
         }
@@ -396,7 +505,7 @@ pub(crate) fn handle_key(app: &mut App, key: Key) -> bool {
     }
     if view == PanelView::Quick && plain {
         if key.base == Esc {
-            if let Some(stats) = &mut app.side_mut(id).auxiliary.stats {
+            if let Some(stats) = app.side_mut(id).auxiliary.stats_mut() {
                 if !stats.pending.is_empty() {
                     stats.pending.clear();
                     stats.interrupted = true;
@@ -434,7 +543,7 @@ pub(crate) fn handle_key(app: &mut App, key: Key) -> bool {
         }
     }
     if view == PanelView::Info && plain && matches!(key.base, F(3) | F(4)) {
-        if let Some(v) = &app.side(id).auxiliary.viewer {
+        if let Some(v) = app.side(id).auxiliary.viewer() {
             let path = v.path.clone();
             if fs::is_file(&path) {
                 if key.base == F(3) {
@@ -449,10 +558,10 @@ pub(crate) fn handle_key(app: &mut App, key: Key) -> bool {
     if !app.cmdline.is_empty() && matches!(key.base, Left | Right | Home | End) {
         return false;
     }
-    let page = usize::from(app.rows.saturating_sub(6))
-        .saturating_sub(app.side(id).auxiliary.lines.len())
+    let page = crate::input::panel_page(app)
+        .saturating_sub(app.side(id).auxiliary.text().map_or(0, |t| t.lines.len()))
         .max(1);
-    if let Some(v) = &mut app.side_mut(id).auxiliary.viewer {
+    if let Some(v) = app.side_mut(id).auxiliary.viewer_mut() {
         match (key.ctrl, key.alt, key.shift, key.base) {
             (false, false, false, F(7)) => actions::search_dialog(app),
             (false, false, true, F(7)) => {

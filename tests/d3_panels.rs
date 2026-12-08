@@ -50,6 +50,12 @@ fn key(app: &mut App, base: BaseKey, ctrl: bool) {
         }),
     );
 }
+fn open_left(app: &mut App, shortcut: char) {
+    key(app, BaseKey::Tab, false);
+    key(app, BaseKey::Char(shortcut), true);
+    assert_eq!(app.active, SideId::Right);
+    key(app, BaseKey::Tab, false);
+}
 fn panel(app: &App) -> String {
     let area = Rect::new(0, 0, 110, 30);
     let mut buf = Buffer::empty(area);
@@ -67,7 +73,7 @@ fn info_opposite_directory_description_view_edit_sections() {
     f.write("right/note.txt", b"RIGHT DESCRIPTION");
     let mut app = f.app();
     app.config.system.folder_info_files = "Missing,note.*".into();
-    key(&mut app, Char('l'), true);
+    open_left(&mut app, 'l');
     assert!(panel(&app).contains("RIGHT DESCRIPTION"));
     key(&mut app, F(3), false);
     assert!(
@@ -96,7 +102,7 @@ fn quick_view_scroll_and_opposite_cursor_stay_in_sync() {
     f.write("right/b", b"Second file\n");
     let mut app = f.app();
     app.right.files.position_on("a");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     key(&mut app, End, false);
     assert!(panel(&app).contains("Line 199"));
     key(&mut app, Char('+'), false);
@@ -119,7 +125,7 @@ fn quick_updates_directory_counts_binary_failures_and_virtual_rows() {
     f.write("right/missing", b"soon gone");
     let mut app = f.app();
     app.right.files.position_on("dir");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     while auxpanel::advance(&mut app) {}
     let screen = panel(&app);
     assert!(
@@ -151,7 +157,7 @@ fn quick_title_follows_opposite_file_and_help_focus() {
     f.write("right/b", b"NEXT");
     let mut app = f.app();
     app.right.files.position_on("a");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     assert!(panel(&app)
         .lines()
         .next()
@@ -177,7 +183,7 @@ fn info_sections_round_trip_far_system_key_and_swap_source() {
     f.write("right/DirInfo", b"RIGHT DESC");
     f.write("left/DirInfo", b"LEFT DESC");
     let mut app = f.app();
-    key(&mut app, Char('l'), true);
+    open_left(&mut app, 'l');
     key(&mut app, F(12), true);
     key(&mut app, Down, false);
     key(&mut app, Char('-'), false);
@@ -213,7 +219,7 @@ fn quick_view_large_file_end_and_reload_preserve_current_location() {
     f.write("right/large.txt", &bytes);
     let mut app = f.app();
     app.right.files.position_on("large.txt");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     assert!(panel(&app).contains("Data in an early row"));
     key(&mut app, End, false);
     assert!(panel(&app).contains("LAST PREVIEW LINE"));
@@ -230,7 +236,7 @@ fn quick_scan_escape_preserves_partial_counts() {
     fs::create_dir(&f.0.join("right/dir/nest")).unwrap();
     let mut app = f.app();
     app.right.files.position_on("dir");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     rustcommander::auxpanel::advance(&mut app);
     key(&mut app, Esc, false);
     assert!(panel(&app).contains("Scan interrupted"));
@@ -246,7 +252,7 @@ fn quick_view_search_and_goto_cross_cached_pages() {
     f.write("right/large.txt", &bytes);
     let mut app = f.app();
     app.right.files.position_on("large.txt");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     key(&mut app, F(7), false);
     input::on_input(&mut app, Input::Paste("SEARCH TARGET".into()));
     key(&mut app, Enter, false);
@@ -275,9 +281,124 @@ fn quick_view_refuses_special_files() {
     let sock = std::os::unix::net::UnixListener::bind(f.0.join("right/socket")).unwrap();
     let mut app = f.app();
     app.right.files.position_on("socket");
-    key(&mut app, Char('q'), true);
+    open_left(&mut app, 'q');
     assert!(panel(&app).contains("Not a regular file"));
     key(&mut app, F(3), false);
     assert!(app.screens.is_empty());
     drop(sock);
+}
+
+#[test]
+fn passive_panel_toggles_restore_file_cursor_without_moving_focus() {
+    use rustcommander::state::PanelView;
+    use BaseKey::*;
+    let f = Fixture::new();
+    f.write("right/remember", b"PASSIVE");
+    f.write("left/file", b"ACTIVE");
+    let mut app = f.app();
+    app.right.files.position_on("remember");
+    app.left.files.position_on("file");
+    for (shortcut, want) in [('q', PanelView::Quick), ('l', PanelView::Info)] {
+        key(&mut app, Char(shortcut), true);
+        assert_eq!(app.active, SideId::Left);
+        assert_eq!(app.right.view, want);
+        assert_eq!(app.left.files.current().unwrap().info.name, "file");
+        key(&mut app, Char(shortcut), true);
+        assert_eq!(app.right.view, PanelView::Files);
+        assert_eq!(app.right.files.current().unwrap().info.name, "remember");
+    }
+}
+
+#[test]
+fn provider_duplicate_rows_expose_only_supplied_metadata() {
+    use rustcommander::filelist::{
+        provider::{MemoryPanel, PanelItem, PanelListing},
+        FileList, ListOpt, Place,
+    };
+    use BaseKey::*;
+    let f = Fixture::new();
+    f.write("right/real", b"HOST CONTENT MUST STAY PRIVATE");
+    let make = |id, desc: &str| {
+        let mut item = PanelItem::new(id, "same");
+        item.info.path = f.0.join("right/real");
+        item.data.virtual_path = Some(f.0.join("right/real").display().to_string());
+        item.description = desc.into();
+        item
+    };
+    let provider = MemoryPanel::new(
+        "virtual",
+        PanelListing {
+            add_parent: false,
+            items: vec![
+                make(9, "FIRST PROVIDER ROW"),
+                make(4, "SECOND PROVIDER ROW"),
+            ],
+        },
+    );
+    let mut app = f.app();
+    app.right.files = FileList::open(
+        Place::Provider(std::sync::Arc::new(provider)),
+        ListOpt::default(),
+        3,
+    );
+    open_left(&mut app, 'q');
+    let first = panel(&app);
+    assert!(first.contains("FIRST PROVIDER ROW") && !first.contains("HOST CONTENT"));
+    key(&mut app, Char('+'), false);
+    let second = panel(&app);
+    assert!(
+        second.contains("SECOND PROVIDER ROW")
+            && !second.contains("FIRST PROVIDER ROW")
+            && !second.contains("HOST CONTENT")
+    );
+    key(&mut app, F(3), false);
+    assert!(app.screens.is_empty());
+}
+
+#[test]
+fn info_and_quick_follow_opposite_tree_cursor() {
+    use rustcommander::{auxpanel, state::PanelView, tree::TreePanel};
+    let f = Fixture::new();
+    let right = f.0.join("right");
+    fs::create_dir(&right.join("one")).unwrap();
+    fs::create_dir(&right.join("two")).unwrap();
+    f.write("right/one/DirInfo", b"First subtree");
+    f.write("right/two/DirInfo", b"Second subtree");
+    let mut app = f.app();
+    app.right.tree = TreePanel::from_root(&right);
+    app.right.view = PanelView::Tree;
+    app.right.tree.cursor = app
+        .right
+        .tree
+        .rows
+        .iter()
+        .position(|r| r.path == right.join("one"))
+        .unwrap();
+    open_left(&mut app, 'q');
+    while auxpanel::advance(&mut app) {}
+    assert!(panel(&app).contains("Files: 1"));
+    app.left.view = PanelView::Info;
+    auxpanel::refresh(&mut app);
+    assert!(panel(&app).contains("First subtree"));
+    app.right.tree.cursor = app
+        .right
+        .tree
+        .rows
+        .iter()
+        .position(|r| r.path == right.join("two"))
+        .unwrap();
+    auxpanel::refresh(&mut app);
+    assert!(panel(&app).contains("Second subtree"));
+}
+
+#[test]
+fn info_description_accepts_a_quoted_relative_name_and_pattern() {
+    let f = Fixture::new();
+    fs::create_dir(&f.0.join("right/notes")).unwrap();
+    f.write("right/notes/read, me.txt", b"Nested quoted description");
+    f.write("right/DirInfo", b"Later fallback");
+    let mut app = f.app();
+    app.config.system.folder_info_files = "\"notes/read, me.*\",DirInfo".into();
+    open_left(&mut app, 'l');
+    assert!(panel(&app).contains("Nested quoted description"));
 }

@@ -398,8 +398,11 @@ fn sort_col(list: &FileList) -> Option<Col> {
     }
 }
 
-fn draw_auxiliary(side:&Side, rect:Rect, buf:&mut Buffer, pal:&Palette) {
-    let lines=side.auxiliary.visible_lines(usize::from(rect.height.saturating_sub(2)),usize::from(rect.width.saturating_sub(2)));
+fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
+    let lines = side.auxiliary.visible_lines(
+        usize::from(rect.height.saturating_sub(2)),
+        usize::from(rect.width.saturating_sub(2)),
+    );
     paint_lines(&lines, rect, 0, buf, pal.panel);
 }
 

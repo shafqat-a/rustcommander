@@ -969,7 +969,7 @@ fn in_rect(mouse: Mouse, rect: Rect) -> bool {
         && mouse.y < rect.y + rect.height
 }
 
-fn panel_page(app: &App) -> usize {
+pub(crate) fn panel_page(app: &App) -> usize {
     let key = if app.config.show_keybar { 1 } else { 0 };
     let gap = app.config.height_decrements[app.active as usize].min(app.rows.saturating_sub(8));
     let height = app.rows.saturating_sub(key + 1 + gap);
