@@ -212,7 +212,7 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
             buf,
             pal,
         ),
-        PanelView::Info | PanelView::Quick => draw_auxiliary(side, rect, buf, pal),
+        PanelView::Info | PanelView::Quick => draw_auxiliary(side, rect, buf, pal, app.config.panel.show_bytes),
         PanelView::Tree => draw_tree(side, rect, buf, pal),
         PanelView::Procs => draw_procs(side, rect, buf, pal),
     }
@@ -352,7 +352,11 @@ fn draw_files(
         rect.width.saturating_sub(2),
         pal.panel_box,
     );
-    let total = format!(" {} bytes  {} files ", interf::thousands(bytes), files);
+    let format_total = |show_bytes| format!(" {}  {} files ", interf::panel_size(bytes, show_bytes), files);
+    let mut total = format_total(panel.show_bytes);
+    if panel.show_bytes && total.len() > inner_w {
+        total = format_total(false);
+    }
     interf::put_clip(
         buf,
         rect.x + 1,
@@ -416,8 +420,9 @@ fn sort_col(list: &FileList) -> Option<Col> {
     }
 }
 
-fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
+fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette, show_bytes: bool) {
     let lines = side.auxiliary.visible_lines(
+        show_bytes,
         usize::from(rect.height.saturating_sub(2)),
         usize::from(rect.width.saturating_sub(2)),
     );

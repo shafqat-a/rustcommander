@@ -383,6 +383,14 @@ fn switch_view_file(app: &mut App, next: bool) {
 }
 
 fn panel_key(app: &mut App, key: Key) {
+    if key.ctrl && key.shift && !key.alt && matches!(key.base, BaseKey::Char('s' | 'S'))
+        && app.active_side().visible
+        && [&app.left, &app.right].iter().any(|side| side.visible
+            && matches!(side.view, PanelView::Files | PanelView::Info | PanelView::Quick))
+    {
+        app.config.panel.show_bytes = !app.config.panel.show_bytes;
+        return;
+    }
     if crate::auxpanel::handle_key(app,key) {return;}
     let page = panel_page(app);
     if !key.shift { app.active_side_mut().files.end_shift_selection(); }

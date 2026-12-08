@@ -215,6 +215,46 @@ pub fn thousands(n: u64) -> String {
     out.chars().rev().collect()
 }
 
+/// Far's floating binary size for panel totals, or the exact grouped byte count.
+pub fn panel_size(bytes: u64, show_bytes: bool) -> String {
+    if show_bytes {
+        return thousands(bytes);
+    }
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    const UNITS: &[u8] = b"BKMGTPE";
+    let unit = bytes.ilog2() / 10;
+    let divisor = 1u128 << (unit * 10);
+    let integral = u128::from(bytes) / divisor;
+    let mut digits: u32 = if integral < 10 {
+        2
+    } else if integral < 100 {
+        1
+    } else {
+        0
+    };
+    loop {
+        let scale = 10u128.pow(digits);
+        let rounded = (u128::from(bytes) * scale + divisor / 2) / divisor;
+        let whole = rounded / scale;
+        if digits > 0 && ((whole >= 10 && digits == 2) || whole >= 100) {
+            digits -= 1;
+            continue;
+        }
+        let suffix = UNITS[unit as usize] as char;
+        return if digits == 0 {
+            format!("{whole} {suffix}")
+        } else {
+            format!(
+                "{whole}.{:0width$} {suffix}",
+                rounded % scale,
+                width = digits as usize
+            )
+        };
+    }
+}
+
 pub fn fit_size(n: u64, width: usize) -> String {
     let full = thousands(n);
     if UnicodeWidthStr::width(full.as_str()) <= width {
@@ -236,5 +276,26 @@ fn human(n: u64) -> (String, &'static str) {
         (n.to_string(), "")
     } else {
         (format!("{v:.1}{}", UNITS[u]), UNITS[u])
+    }
+}
+
+#[cfg(test)]
+mod panel_size_tests {
+    use super::panel_size;
+
+    #[test]
+    fn panel_size_uses_three_significant_digits_and_binary_units() {
+        for (bytes, display) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1.00 K"),
+            (10 * 1024 - 1, "10.0 K"),
+            (100 * 1024 - 1, "100 K"),
+            (1024 * 1024 - 1, "1024 K"),
+            (u64::MAX, "16.0 E"),
+        ] {
+            assert_eq!(panel_size(bytes, false), display);
+        }
+        assert_eq!(panel_size(1234567, true), "1 234 567");
     }
 }

@@ -93,8 +93,41 @@ enum PanelModel {
 
 #[derive(Clone, Debug, Default)]
 struct PanelText {
-    lines: Vec<String>,
+    lines: Vec<PanelLine>,
     viewer: Option<Viewer>,
+}
+
+#[derive(Clone, Debug)]
+enum PanelLine {
+    Text(String),
+    Disk { free: u64, total: u64 },
+    Memory { available: u64, total: u64 },
+}
+
+fn metric(bytes: u64, show_bytes: bool) -> String {
+    let mut value = crate::interf::panel_size(bytes, show_bytes);
+    if !show_bytes && !value.ends_with('B') {
+        value.push('B');
+    }
+    value
+}
+
+impl PanelLine {
+    fn display(&self, show_bytes: bool) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Disk { free, total } => format!(
+                "Disk: {} of {} free",
+                metric(*free, show_bytes),
+                metric(*total, show_bytes)
+            ),
+            Self::Memory { available, total } => format!(
+                "Memory: {} / {} available",
+                metric(*available, show_bytes),
+                metric(*total, show_bytes)
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,49 +207,59 @@ impl PanelText {
             cfg.viewer.visible_0x00,
         ) {
             Ok(v) => self.viewer = Some(v),
-            Err(e) => self.lines.push(format!("Cannot read: {e}")),
+            Err(e) => self
+                .lines
+                .push(PanelLine::Text(format!("Cannot read: {e}"))),
         }
     }
 }
 impl InfoList {
     fn new(key: &Source, config: &Config) -> Self {
         let mut text = PanelText::default();
-        text.lines.extend([
-            format!("Computer: {}", env::panel_host_name(key.computer_format)),
-            format!("User: {}", env::panel_user_name(key.user_format)),
-            key.location.clone(),
-        ]);
+        text.lines.extend(
+            [
+                format!("Computer: {}", env::panel_host_name(key.computer_format)),
+                format!("User: {}", env::panel_user_name(key.user_format)),
+                key.location.clone(),
+            ]
+            .map(PanelLine::Text),
+        );
         if let Some(dir) = &key.directory {
             if key.section_bits[0] {
                 if let Some((total, free)) = fs::disk_space(dir) {
-                    text.lines
-                        .push(format!("Disk: {} of {} bytes free", free, total));
+                    text.lines.push(PanelLine::Disk { free, total });
                 }
                 if key.show_cd {
-                    text.lines.extend(platform::cd_info());
+                    text.lines.extend(platform::cd_info().map(PanelLine::Text));
                 }
             }
         } else if key.section_bits[3] {
-            text.lines.push("Virtual panel".into());
+            text.lines.push(PanelLine::Text("Virtual panel".into()));
         }
         if key.section_bits[1] {
-            text.lines.extend(platform::memory_status());
+            text.lines.extend(
+                platform::memory_bytes()
+                    .map(|(available, total)| PanelLine::Memory { available, total }),
+            );
         }
         if key.show_power && key.section_bits[4] {
-            text.lines.extend(platform::power_status());
+            text.lines
+                .extend(platform::power_status().map(PanelLine::Text));
         }
         if key.section_bits[2] {
             if let Some(dir) = &key.directory {
                 match description(dir, &key.folder_masks) {
                     Ok(Some(path)) => {
-                        text.lines.push(format!(
+                        text.lines.push(PanelLine::Text(format!(
                             "Directory description: {}",
                             path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
+                        )));
                         text.open(&path, config);
                     }
                     Ok(None) => {}
-                    Err(e) => text.lines.push(format!("{}: {e}", dir.display())),
+                    Err(e) => text
+                        .lines
+                        .push(PanelLine::Text(format!("{}: {e}", dir.display()))),
                 }
             }
         }
@@ -227,12 +270,12 @@ impl QuickView {
     fn new(key: &Source, config: &Config) -> Self {
         let mut panel = Self::default();
         if let Some(path) = &key.path {
-            panel.text.lines.push(
+            panel.text.lines.push(PanelLine::Text(
                 path.file_name()
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy()
                     .into_owned(),
-            );
+            ));
             if key.is_directory {
                 panel.stats = Some(DirectoryStats {
                     pending: vec![path.clone()],
@@ -242,16 +285,16 @@ impl QuickView {
                 panel.text.open(path, config);
             }
         } else if let Some((name, _)) = &key.item {
-            panel.text.lines.push(name.clone());
+            panel.text.lines.push(PanelLine::Text(name.clone()));
             if let Some(metadata) = &key.provider {
                 if !metadata.1.is_empty() {
-                    panel.text.lines.push(metadata.1.clone());
+                    panel.text.lines.push(PanelLine::Text(metadata.1.clone()));
                 }
             }
             panel
                 .text
                 .lines
-                .push("Preview unavailable for this item".into());
+                .push(PanelLine::Text("Preview unavailable for this item".into()));
         }
         panel
     }
@@ -301,11 +344,15 @@ impl PanelContent {
         }
     }
 
-    pub(crate) fn visible_lines(&self, rows: usize, width: usize) -> Vec<String> {
+    pub(crate) fn visible_lines(&self, show_bytes: bool, rows: usize, width: usize) -> Vec<String> {
         let Some(text) = self.text() else {
             return vec![];
         };
-        let mut lines = text.lines.clone();
+        let mut lines: Vec<String> = text
+            .lines
+            .iter()
+            .map(|line| line.display(show_bytes))
+            .collect();
         if let PanelModel::Quick(QuickView {
             stats: Some(stats), ..
         }) = &self.model
@@ -313,7 +360,7 @@ impl PanelContent {
             lines.extend([
                 format!("Folders: {}", stats.folders),
                 format!("Files: {}", stats.files),
-                format!("Bytes: {}", stats.bytes),
+                format!("Bytes: {}", metric(stats.bytes, show_bytes)),
             ]);
             if !stats.pending.is_empty() {
                 lines.push("Scanning directory…".into());

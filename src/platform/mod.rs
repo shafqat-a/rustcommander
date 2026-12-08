@@ -86,15 +86,20 @@ pub fn remove_hotplug() -> std::io::Result<()> {
 }
 
 /// Linux reports system memory in KiB through procfs.
-pub fn memory_status() -> Option<String> {
+pub fn memory_bytes() -> Option<(u64, u64)> {
     #[cfg(target_os = "linux")]
     {
         let data = std::fs::read_to_string("/proc/meminfo").ok()?;
         let value = |key:&str| data.lines().find_map(|l| l.strip_prefix(key))?.split_whitespace().next()?.parse::<u64>().ok();
-        return Some(format!("Memory: {} / {} MiB available", value("MemAvailable:")?/1024, value("MemTotal:")?/1024));
+        return Some((value("MemAvailable:")?.checked_mul(1024)?, value("MemTotal:")?.checked_mul(1024)?));
     }
     #[cfg(not(target_os = "linux"))]
     None
+}
+
+pub fn memory_status() -> Option<String> {
+    let (available, total) = memory_bytes()?;
+    Some(format!("Memory: {} / {} MiB available", available >> 20, total >> 20))
 }
 
 /// Info-panel battery line. Linux returns nothing rather than a made-up status.

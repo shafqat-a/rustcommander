@@ -391,3 +391,78 @@ fn info_description_accepts_a_quoted_relative_name_and_pattern() {
     open_left(&mut app, 'l');
     assert!(panel(&app).contains("Nested quoted description"));
 }
+
+#[test]
+fn ctrl_shift_s_switches_file_totals_and_quick_directory_sizes() {
+    let f = Fixture::new();
+    f.write("left/data", &[0; 1536]);
+    fs::create_dir(&f.0.join("right/folder")).unwrap();
+    f.write("right/folder/item", &[0; 1536]);
+    let mut app = f.app();
+    let toggle = |app: &mut App| {
+        input::on_input(
+            app,
+            Input::Key(Key {
+                base: BaseKey::Char('S'),
+                ctrl: true,
+                shift: true,
+                alt: false,
+            }),
+        )
+    };
+    assert!(panel(&app).contains("1.50 K"));
+    toggle(&mut app);
+    assert!(panel(&app).contains("1 536"));
+    let db = rustcommander::configdb::ConfigDb::open_at(&f.0.join("size.db")).unwrap();
+    app.config.panel.save(&db).unwrap();
+    assert!(rustcommander::config::PanelSettings::load(&db).show_bytes);
+    app.right.files.position_on("folder");
+    open_left(&mut app, 'q');
+    while rustcommander::auxpanel::advance(&mut app) {}
+    assert!(panel(&app).contains("Bytes: 1 536"));
+    toggle(&mut app);
+    assert!(panel(&app).contains("Bytes: 1.50 KB"));
+    key(&mut app, BaseKey::Char('o'), true);
+    toggle(&mut app);
+    key(&mut app, BaseKey::Char('o'), true);
+    while rustcommander::auxpanel::advance(&mut app) {}
+    assert!(panel(&app).contains("Bytes: 1.50 KB"));
+}
+
+#[test]
+fn ctrl_shift_s_reformats_visible_info_without_changing_viewer_position() {
+    let f = Fixture::new();
+    let description: String = (0..100)
+        .map(|n| format!("description row {n:03}\n"))
+        .collect();
+    f.write("right/DirInfo", description.as_bytes());
+    let mut app = f.app();
+    app.config.system.folder_info_files = "DirInfo".into();
+    open_left(&mut app, 'l');
+    key(&mut app, BaseKey::PageDown, false);
+    let scaled = panel(&app);
+    input::on_input(
+        &mut app,
+        Input::Key(Key {
+            base: BaseKey::Char('S'),
+            ctrl: true,
+            alt: false,
+            shift: true,
+        }),
+    );
+    let grouped = panel(&app);
+    let first_row = |text: &str| {
+        text.lines()
+            .find(|line| line.contains("description row "))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(first_row(&scaled), first_row(&grouped));
+    let disk = |text: &str| {
+        text.lines()
+            .find(|line| line.contains("Disk:"))
+            .unwrap()
+            .to_owned()
+    };
+    assert_ne!(disk(&scaled), disk(&grouped));
+}

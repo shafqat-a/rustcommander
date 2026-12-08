@@ -625,6 +625,7 @@ pub(crate) fn parse_collation(text: &str) -> Option<i64> {
 /// Bools are 0 or 1. `AutoUpdateLimit` is an integer; 0 means off.
 #[derive(Clone, Debug)]
 pub struct PanelSettings {
+    pub show_bytes: bool,
     pub show_hidden: bool,
     pub treat_dot_files_as_hidden: bool,
     pub highlight: bool,
@@ -648,6 +649,7 @@ pub struct PanelSettings {
 impl Default for PanelSettings {
     fn default() -> Self {
         Self {
+            show_bytes: false,
             show_hidden: true,
             treat_dot_files_as_hidden: false,
             highlight: true,
@@ -673,6 +675,7 @@ impl Default for PanelSettings {
 impl PanelSettings {
     pub fn load(db: &crate::configdb::ConfigDb) -> Self {
         Self {
+            show_bytes: db.get_bool(PANEL_KEY, "ShowBytes", false),
             show_hidden: db.get_bool(PANEL_KEY, "ShowHidden", true),
             treat_dot_files_as_hidden: db.get_bool(PANEL_KEY, "TreatDotFilesAsHidden", false),
             highlight: db.get_bool(PANEL_KEY, "Highlight", true),
@@ -695,6 +698,7 @@ impl PanelSettings {
     }
 
     pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool(PANEL_KEY, "ShowBytes", self.show_bytes)?;
         db.set_bool(PANEL_KEY, "ShowHidden", self.show_hidden)?;
         db.set_bool(PANEL_KEY, "TreatDotFilesAsHidden", self.treat_dot_files_as_hidden)?;
         db.set_bool(PANEL_KEY, "Highlight", self.highlight)?;
