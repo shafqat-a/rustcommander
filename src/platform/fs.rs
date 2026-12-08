@@ -142,6 +142,12 @@ pub fn read_directory(path: &Path) -> io::Result<Vec<FileInfo>> {
     Ok(out)
 }
 
+// Unlike panel display, a transfer must report a failed directory entry. Silently
+// dropping children could mark an incomplete followed-link copy as finished.
+pub(crate) fn read_transfer_directory(path: &Path) -> io::Result<Vec<FileInfo>> {
+    std::fs::read_dir(path)?.map(|item| info_from_entry(&item?)).collect()
+}
+
 pub fn metadata(path: &Path) -> io::Result<FileInfo> {
     let name = path
         .file_name()

@@ -9,6 +9,7 @@ use crate::filelist::{Entry, FileList, Place, SelectionItem};
 use crate::filemasks::Mask;
 use crate::findfile::{FindQuery, Hit};
 use crate::platform::fs::{self, RenameOutcome};
+use crate::platform::fs_move;
 use crate::state::{App, Screen};
 
 #[derive(Clone, Debug)]
@@ -71,10 +72,19 @@ pub struct Conflict {
 #[derive(Clone, Debug)]
 enum Node {
     Dir {
+        moving: bool,
         src: PathBuf,
         dst: PathBuf,
     },
+    FinishDir {
+        src: PathBuf,
+        identity: PathBuf,
+        moving: bool,
+        symlink: bool,
+        skipped: u64,
+    },
     File {
+        moving: bool,
         src: PathBuf,
         dst: PathBuf,
     },
@@ -100,6 +110,7 @@ pub struct Transfer {
     // Stack depth before each panel item and all of its descendants.
     root_boundaries: Vec<(usize, SelectionItem)>,
     skipped_in_item: bool,
+    skip_count: u64,
     pub policy: Policy,
     pub follow_links: bool,
     pub current: String,
@@ -198,11 +209,15 @@ pub fn plan_transfer(
         }
         root_boundaries.push((stack.len(), ent.selection_item()));
         let target = if dest_is_dir {
-            dest.join(&ent.info.name)
+            dest.join(if ent.inner.is_some() {
+                std::ffi::OsStr::new(&ent.info.name)
+            } else {
+                ent.info.path.file_name().unwrap_or_default()
+            })
         } else {
             dest.clone()
         };
-        push_entry(&mut stack, ent, &target, follow_links)?;
+        push_entry(&mut stack, ent, &target, moving, follow_links)?;
     }
     Ok(Transfer {
         descriptions: None,
@@ -221,6 +236,7 @@ pub fn plan_transfer(
         once: false,
         root_boundaries,
         skipped_in_item: false,
+        skip_count: 0,
     })
 }
 
@@ -228,6 +244,7 @@ fn push_entry(
     stack: &mut Vec<Node>,
     ent: &Entry,
     target: &Path,
+    moving: bool,
     follow_links: bool,
 ) -> Result<(), String> {
     match &ent.inner {
@@ -246,11 +263,13 @@ fn push_entry(
     }
     if ent.info.is_dir && !(ent.info.is_symlink && !follow_links) {
         stack.push(Node::Dir {
+            moving,
             src: ent.info.path.clone(),
             dst: target.to_path_buf(),
         });
     } else {
         stack.push(Node::File {
+            moving,
             src: ent.info.path.clone(),
             dst: target.to_path_buf(),
         });
@@ -299,6 +318,7 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         once: false,
         root_boundaries: Vec::new(),
         skipped_in_item: false,
+        skip_count: 0,
     }
 }
 
@@ -444,86 +464,113 @@ fn step_transfer(t: &mut Transfer) -> bool {
         return true;
     };
     match node {
-        Node::Dir { src, dst } => {
+        Node::Dir { src, dst, moving } => {
             t.current = src.display().to_string();
-            if let Err(err) = fs::create_dir(&dst) {
-                t.error = Some(err.to_string());
-                return true;
-            }
-            match fs::read_directory(&src) {
-                Ok(list) => {
-                    for info in list.into_iter().rev() {
-                        let child = dst.join(&info.name);
-                        if info.is_dir && !(info.is_symlink && !t.follow_links) {
-                            t.stack.push(Node::Dir {
-                                src: info.path,
-                                dst: child,
-                            });
-                        } else {
-                            t.stack.push(Node::File {
-                                src: info.path,
-                                dst: child,
-                            });
-                        }
+            let result = (|| -> std::io::Result<()> {
+                let identity = fs::get_long_path_name(&src)?;
+                let destination = fs_move::resolve_transfer_destination(&dst)?;
+                if destination.starts_with(&identity) {
+                    return Err(std::io::Error::other(
+                        "destination is inside the source directory",
+                    ));
+                }
+                if t.stack.iter().any(|node| matches!(node, Node::FinishDir { identity: ancestor, .. } if ancestor == &identity)) {
+                    return Err(std::io::Error::other("symbolic link loop"));
+                }
+                let symlink = fs::metadata(&src)?.is_symlink;
+                if moving
+                    && !symlink
+                    && !fs::exists(&dst)
+                    && fs_move::rename_new(&src, &dst)? == RenameOutcome::Moved
+                {
+                    return Ok(());
+                }
+                fs::create_dir(&dst)?;
+                if moving || t.follow_links {
+                    t.stack.push(Node::FinishDir {
+                        src: src.clone(),
+                        identity,
+                        moving,
+                        symlink,
+                        skipped: t.skip_count,
+                    });
+                }
+                let move_children = moving && !symlink;
+                for info in fs::read_transfer_directory(&src)?.into_iter().rev() {
+                    let child = dst.join(info.path.file_name().unwrap());
+                    if info.is_dir && (!info.is_symlink || t.follow_links) {
+                        t.stack.push(Node::Dir {
+                            src: info.path,
+                            dst: child,
+                            moving: move_children,
+                        });
+                    } else {
+                        t.stack.push(Node::File {
+                            src: info.path,
+                            dst: child,
+                            moving: move_children,
+                        });
                     }
                 }
-                Err(err) => {
-                    t.error = Some(err.to_string());
-                    return true;
-                }
-            }
-            false
+                Ok(())
+            })();
+            fail_transfer(t, result)
         }
-        Node::File { src, dst } => {
+        Node::FinishDir {
+            src,
+            moving,
+            symlink,
+            skipped,
+            ..
+        } => {
+            if !moving || skipped != t.skip_count {
+                return false;
+            }
+            let result = if symlink {
+                fs::remove_file(&src)
+            } else {
+                fs::remove_directory(&src)
+            };
+            fail_transfer(t, result)
+        }
+        Node::File { src, dst, moving } => {
             t.current = src.display().to_string();
-            if fs::exists(&dst) && t.policy == Policy::Ask {
+            let exists = fs::exists(&dst);
+            if exists && moving && fs_move::same_transfer_entry(&src, &dst) {
+                return fail_transfer(
+                    t,
+                    Err(std::io::Error::other(
+                        "source and destination are the same file",
+                    )),
+                );
+            }
+            if exists && t.policy == Policy::Ask {
                 t.stack.push(Node::File {
                     src: src.clone(),
                     dst: dst.clone(),
+                    moving,
                 });
                 t.paused = Some(Conflict { src, dst });
                 return false;
             }
-            if fs::exists(&dst) && t.policy == Policy::Skip {
+            if exists && t.policy == Policy::Skip {
                 t.skipped_in_item = true;
+                t.skip_count += 1;
                 return false;
             }
-            if t.moving {
-                match fs::rename(&src, &dst) {
-                    Ok(RenameOutcome::Moved) => {
-                        t.files += 1;
-                        if t.once {
-                            t.policy = Policy::Ask;
-                            t.once = false;
-                        }
-                    }
-                    Ok(RenameOutcome::CrossDevice) => {
-                        if let Err(err) = copy_one(&src, &dst) {
-                            t.error = Some(err);
-                            return true;
-                        }
-                        if let Err(err) = fs::remove_file(&src) {
-                            t.error = Some(err.to_string());
-                            return true;
-                        }
-                        t.files += 1;
-                        t.bytes += fs::file_len(&dst).unwrap_or(0);
-                        if t.once {
-                            t.policy = Policy::Ask;
-                            t.once = false;
-                        }
-                    }
-                    Err(err) => {
-                        t.error = Some(err.to_string());
-                        return true;
-                    }
-                }
-            } else if let Err(err) = copy_one(&src, &dst) {
-                t.error = Some(err);
-                return true;
+            let result = if moving {
+                fs_move::move_file_entry(&src, &dst, t.follow_links, exists)
             } else {
-                t.files += 1;
-                t.bytes += fs::file_len(&dst).unwrap_or(0);
+                copy_one(&src, &dst)
+                    .map(|_| fs::file_len(&dst).unwrap_or(0))
+                    .map_err(std::io::Error::other)
+            };
+            match result {
+                Ok(bytes) => {
+                    t.files += 1;
+                    t.bytes += bytes;
+                }
+                Err(e) => return fail_transfer(t, Err(e)),
             }
             if t.once {
                 t.policy = Policy::Ask;
@@ -599,6 +646,14 @@ fn step_transfer(t: &mut Transfer) -> bool {
     }
 }
 
+fn fail_transfer(t: &mut Transfer, result: std::io::Result<()>) -> bool {
+    if let Err(e) = result {
+        t.error = Some(e.to_string());
+        return true;
+    }
+    false
+}
+
 fn copy_one(src: &Path, dst: &Path) -> Result<(), String> {
     fs::copy_file(src, dst, fs::CopyFlag::AllowOverwrite, None)
         .map(|_| ())
@@ -620,6 +675,7 @@ pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
         }
         OverwriteChoice::Skip | OverwriteChoice::SkipAll => {
             t.skipped_in_item = true;
+            t.skip_count += 1;
             t.stack.pop();
             // A skipped final child also closes its root, without clearing the mark.
             complete_transfer_item(t);
@@ -763,3 +819,6 @@ fn step_count(c: &mut CountJob) -> bool {
     }
     false
 }
+
+#[cfg(all(test, unix))]
+mod move_tests;

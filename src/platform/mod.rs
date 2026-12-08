@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod console;
 pub mod env;
 pub mod fs;
+pub(crate) mod fs_move;
 pub mod path;
 pub mod process;
 pub mod security;
