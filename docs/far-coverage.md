@@ -3055,19 +3055,19 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileFilterParams::FileFilterParams`
 - [ ] `FileFilterParams::Clone`
 - [ ] `FileFilterParams::SetTitle`
-- [ ] `FileFilterParams::SetMask`
-- [ ] `FileFilterParams::SetDate`
-- [ ] `FileFilterParams::SetSize`
+- [x] `FileFilterParams::SetMask`
+- [x] `FileFilterParams::SetDate`
+- [x] `FileFilterParams::SetSize`
 - [ ] `FileFilterParams::SetHardLinks`
-- [ ] `FileFilterParams::SetAttr`
-- [ ] `FileFilterParams::SetColors`
+- [x] `FileFilterParams::SetAttr`
+- [x] `FileFilterParams::SetColors`
 - [ ] `FileFilterParams::GetTitle`
 - [ ] `FileFilterParams::GetDate`
 - [ ] `FileFilterParams::GetHardLinks`
 - [ ] `FileFilterParams::GetAttr`
 - [ ] `FileFilterParams::GetColors`
 - [ ] `FileFilterParams::GetMark`
-- [ ] `FileFilterParams::FileInFilter`
+- [x] `FileFilterParams::FileInFilter`
 - [ ] `int`
 - [ ] `AttributesString`
 - [ ] `enum_attributes`
@@ -3855,8 +3855,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `decltype`
 - [ ] `highlight::configuration::ApplyFinalColor`
 - [ ] `highlight::configuration::UpdateCurrentTime`
-- [ ] `highlight::configuration::GetHiColor`
-- [ ] `highlight::configuration::GetGroup`
+- [x] `highlight::configuration::GetHiColor`
+- [x] `highlight::configuration::GetGroup`
 - [ ] `std::find_if`
 - [ ] `highlight::configuration::FillMenu`
 - [ ] `AddItem`

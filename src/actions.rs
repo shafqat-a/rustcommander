@@ -49,6 +49,39 @@ mod mode_live_tests {
     use crate::platform::{env, fs};
 
     #[test]
+    fn update_highlighting_after_save_refreshes_both_panels_and_keeps_selection() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("rc-highlight-update-{stamp}"));
+        let left = dir.join("left");
+        let right = dir.join("right");
+        for root in [&left, &right] {
+            fs::create_dir(root).unwrap();
+            fs::write_bytes(&root.join("keep"), b"x").unwrap();
+        }
+        let db = ConfigDb::open_at(&dir.join("far.db")).unwrap();
+        let mut app = App::fresh(left.clone(), right.clone());
+        for side in [&mut app.left, &mut app.right] {
+            side.files.position_on("keep");
+            side.files.toggle_select(true);
+        }
+        for root in [&left, &right] {
+            fs::write_bytes(&root.join("new.log"), b"x").unwrap();
+        }
+        let rule = config::HighlightRule::from_form(&["*.log".into(), "!".into(), "12".into()], &[false]);
+        save_highlights_and_refresh(&mut app, &db, vec![rule]).unwrap();
+        assert_eq!(app.config.highlights[0].mark, "!");
+        for side in [&app.left, &app.right] {
+            assert!(side.files.entries.iter().any(|entry| entry.info.name == "new.log"));
+            assert!(side.files.current().unwrap().selected);
+        }
+        drop(db);
+        let reopened = ConfigDb::open_at(&dir.join("far.db")).unwrap();
+        assert_eq!(config::load_highlights(&reopened).unwrap().unwrap()[0].mark, "!");
+        drop(reopened);
+        fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
     fn saving_predefined_mode_updates_both_live_panels_and_viewports() {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -928,7 +961,10 @@ fn highlight_items(rules: &[config::HighlightRule]) -> Vec<VItem> {
     rules
         .iter()
         .enumerate()
-        .map(|(index, rule)| VItem::item(&index.to_string(), &rule.mask.replace('&', "&&"), ""))
+        .map(|(index, rule)| {
+            let label = if rule.title.is_empty() { &rule.mask } else { &rule.title };
+            VItem::item(&index.to_string(), &label.replace('&', "&&"), "")
+        })
         .collect()
 }
 
@@ -995,7 +1031,7 @@ fn apply_highlight_edit(app: &mut App, texts: &[String], checks: &[bool]) {
             }
             return;
         }
-        rules[index] = rule;
+        rules[index].apply_form(texts, checks);
         index
     } else {
         if let Some(menu) = highlight_menu_mut(app) {
@@ -1028,11 +1064,21 @@ fn move_highlight(app: &mut App, dir: isize) {
     store_highlights(app, rules, other);
 }
 
+fn save_highlights_and_refresh(
+    app: &mut App,
+    db: &crate::configdb::ConfigDb,
+    rules: Vec<config::HighlightRule>,
+) -> std::io::Result<()> {
+    config::save_highlights(db, &rules)?;
+    app.config.highlights = rules;
+    app.refresh_both();
+    Ok(())
+}
+
 fn store_highlights(app: &mut App, rules: Vec<config::HighlightRule>, cursor: usize) {
     let saved =
-        crate::configdb::ConfigDb::open().and_then(|db| config::save_highlights(&db, &rules));
+        crate::configdb::ConfigDb::open().and_then(|db| save_highlights_and_refresh(app, &db, rules));
     if saved.is_ok() {
-        app.config.highlights = rules;
         let items = highlight_items(&app.config.highlights);
         if let Some(menu) = highlight_menu_mut(app) {
             menu.replace_items(items);

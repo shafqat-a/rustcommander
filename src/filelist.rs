@@ -9,9 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::archive;
 use crate::config::{DizSettings, SortBy, SortLayer, SortOrder, default_sort_layers};
-use crate::filefilterparams::{
-    DEFAULT_SORT_GROUP, DateType, FileFilterParams, FilterDates, FilterFile,
-};
+use crate::filefilterparams::{DEFAULT_SORT_GROUP, FileFilterParams, FilterFile};
 use crate::filemasks::{FileMasks, Mask};
 use crate::dizlist::{self, DizList, FlushOutcome};
 use crate::platform::fs::{self, FileInfo};
@@ -775,7 +773,9 @@ impl FileList {
         if self.opt.group_sort {
             let now = crate::platform::chrono::now();
             for entry in &mut self.entries {
-                entry.sort_group = self.opt.sort_group_rules.iter().find(|rule| !entry.is_up && rule.file_in_filter(&FilterFile::from_file_info(&entry.info), now)).map_or(DEFAULT_SORT_GROUP, |rule| rule.sort_group);
+                entry.sort_group = if entry.is_up { DEFAULT_SORT_GROUP } else {
+                    crate::hilight::get_group(&FilterFile::from_file_info(&entry.info), &self.opt.sort_group_rules, now)
+                };
             }
         }
         let mask = Mask::new(&self.opt.filter);
@@ -1568,39 +1568,15 @@ fn up_entry() -> Entry {
 }
 
 pub fn read_sort_group_rules(db: &crate::configdb::ConfigDb) -> Vec<FileFilterParams> {
-    use crate::configdb::StoredValue;
     let Some(root) = db.child_key(0, "SortGroups", false).ok().flatten() else { return Vec::new() };
     let children = db.list_children(root).unwrap_or_default();
-    let value_i = |key, name| match db.get_value(key, name) { Some(StoredValue::Integer(value)) => value, _ => 0 };
-    let value_s = |key, name| match db.get_value(key, name) { Some(StoredValue::Text(value)) => value, _ => String::new() };
     let mut rules = Vec::new();
     for (prefix, start) in [("UpperGroup", 0), ("LowerGroup", DEFAULT_SORT_GROUP + 1)] {
         let mut matches: Vec<_> = children.iter().filter_map(|(key, name)| name.strip_prefix(prefix)?.parse::<i32>().ok().map(|index| (index, *key))).collect();
         matches.sort_by_key(|&(index, _)| index);
         for (position, (_, key)) in matches.into_iter().enumerate() {
-            let mut rule = FileFilterParams::default();
+            let mut rule = FileFilterParams::load_from_config(db, key);
             rule.sort_group = start + position as i32;
-            rule.title = value_s(key, "Title");
-            rule.set_mask(value_i(key, "UseMask") != 0 || db.get_value(key, "UseMask").is_none(), &value_s(key, "Mask"));
-            rule.set_size(value_i(key, "UseSize") != 0, &value_s(key, "SizeAboveS"), &value_s(key, "SizeBelowS"));
-            rule.set_hard_links(value_i(key, "UseHardLinks") != 0, value_i(key, "HardLinksAbove") as u32, value_i(key, "HardLinksBelow") as u32);
-            rule.set_attr(value_i(key, "UseAttr") != 0, value_i(key, "AttrSet") as u32, value_i(key, "AttrClear") as u32);
-            if value_i(key, "UseDate") != 0 {
-                let kind = match value_i(key, "DateType") { 1 => DateType::Created, 2 => DateType::Opened, 3 => DateType::Changed, _ => DateType::Modified };
-                let after = value_i(key, "DateTimeAfter").max(0) as u64;
-                let before = value_i(key, "DateTimeBefore").max(0) as u64;
-                let dates = if value_i(key, "DateRelative") != 0 {
-                    FilterDates::Relative { after: Some(std::time::Duration::from_nanos(after.saturating_mul(100))), before: Some(std::time::Duration::from_nanos(before.saturating_mul(100))) }
-                } else {
-                    let convert = |ticks: u64| {
-                        let secs = (ticks / 10_000_000).checked_sub(11_644_473_600)?;
-                        let nanos = ((ticks % 10_000_000) * 100) as u32;
-                        SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos))
-                    };
-                    FilterDates::Absolute { after: convert(after), before: convert(before) }
-                };
-                rule.set_date(true, kind, dates);
-            }
             rules.push(rule);
         }
     }

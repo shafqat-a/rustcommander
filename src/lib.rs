@@ -14,6 +14,7 @@ pub mod filefilterparams;
 pub mod filemasks;
 pub mod findfile;
 pub mod helptext;
+pub mod hilight;
 pub mod input;
 pub mod interf;
 pub mod jobs;

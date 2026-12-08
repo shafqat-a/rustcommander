@@ -20,6 +20,7 @@ enum Pattern {
     Glob(String),
     Exec,
     Arc,
+    Temp,
     Dir,
 }
 
@@ -125,6 +126,7 @@ impl Pattern {
         match raw.to_ascii_lowercase().as_str() {
             "<exec>" => return Self::Exec,
             "<arc>" => return Self::Arc,
+            "<temp>" => return Self::Temp,
             "<dir>" => return Self::Dir,
             _ => {}
         }
@@ -137,6 +139,7 @@ impl Pattern {
             Self::Dir => is_dir,
             Self::Exec => is_exec_name(name),
             Self::Arc => is_archive_name(name),
+            Self::Temp => cmp_name_folded("*.tmp", name) || cmp_name_folded("*.bak", name),
             Self::Glob(pattern) => cmp_name_folded(pattern, name),
         }
     }
