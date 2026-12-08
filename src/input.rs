@@ -172,13 +172,6 @@ fn screen_key(app: &mut App, key: Key) -> bool {
     }
 }
 
-fn viewer_path(app: &App) -> Option<std::path::PathBuf> {
-    match app.screens.last() {
-        Some(Screen::Viewer(v)) => Some(v.path.clone()),
-        _ => None,
-    }
-}
-
 fn viewer_key(app: &mut App, key: Key) -> bool {
     let rows = app.rows.saturating_sub(3) as usize;
     match (key.ctrl, key.alt, key.shift, key.base) {
@@ -189,13 +182,6 @@ fn viewer_key(app: &mut App, key: Key) -> bool {
             }
         }
         (false, true, false, BaseKey::F(8)) => actions::goto_dialog(app),
-        (false, false, false, BaseKey::F(6)) => {
-            let path = viewer_path(app);
-            app.screens.pop();
-            if let Some(path) = path {
-                actions::edit_path(app, &path);
-            }
-        }
         (false, false, false, BaseKey::Char('+')) => switch_view_file(app, true),
         (false, false, false, BaseKey::Char('-')) => switch_view_file(app, false),
         _ => {
@@ -208,13 +194,7 @@ fn viewer_key(app: &mut App, key: Key) -> bool {
                 ViewerOut::Close => {
                     app.screens.pop();
                 }
-                ViewerOut::Edit => {
-                    let path = viewer_path(app);
-                    app.screens.pop();
-                    if let Some(path) = path {
-                        actions::edit_path(app, &path);
-                    }
-                }
+                ViewerOut::Edit => actions::switch_to_editor(app),
                 ViewerOut::Help => actions::help(app, Topic::Viewer),
                 ViewerOut::Message(text) => app.modal.push(message("Viewer", text)),
             }
@@ -234,16 +214,6 @@ fn editor_key(app: &mut App, key: Key) -> bool {
         }
         (false, false, false, BaseKey::F(8)) => actions::replace_dialog(app),
         (false, false, true, BaseKey::F(2)) => actions::save_as_dialog(app),
-        (false, false, false, BaseKey::F(6)) => {
-            let path = match app.screens.last() {
-                Some(Screen::Editor(e)) => e.path.clone(),
-                _ => return true,
-            };
-            app.screens.pop();
-            if let Ok(v) = actions::configured_viewer(app, &path) {
-                app.screens.push(Screen::Viewer(v));
-            }
-        }
         _ => {
             let out = match app.screens.last_mut() {
                 Some(Screen::Editor(e)) => e.on_key(key, rows),
@@ -255,7 +225,7 @@ fn editor_key(app: &mut App, key: Key) -> bool {
                     app.screens.pop();
                     app.refresh_both();
                 }
-                EditorOut::View => {}
+                EditorOut::View => actions::request_editor_view(app),
                 EditorOut::Help => actions::help(app, Topic::Editor),
                 EditorOut::AskSave => {
                     app.modal.push(Modal::Ask(crate::widgets::Message {
@@ -1546,6 +1516,78 @@ mod screen_switch_tests {
         assert_eq!(fs::read_bytes(&path).unwrap(), b"tail");
         press(&mut app, BaseKey::F(2));
         assert_eq!(fs::read_bytes(&path).unwrap(), b"one two tail");
+    }
+
+    #[test]
+    fn f6_preserves_dirty_editor_on_cancel_and_failed_switch() {
+        let root = TestScratchDir::new();
+        let path = root.file("draft");
+        fs::write_bytes(&path, b"original").unwrap();
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        app.left.files.position_on("draft");
+        press(&mut app, BaseKey::F(4));
+        on_input(&mut app, Input::Paste("new ".into()));
+        press(&mut app, BaseKey::F(6));
+        assert!(matches!(app.modal.last(), Some(Modal::Ask(_))));
+        press(&mut app, BaseKey::Esc);
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.dirty && ed.col == 4));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"original");
+        press(&mut app, BaseKey::F(6));
+        press(&mut app, BaseKey::Enter);
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(_))));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"new original");
+
+        // The editor currently cannot open NUL files. Keep the viewer on failure.
+        fs::write_bytes(&path, b"a\0b").unwrap();
+        press(&mut app, BaseKey::F(6));
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(_))));
+        assert!(!app.modal.is_empty());
+    }
+
+    #[test]
+    fn f6_discard_views_disk_and_new_editor_saves_before_view() {
+        let root = TestScratchDir::new();
+        let path = root.file("draft");
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        actions::edit_path(&mut app, &path);
+        on_input(&mut app, Input::Paste("first".into()));
+        press(&mut app, BaseKey::F(6));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"first");
+        press(&mut app, BaseKey::F(6));
+        on_input(&mut app, Input::Paste("unsaved".into()));
+        press(&mut app, BaseKey::F(6));
+        press(&mut app, BaseKey::Right);
+        press(&mut app, BaseKey::Enter);
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(v)) if v.lines[0] == "first"));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"first");
+    }
+
+    #[test]
+    fn f6_missing_or_replaced_file_keeps_the_current_screen() {
+        let root = TestScratchDir::new();
+        let path = root.file("switch.txt");
+        fs::write_bytes(&path, b"disk").unwrap();
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        app.left.files.position_on("switch.txt");
+        press(&mut app, BaseKey::F(3));
+        fs::remove_file(&path).unwrap();
+        press(&mut app, BaseKey::F(6));
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(_))));
+        assert!(!app.modal.is_empty());
+        press(&mut app, BaseKey::Enter);
+        fs::write_bytes(&path, b"again").unwrap();
+        press(&mut app, BaseKey::F(6));
+        on_input(&mut app, Input::Paste("keep ".into()));
+        fs::remove_file(&path).unwrap();
+        press(&mut app, BaseKey::F(6));
+        press(&mut app, BaseKey::Esc);
+        assert!(!path.exists());
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.dirty));
+        press(&mut app, BaseKey::F(6));
+        fs::create_dir(&path).unwrap();
+        press(&mut app, BaseKey::Enter);
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.dirty));
+        assert!(!app.modal.is_empty());
     }
 
     #[test]

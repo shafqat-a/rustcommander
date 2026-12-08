@@ -438,14 +438,72 @@ pub fn edit_path(app: &mut App, path: &Path) {
 }
 
 fn open_editor(app: &mut App, path: &Path) {
-    match Editor::open(
+    match configured_editor(app, path) {
+        Ok(ed) => app.screens.push(Screen::Editor(ed)),
+        Err(err) => warn(app, "Editor", &err),
+    }
+}
+
+fn configured_editor(app: &App, path: &Path) -> Result<Editor, String> {
+    Editor::open(
         path,
         editor_tab_width(app.config.editor.tab_size),
         app.config.editor_backup,
         app.config.editor.auto_indent,
-    ) {
-        Ok(ed) => app.screens.push(Screen::Editor(ed)),
-        Err(err) => warn(app, "Editor", &err),
+    )
+}
+
+pub(crate) fn switch_to_editor(app: &mut App) {
+    let Some(Screen::Viewer(viewer)) = app.screens.last() else { return };
+    if !fs::is_file(&viewer.path) {
+        warn(app, "Editor", "The file is missing or is not a regular file.");
+        return;
+    }
+    let result = configured_editor(app, &viewer.path);
+    match result {
+        Ok(editor) => *app.screens.last_mut().unwrap() = Screen::Editor(editor),
+        Err(error) => warn(app, "Editor", &error),
+    }
+}
+
+pub(crate) fn request_editor_view(app: &mut App) {
+    let Some(Screen::Editor(editor)) = app.screens.last() else { return };
+    let present = fs::exists(&editor.path);
+    if present && !fs::is_file(&editor.path) {
+        warn(app, "Editor", "Cannot switch to a non-regular file.");
+    } else if editor.exists && !present {
+        ask(app, "editor.view.recreate", "Editor", vec!["The file is missing. Save it again?".into()],
+            &["&Save", "&Cancel"], true);
+    } else if !editor.exists && present {
+        ask(app, "editor.view", "Editor", vec!["Another file was created at this path. Save changes over it?".into()],
+            &["&Save", "&Don't save", "&Cancel"], true);
+    } else if editor.dirty && editor.exists {
+        ask(app, "editor.view", "Editor", vec!["Save changes before switching to the viewer?".into()],
+            &["&Save", "&Don't save", "&Cancel"], true);
+    } else {
+        switch_to_viewer(app, !editor.exists);
+    }
+}
+
+fn switch_to_viewer(app: &mut App, save: bool) {
+    let Some(Screen::Editor(editor)) = app.screens.last_mut() else { return };
+    if fs::exists(&editor.path) && !fs::is_file(&editor.path) {
+        warn(app, "Editor", "The path no longer refers to a regular file.");
+        return;
+    }
+    if save {
+        if let Err(error) = editor.save() {
+            warn(app, "Editor", &error);
+            return;
+        }
+    }
+    let path = editor.path.clone();
+    match configured_viewer(app, &path) {
+        Ok(viewer) => {
+            *app.screens.last_mut().unwrap() = Screen::Viewer(viewer);
+            if save { app.refresh_both(); }
+        }
+        Err(error) => warn(app, "Viewer", &error),
     }
 }
 
@@ -1579,6 +1637,8 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
         "quit" if button == 0 => finish_quit(app),
         "delete" if button == 0 => start_delete(app, false),
         "wipe" if button == 0 => start_delete(app, true),
+        "editor.view" if button <= 1 => switch_to_viewer(app, button == 0),
+        "editor.view.recreate" if button == 0 => switch_to_viewer(app, true),
         "editor.save" | "quit.editor" => {
             if button > 1 { return; }
             if button == 0 {
