@@ -1297,6 +1297,7 @@ impl AutoCompleteSettings {
 /// User-name values are Win32 `EXTENDED_NAME_FORMAT` and are not contiguous.
 #[derive(Clone, Debug)]
 pub struct InfoPanelSettings {
+    pub sections: String,
     pub show_power_status: bool,
     pub show_cd_info: bool,
     pub computer_name_format: i64,
@@ -1306,6 +1307,7 @@ pub struct InfoPanelSettings {
 impl Default for InfoPanelSettings {
     fn default() -> Self {
         Self {
+            sections: String::new(),
             show_power_status: false,
             show_cd_info: true,
             computer_name_format: COMPUTER_NAME_PHYSICAL_NETBIOS,
@@ -1317,6 +1319,7 @@ impl Default for InfoPanelSettings {
 impl InfoPanelSettings {
     pub fn load(db: &crate::configdb::ConfigDb) -> Self {
         Self {
+            sections: db.get_string(SYSTEM_KEY, "ShowStatusInfo").unwrap_or_default(),
             show_power_status: db.get_bool(PANEL_INFO_KEY, "ShowPowerStatus", false),
             show_cd_info: db.get_bool(PANEL_INFO_KEY, "ShowCDInfo", true),
             computer_name_format: db.get_i64(
@@ -1329,6 +1332,7 @@ impl InfoPanelSettings {
     }
 
     pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_string(SYSTEM_KEY, "ShowStatusInfo", &self.sections)?;
         db.set_bool(PANEL_INFO_KEY, "ShowPowerStatus", self.show_power_status)?;
         db.set_bool(PANEL_INFO_KEY, "ShowCDInfo", self.show_cd_info)?;
         db.set_i64(

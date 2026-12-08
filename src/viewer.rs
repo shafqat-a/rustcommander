@@ -6,10 +6,13 @@ use crate::keys::{BaseKey, Key};
 use crate::platform::fs;
 
 /// Far's default `ZeroChar` (`·`) when `Visible0x00` is set. A clear flag draws a space.
+const PREVIEW_PAGE: u64 = 2 * 1024 * 1024;
 const VISIBLE_NUL: char = '\u{00B7}';
 
 #[derive(Clone, Debug)]
 pub struct Viewer {
+    snapshot: Option<std::sync::Arc<[u8]>>,
+    snapshot_offset: u64,
     pub path: PathBuf,
     pub size: u64,
     pub lines: Vec<String>,
@@ -66,7 +69,29 @@ impl Viewer {
         visible_0x00: bool,
     ) -> Result<Self, String> {
         let size = fs::file_len(path).map_err(|e| e.to_string())?;
-        let mut v = Self {
+        let mut v = Self::new(path, size, wrap, tab_size, visible_0x00);
+        v.load_text()?;
+        Ok(v)
+    }
+
+    pub(crate) fn preview(
+        path: &Path,
+        wrap: bool,
+        tab_size: i64,
+        visible: bool,
+    ) -> Result<Self, String> {
+        let (bytes, size) = fs::read_preview(path, 0, PREVIEW_PAGE).map_err(|e| e.to_string())?;
+        let mut v = Self::new(path, size, wrap, tab_size, visible);
+        v.hex = bytes.iter().take(4096).any(|&b| b == 0);
+        v.cache_window(0, bytes);
+        v.load_text()?;
+        Ok(v)
+    }
+
+    fn new(path: &Path, size: u64, wrap: bool, tab_size: i64, visible_0x00: bool) -> Self {
+        Self {
+            snapshot: None,
+            snapshot_offset: 0,
             path: path.to_path_buf(),
             size,
             lines: Vec::new(),
@@ -81,13 +106,17 @@ impl Viewer {
             search: String::new(),
             encoding: Encoding::Utf8,
             status: String::new(),
-        };
-        v.load_text()?;
-        Ok(v)
+        }
     }
 
     pub fn load_text(&mut self) -> Result<(), String> {
-        let bytes = fs::read_bytes(&self.path).map_err(|e| e.to_string())?;
+        let owned;
+        let bytes = if let Some(source) = &self.snapshot {
+            source.as_ref()
+        } else {
+            owned = fs::read_bytes(&self.path).map_err(|e| e.to_string())?;
+            &owned
+        };
         let text = match self.encoding {
             Encoding::Utf8 => String::from_utf8_lossy(&bytes).into_owned(),
             Encoding::Latin1 => bytes.iter().map(|b| *b as char).collect(),
@@ -98,15 +127,95 @@ impl Viewer {
             .split('\n')
             .map(|l| expand_line(l.trim_end_matches('\r'), tab_size, visible_0x00))
             .collect();
+        if self.snapshot.is_some() && self.preview_end() < self.size && bytes.last() == Some(&b'\n')
+        {
+            self.lines.pop();
+        }
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
-        self.truncated = false;
         Ok(())
+    }
+
+    fn cache_window(&mut self, offset: u64, mut bytes: Vec<u8>) {
+        if !self.hex && offset + (bytes.len() as u64) < self.size {
+            if let Some(i) = bytes.iter().rposition(|&b| b == b'\n') {
+                bytes.truncate(i + 1);
+            }
+        }
+        self.snapshot_offset = offset;
+        self.snapshot = Some(bytes.into());
+    }
+
+    fn preview_end(&self) -> u64 {
+        self.snapshot_offset + self.snapshot.as_ref().map_or(0, |b| b.len()) as u64
+    }
+
+    fn preview_window(&mut self, offset: u64, length: u64) -> Result<(), String> {
+        let (bytes, size) =
+            fs::read_preview(&self.path, offset, length).map_err(|e| e.to_string())?;
+        self.size = size;
+        self.cache_window(offset.min(size), bytes);
+        self.load_text()
+    }
+
+    /// Scroll across the cached page boundary without loading the entire file.
+    fn page_preview(&mut self, key: Key, rows: usize) -> Result<bool, String> {
+        let Some(bytes) = self.snapshot.as_ref() else {
+            return Ok(false);
+        };
+        if key.ctrl || key.shift || key.alt {
+            return Ok(false);
+        }
+        let start = self.snapshot_offset;
+        let end = start + bytes.len() as u64;
+        use BaseKey::*;
+        if self.hex {
+            let mut offset = self.hex_offset;
+            match key.base {
+                End => offset = self.size.saturating_sub(rows as u64 * 16),
+                Home => offset = 0,
+                Up => offset = offset.saturating_sub(16),
+                Down => offset = offset.saturating_add(16),
+                PageUp => offset = offset.saturating_sub(rows as u64 * 16),
+                PageDown => offset = offset.saturating_add(rows as u64 * 16),
+                _ => return Ok(false),
+            }
+            offset = offset.min(self.size.saturating_sub(1)) & !15;
+            if offset < start || offset.saturating_add(rows as u64 * 16).min(self.size) > end {
+                self.preview_window(offset, PREVIEW_PAGE)?;
+            }
+            self.hex_offset = offset;
+            return Ok(true);
+        }
+        match key.base {
+            End if end < self.size => {
+                self.preview_window(self.size.saturating_sub(PREVIEW_PAGE), PREVIEW_PAGE)?
+            }
+            Home if start > 0 => self.preview_window(0, PREVIEW_PAGE)?,
+            Down | PageDown if self.top + rows >= self.lines.len() && end < self.size => {
+                self.preview_window(end, PREVIEW_PAGE)?;
+                self.top = 0;
+                return Ok(true);
+            }
+            Up | PageUp if self.top == 0 && start > 0 => {
+                let previous = start.saturating_sub(PREVIEW_PAGE);
+                self.preview_window(previous, start - previous)?;
+                self.top = self.lines.len().saturating_sub(rows);
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
     }
 
     pub fn on_key(&mut self, key: Key, rows: usize) -> ViewerOut {
         let rows = rows.max(1);
+        match self.page_preview(key, rows) {
+            Ok(true) => return ViewerOut::Stay,
+            Err(e) => return ViewerOut::Message(e),
+            Ok(false) => {}
+        }
         match (key.ctrl, key.alt, key.shift, key.base) {
             (false, false, false, BaseKey::Esc)
             | (false, false, false, BaseKey::F(3))
@@ -118,6 +227,9 @@ impl Viewer {
             }
             (false, false, false, BaseKey::F(4)) => {
                 self.hex = !self.hex;
+                if self.snapshot.is_some() {
+                    self.hex_offset = self.snapshot_offset;
+                }
                 ViewerOut::Stay
             }
             (false, false, false, BaseKey::F(6)) => ViewerOut::Edit,
@@ -201,6 +313,46 @@ impl Viewer {
                 return true;
             }
         }
+        if self.snapshot.is_some() && (self.snapshot_offset != 0 || self.preview_end() < self.size)
+        {
+            let original = (self.snapshot_offset, self.top);
+            let mut next = self.preview_end();
+            let mut wrapped = false;
+            loop {
+                if next >= self.size {
+                    if wrapped {
+                        break;
+                    }
+                    next = 0;
+                    wrapped = true;
+                }
+                if wrapped && next >= original.0 {
+                    break;
+                }
+                if let Err(error) = self.preview_window(next, PREVIEW_PAGE) {
+                    self.status = error;
+                    break;
+                }
+                if let Some(hit) = self
+                    .lines
+                    .iter()
+                    .position(|line| line.to_ascii_lowercase().contains(&needle))
+                {
+                    self.top = hit;
+                    return true;
+                }
+                let end = self.preview_end();
+                if end <= next {
+                    break;
+                }
+                next = end;
+            }
+            if let Err(error) = self.preview_window(original.0, PREVIEW_PAGE) {
+                self.status = error;
+                return false;
+            }
+            self.top = original.1.min(self.lines.len().saturating_sub(1));
+        }
         for (i, line) in self.lines.iter().enumerate().take(start) {
             if line.to_ascii_lowercase().contains(&needle) {
                 self.top = i;
@@ -212,9 +364,27 @@ impl Viewer {
 
     pub fn goto_line(&mut self, line: usize) {
         self.hex = false;
-        self.top = line
-            .saturating_sub(1)
-            .min(self.lines.len().saturating_sub(1));
+        let mut target = line.saturating_sub(1);
+        if self.snapshot.is_some() {
+            if self.snapshot_offset > 0 {
+                if let Err(error) = self.preview_window(0, PREVIEW_PAGE) {
+                    self.status = error;
+                    return;
+                }
+            }
+            while target >= self.lines.len() && self.preview_end() < self.size {
+                target -= self.lines.len();
+                let next = self.preview_end();
+                if let Err(error) = self.preview_window(next, PREVIEW_PAGE) {
+                    self.status = error;
+                    break;
+                }
+                if self.preview_end() <= next {
+                    break;
+                }
+            }
+        }
+        self.top = target.min(self.lines.len().saturating_sub(1));
     }
 
     pub fn hex_lines(&self, rows: usize) -> Vec<String> {
@@ -224,7 +394,18 @@ impl Viewer {
             if off >= self.size && self.size > 0 && off > 0 {
                 break;
             }
-            let chunk = fs::read_bytes_at(&self.path, off, 16).unwrap_or_default();
+            let owned;
+            let chunk = if let Some(source) = &self.snapshot {
+                let start = off
+                    .checked_sub(self.snapshot_offset)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .unwrap_or(source.len())
+                    .min(source.len());
+                &source[start..source.len().min(start.saturating_add(16))]
+            } else {
+                owned = fs::read_bytes_at(&self.path, off, 16).unwrap_or_default();
+                &owned
+            };
             if chunk.is_empty() && off > 0 {
                 break;
             }

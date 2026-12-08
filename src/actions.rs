@@ -314,7 +314,7 @@ pub fn view(app: &mut App) {
     open_viewer(app, &entry.info.path);
 }
 
-fn open_viewer(app: &mut App, path: &Path) {
+pub(crate) fn open_viewer(app: &mut App, path: &Path) {
     match configured_viewer(app, path) {
         Ok(v) => {
             app.remember_view(path);
@@ -1256,6 +1256,12 @@ pub fn on_done(app: &mut App, done: Done) {
 
 fn on_pick(app: &mut App, menu: &str, item: &str) {
     match menu {
+        "panel.info.sections" => {
+            let (mode,index)=match item.split_once(':') {
+                Some(("+",id))=>(Some(true),id),Some(("-",id))=>(Some(false),id),_=>(None,item)
+            };
+            crate::auxpanel::set_section(app,index,mode);
+        }
         "sort" => sort_pick(app, item),
         "drive.left" => open_on_side(app, SideId::Left, PathBuf::from(item)),
         "drive.right" => open_on_side(app, SideId::Right, PathBuf::from(item)),
@@ -1878,7 +1884,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             if let Some(n) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
                 if let Some(Screen::Viewer(v)) = app.screens.last_mut() {
                     v.goto_line(n);
-                }
+                } else if let Some(v)=&mut app.active_side_mut().auxiliary.viewer {v.goto_line(n);}
             }
         }
         "search" => {
@@ -1897,6 +1903,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 Some(Screen::Help(h)) => {
                     let _ = h;
                 }
+                None => if let Some(v)=&mut app.active_side_mut().auxiliary.viewer {v.search=text;v.search_next();},
                 _ => {}
             }
         }

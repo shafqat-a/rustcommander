@@ -3985,20 +3985,20 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `PowerListener`
 - [ ] `InfoList::~InfoList`
 - [ ] `InfoList::Update`
-- [ ] `InfoList::GetTitle`
+- [x] `InfoList::GetTitle`
 - [ ] `InfoList::DrawTitle`
 - [ ] `InfoList::DisplayObject`
 - [ ] `SetScreen`
 - [ ] `os::GetUserNameEx`
 - [ ] `SetPosition`
 - [ ] `InfoList::VMProcess`
-- [ ] `InfoList::SelectShowMode`
+- [x] `InfoList::SelectShowMode`
 - [ ] `Run`
 - [ ] `InfoList::ProcessKey`
 - [ ] `InfoList::ProcessMouse`
 - [ ] `InfoList::PrintText`
 - [ ] `InfoList::PrintInfo`
-- [ ] `InfoList::ShowDirDescription`
+- [x] `InfoList::ShowDirDescription`
 - [ ] `InfoList::ShowPluginDescription`
 - [ ] `InfoList::CloseFile`
 - [ ] `InfoList::OpenDizFile`
@@ -4007,7 +4007,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `InfoList::DynamicUpdateKeyBar`
 - [ ] `std::move`
 - [ ] `InfoList::power_listener::~power_listener`
-- [ ] `InfoList::GetViewer`
+- [x] `InfoList::GetViewer`
 - [ ] `InfoList::GetById`
 
 ## `old/far/interf.cpp`
@@ -6221,7 +6221,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `SetScreen`
 - [ ] `far::format`
 - [ ] `std::ranges::fold_left`
-- [ ] `QuickView::GetViewer`
+- [x] `QuickView::GetViewer`
 - [ ] `QuickView::VMProcess`
 - [ ] `QuickView::ProcessKey`
 - [ ] `QuickView::ProcessMouse`

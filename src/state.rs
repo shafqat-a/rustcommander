@@ -81,8 +81,7 @@ pub struct Side {
     pub files: FileList,
     pub view: PanelView,
     pub visible: bool,
-    pub info_scroll: usize,
-    pub quick_scroll: usize,
+    pub auxiliary: crate::auxpanel::PanelContent,
     pub tree: TreePanel,
     pub procs: ProcList,
 }
@@ -94,8 +93,7 @@ impl Side {
             files: FileList::open(Place::Dir(path), opt, mode),
             view: PanelView::Files,
             visible: true,
-            info_scroll: 0,
-            quick_scroll: 0,
+            auxiliary: Default::default(),
             tree,
             procs: ProcList {
                 rows: Vec::new(),

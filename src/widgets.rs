@@ -82,6 +82,13 @@ impl VMenu {
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        if self.id=="panel.info.sections" && !key.ctrl && !key.alt {
+            if let BaseKey::Char(c @ ('+'|'-'|'*'))=key.base {
+                if let Some(item)=self.items.get(self.cursor).filter(|i|!i.disabled) {
+                    return WidgetOut::Done(Done::Pick{menu:self.id.clone(),item:if c=='*' {item.id.clone()} else {format!("{c}:{}",item.id)}});
+                }
+            }
+        }
         if self.filter_editor.is_some() {
             if let Some(cmd) = crate::filtermenu::from_key(key) {
                 return WidgetOut::Done(Done::Filter(cmd));
