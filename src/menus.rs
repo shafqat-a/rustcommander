@@ -286,9 +286,8 @@ pub fn screen_menu(app: &App) -> VMenu {
     for (i, screen) in app.screens.iter().enumerate() {
         let accelerator = char::from_digit((i + 1) as u32, 36)
             .map(|c| format!("&{}  ", c.to_ascii_uppercase())).unwrap_or_default();
-        let mark = if matches!(screen, crate::state::Screen::Editor(e) if e.dirty) { "*" } else { "" };
         let title = screen.title().replace('&', "&&");
-        items.push(VItem::item(&format!("screen.{i}"), &format!("{accelerator}{mark}{title}"), ""));
+        items.push(VItem::item(&format!("screen.{i}"), &format!("{accelerator}{title}"), ""));
     }
     let mut menu = VMenu::new("screens", "Screens", items);
     menu.cursor = app.screens.current_index().map_or(0, |i| i + 1);

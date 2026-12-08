@@ -40,7 +40,7 @@ pub fn on_input(app: &mut App, input: Input) {
         Input::Key(key) => on_key(app, key),
     }
     crate::tree::sync_panels(app);
-    if editing && app.screens.is_empty() { crate::auxpanel::invalidate(app); }
+    if editing && app.screens.last().is_none() { crate::auxpanel::invalidate(app); }
     crate::auxpanel::refresh(app);
 }
 
@@ -1437,7 +1437,7 @@ mod screen_switch_tests {
         press(&mut app, BaseKey::F(12));
         let Modal::List(menu) = app.modal.last().unwrap() else { panic!("expected window menu") };
         assert_eq!(menu.items.len(), 2);
-        assert!(menu.items[1].label.contains('*'));
+        assert_eq!(menu.items[1].label.matches('*').count(), 1);
         press(&mut app, BaseKey::End);
         press(&mut app, BaseKey::Enter);
         on_input(&mut app, Input::Paste("two ".into()));
