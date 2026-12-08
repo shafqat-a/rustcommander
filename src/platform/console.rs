@@ -168,7 +168,7 @@ fn map_mouse(mouse: MouseEvent) -> Option<crate::keys::Mouse> {
         MouseEventKind::Down(btn) => MouseKind::Down(map_button(btn)),
         MouseEventKind::Up(btn) => MouseKind::Up(map_button(btn)),
         MouseEventKind::Drag(btn) => MouseKind::Drag(map_button(btn)),
-        MouseEventKind::Moved => return None,
+        MouseEventKind::Moved => MouseKind::Moved,
         MouseEventKind::ScrollDown => MouseKind::ScrollDown,
         MouseEventKind::ScrollUp => MouseKind::ScrollUp,
         MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => return None,

@@ -430,56 +430,189 @@ pub struct HTab {
 
 #[derive(Clone, Debug)]
 pub struct HMenu {
+    pub right_active: bool,
+    pub submenu_open: bool,
+    pub(crate) first_visible: usize,
+    pub(crate) pressed: Option<(crate::keys::MouseButton, usize, usize)>,
     pub tabs: Vec<HTab>,
     pub current: usize,
 }
 
 impl HMenu {
+    pub fn tab_start(&self, index: usize) -> u16 {
+        use unicode_width::UnicodeWidthStr;
+        self.tabs.iter().take(index).fold(2, |x, tab| {
+            x + 4 + UnicodeWidthStr::width(strip_hotkey(&tab.title).as_str()) as u16
+        })
+    }
+
+    pub fn submenu_rect(&self, area: ratatui::layout::Rect) -> Option<ratatui::layout::Rect> {
+        use unicode_width::UnicodeWidthStr;
+        if !self.submenu_open || area.width < 4 || area.height < 4 {
+            return None;
+        }
+        let tab = self.tabs.get(self.current)?;
+        let width = tab
+            .items
+            .iter()
+            .map(|it| strip_hotkey(&it.label).width() + it.accel.width() + 6)
+            .max()
+            .unwrap_or(0)
+            .max(24)
+            .min(usize::from(area.width)) as u16;
+        let x = self.tab_start(self.current).min(area.width - width);
+        let height = (tab.items.len() as u16 + 2).min(area.height - 1);
+        Some(ratatui::layout::Rect::new(
+            area.x + x,
+            area.y + 1,
+            width,
+            height,
+        ))
+    }
+
+    pub fn first_row(&self, height: u16) -> usize {
+        let cursor = self.tabs[self.current].cursor;
+        self.first_visible
+            .min(cursor)
+            .max(cursor.saturating_sub(usize::from(height.saturating_sub(3))))
+    }
+
+    pub fn on_mouse(
+        &mut self,
+        mouse: crate::keys::Mouse,
+        area: ratatui::layout::Rect,
+    ) -> WidgetOut {
+        use crate::keys::{MouseButton, MouseKind};
+        let down = matches!(
+            mouse.kind,
+            MouseKind::Down(MouseButton::Left | MouseButton::Right)
+        );
+        let tracking = matches!(mouse.kind, MouseKind::Moved | MouseKind::Drag(_));
+        if mouse.y == area.y && (down || tracking) {
+            self.first_visible = 0;
+            self.current = (0..self.tabs.len())
+                .rev()
+                .find(|&i| mouse.x >= area.x + self.tab_start(i))
+                .unwrap_or(0);
+            self.submenu_open = true;
+            self.pressed = None;
+            return WidgetOut::Stay;
+        }
+        if let Some(rect) = self.submenu_rect(area) {
+            if rect.contains((mouse.x, mouse.y).into()) {
+                if mouse.x <= rect.x
+                    || mouse.x >= rect.right() - 1
+                    || mouse.y <= rect.y
+                    || mouse.y >= rect.bottom() - 1
+                {
+                    self.pressed = None;
+                    return WidgetOut::Stay;
+                }
+                self.first_visible = self.first_row(rect.height);
+                let row = self.first_visible + usize::from(mouse.y - rect.y - 1);
+                let tab = &mut self.tabs[self.current];
+                if tab
+                    .items
+                    .get(row)
+                    .is_some_and(|item| !item.disabled && !item.separator)
+                {
+                    match mouse.kind {
+                        MouseKind::Down(btn @ (MouseButton::Left | MouseButton::Right)) => {
+                            tab.cursor = row;
+                            self.pressed = Some((btn, self.current, row));
+                        }
+                        MouseKind::Up(btn)
+                            if self.pressed.take() == Some((btn, self.current, row)) =>
+                        {
+                            return self.activate();
+                        }
+                        MouseKind::Moved | MouseKind::Drag(_) => tab.cursor = row,
+                        MouseKind::ScrollUp => self.move_item(-1),
+                        MouseKind::ScrollDown => self.move_item(1),
+                        _ => {}
+                    }
+                } else {
+                    self.pressed = None;
+                }
+                return WidgetOut::Stay;
+            }
+        }
+        self.pressed = None;
+        if down {
+            WidgetOut::Cancel
+        } else {
+            WidgetOut::Stay
+        }
+    }
+
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
-        match (key.ctrl, key.alt, key.shift, key.base) {
-            (_, _, _, BaseKey::Esc) if !key.ctrl => WidgetOut::Cancel,
-            (_, _, _, BaseKey::Left) => {
+        self.pressed = None;
+        let last = self.tabs.len().saturating_sub(1);
+        let previous = self.current;
+        match key.base {
+            BaseKey::Esc | BaseKey::F(10) if !key.ctrl => {
+                if !self.submenu_open {
+                    return WidgetOut::Cancel;
+                }
+                self.submenu_open = false;
+            }
+            BaseKey::Left => {
                 self.current = if self.current == 0 {
-                    self.tabs.len().saturating_sub(1)
+                    last
                 } else {
                     self.current - 1
+                }
+            }
+            BaseKey::Right => self.current = (self.current + 1) % self.tabs.len().max(1),
+            BaseKey::Tab => {
+                self.current = if self.current == 0 || (self.current != last && !self.right_active)
+                {
+                    last
+                } else {
+                    0
                 };
-                WidgetOut::Stay
             }
-            (_, _, _, BaseKey::Right) => {
-                self.current = (self.current + 1) % self.tabs.len().max(1);
-                WidgetOut::Stay
+            BaseKey::Home if !self.submenu_open => self.current = 0,
+            BaseKey::End if !self.submenu_open => self.current = last,
+            BaseKey::Up | BaseKey::Down | BaseKey::Enter if !self.submenu_open => {
+                self.submenu_open = true
             }
-            (_, _, _, BaseKey::Up) => {
-                self.move_item(-1);
-                WidgetOut::Stay
-            }
-            (_, _, _, BaseKey::Down) => {
+            BaseKey::Up => self.move_item(-1),
+            BaseKey::Down => self.move_item(1),
+            BaseKey::Home => {
+                self.tabs[self.current].cursor =
+                    self.tabs[self.current].items.len().saturating_sub(1);
                 self.move_item(1);
-                WidgetOut::Stay
             }
-            (_, _, _, BaseKey::Enter) => self.activate(),
-            (_, _, _, BaseKey::Char(c)) => {
+            BaseKey::End => {
+                self.tabs[self.current].cursor = 0;
+                self.move_item(-1);
+            }
+            BaseKey::Enter => return self.activate(),
+            BaseKey::Char(c) => {
                 let want = c.to_ascii_lowercase();
-                if let Some(tab) = self.tabs.get(self.current) {
-                    if let Some(i) = tab.items.iter().position(|it| {
+                if self.submenu_open {
+                    if let Some(i) = self.tabs[self.current].items.iter().position(|it| {
                         hotkey_char(&it.label) == Some(want) && !it.disabled && !it.separator
                     }) {
                         self.tabs[self.current].cursor = i;
                         return self.activate();
                     }
-                }
-                if let Some(i) = self
+                } else if let Some(i) = self
                     .tabs
                     .iter()
-                    .position(|t| hotkey_char(&t.title) == Some(want))
+                    .position(|tab| hotkey_char(&tab.title) == Some(want))
                 {
                     self.current = i;
+                    self.submenu_open = true;
                 }
-                WidgetOut::Stay
             }
-            _ => WidgetOut::Stay,
+            _ => {}
         }
+        if previous != self.current {
+            self.first_visible = 0;
+        }
+        WidgetOut::Stay
     }
 
     fn move_item(&mut self, dir: isize) {

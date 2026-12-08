@@ -114,10 +114,10 @@ fn twelve_wide_buttons_cover_the_painted_surface_and_modals_capture_mouse() {
         for pair in cells.windows(2) {
             assert_eq!(pair[0].end, pair[1].start);
         }
-        actions::menu_bar(app);
+        app.modal.push(Modal::List(crate::menus::sort_menu(app)));
         mouse(app, 0, MouseKind::Down(MouseButton::Left));
         mouse(app, 0, MouseKind::Up(MouseButton::Left));
-        assert!(matches!(app.modal.last(), Some(Modal::Menu(_))));
+        assert!(matches!(app.modal.last(), Some(Modal::List(_))));
         assert!(app.screens.is_empty());
     });
 }

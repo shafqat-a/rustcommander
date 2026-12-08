@@ -23,6 +23,25 @@ pub fn menu_bar(app: &mut App) {
     app.modal.push(Modal::Menu(menus::main_menu(app)));
 }
 
+pub fn last_menu_bar(app: &mut App) {
+    let mut menu = menus::main_menu(app);
+    if let Some(id) = &app.last_menu {
+        for (i, tab) in menu.tabs.iter_mut().enumerate() {
+            if let Some(row) = tab
+                .items
+                .iter()
+                .position(|item| &item.id == id && !item.disabled)
+            {
+                menu.current = i;
+                tab.cursor = row;
+                break;
+            }
+        }
+    }
+    menu.submenu_open = true;
+    app.modal.push(Modal::Menu(menu));
+}
+
 fn save_panel_mode_and_refresh(
     app: &mut App,
     db: &crate::configdb::ConfigDb,
@@ -132,7 +151,6 @@ mod mode_live_tests {
 }
 
 pub fn run_menu(app: &mut App, id: &str) {
-    app.last_menu = Some(id.to_string());
     // Tree file operations need their own source adapter before starting host jobs.
     if app.active_side().view == PanelView::Tree && matches!(id,
         "copy" | "move" | "delete" | "wipe" | "link" | "mkdir" | "add" | "extract" |
@@ -266,10 +284,7 @@ fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
         "info" => app.side_mut(side).view = PanelView::Info,
         "tree" => open_tree(app, side),
         "quick" => app.side_mut(side).view = PanelView::Quick,
-        "sort" => {
-            app.active = side;
-            app.modal.push(Modal::List(menus::sort_menu(app)));
-        }
+        "sort" => open_sort_for(app, side),
         "longnames" => {
             let files = &mut app.side_mut(side).files;
             files.opt.short_names = !files.opt.short_names;
@@ -1242,7 +1257,10 @@ fn finish_quit(app: &mut App) {
 
 pub fn on_done(app: &mut App, done: Done) {
     match done {
-        Done::Menu { id } => run_menu(app, &id),
+        Done::Menu { id } => {
+            app.last_menu = Some(id.clone());
+            run_menu(app, &id);
+        }
         Done::Pick { menu, item } => on_pick(app, &menu, &item),
         Done::Ask { id, button } => on_ask(app, &id, button),
         Done::Mask { cmd } => mask_group_command(app, cmd),
@@ -1287,7 +1305,9 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             };
             crate::auxpanel::set_section(app, index, mode);
         }
-        "sort" => sort_pick(app, item),
+        "sort" => sort_pick(app, app.active, item),
+        "sort.left" => sort_pick(app, SideId::Left, item),
+        "sort.right" => sort_pick(app, SideId::Right, item),
         "drive.left" => open_on_side(app, SideId::Left, PathBuf::from(item)),
         "drive.right" => open_on_side(app, SideId::Right, PathBuf::from(item)),
         "history.cmd" => {
@@ -1410,7 +1430,17 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
     }
 }
 
-fn sort_pick(app: &mut App, item: &str) {
+pub fn open_sort_for(app: &mut App, side: SideId) {
+    let mut menu = menus::sort_menu_for(app, side);
+    menu.id = match side {
+        SideId::Left => "sort.left",
+        SideId::Right => "sort.right",
+    }
+    .into();
+    app.modal.push(Modal::List(menu));
+}
+
+fn sort_pick(app: &mut App, side: SideId, item: &str) {
     let mode = match item {
         "name" => Some(SortBy::Name), "nameonly" => Some(SortBy::NameOnly),
         "ext" => Some(SortBy::Ext), "write" => Some(SortBy::Write),
@@ -1421,22 +1451,25 @@ fn sort_pick(app: &mut App, item: &str) {
         "links" => Some(SortBy::Links), "streams" => Some(SortBy::Streams),
         "streamssize" => Some(SortBy::StreamsSize), _ => None,
     };
-    if let Some(mode) = mode { app.set_sort(mode); return; }
+    if let Some(mode) = mode {
+        app.set_panel_sort(side, mode);
+        return;
+    }
     match item {
         "reverse" => {
-            let files = &mut app.active_side_mut().files;
+            let files = &mut app.side_mut(side).files;
             files.change_sort_order(!files.opt.reverse);
         }
         "dirs" => {
-            let files = &mut app.active_side_mut().files;
+            let files = &mut app.side_mut(side).files;
             files.change_directories_first(!files.opt.dirs_first);
         }
         "selected" => {
-            let files = &mut app.active_side_mut().files;
+            let files = &mut app.side_mut(side).files;
             files.set_selected_first_mode(!files.opt.selected_first);
         }
         "groups" => {
-            let files = &mut app.active_side_mut().files;
+            let files = &mut app.side_mut(side).files;
             files.opt.group_sort = !files.opt.group_sort;
             files.rebuild_view();
         }

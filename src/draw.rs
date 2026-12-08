@@ -28,8 +28,9 @@ pub fn layout(app: &App, area: Rect) -> Regions {
     };
     let key_h = u16::from(show_keybar && area.height > 3);
     let cmd_y = area.height.saturating_sub(key_h + 1);
+    let menu_h = u16::from(app.config.interface.show_menu_bar);
     let max_gap = area.height.saturating_sub(8);
-    let [left_h, right_h] = app.config.height_decrements.map(|gap| cmd_y.saturating_sub(gap.min(max_gap)));
+    let [left_h, right_h] = app.config.height_decrements.map(|gap| cmd_y.saturating_sub(gap.min(max_gap) + menu_h));
     let left_w = (i32::from(area.width.div_ceil(2)) - app.width_decrement(area.width)) as u16;
     let left_wants_full = app.left.visible
         && app.left.view == PanelView::Files
@@ -42,7 +43,7 @@ pub fn layout(app: &App, area: Rect) -> Regions {
     let left = if app.left.visible && !right_full && left_h > 0 && left_w > 0 {
         Some(Rect {
             x: area.x,
-            y: area.y,
+            y: area.y + menu_h,
             width: if left_full { area.width } else { left_w },
             height: left_h,
         })
@@ -53,7 +54,7 @@ pub fn layout(app: &App, area: Rect) -> Regions {
         if app.right.visible && !left_full && right_h > 0 && (right_full || left_w < area.width) {
             Some(Rect {
                 x: if right_full { area.x } else { area.x + left_w },
-                y: area.y,
+                y: area.y + menu_h,
                 width: if right_full {
                     area.width
                 } else {
@@ -101,6 +102,12 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
     let regions = layout(app, area);
+    if app.config.interface.show_menu_bar {
+        let titles = crate::menus::bar_titles().map(|title| interf::strip_hotkey(&title));
+        let text = format!("    {}", titles.join("    "));
+        let row = pad_fit(&text, area.width as usize, false);
+        interf::put_clip(buf, area.x, area.y, area.width, &row, pal.hmenu);
+    }
     if let Some(rect) = regions.left {
         draw_side(app, &app.left, SideId::Left, rect, buf, &pal);
     }
@@ -765,8 +772,11 @@ fn draw_hmenu(menu: &HMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
         },
         pal.hmenu,
     );
-    let mut x = area.x + 1;
     for (i, tab) in menu.tabs.iter().enumerate() {
+        let x = area.x + menu.tab_start(i);
+        if x >= area.right() {
+            break;
+        }
         let style = if i == menu.current {
             pal.hmenu_sel
         } else {
@@ -777,34 +787,21 @@ fn draw_hmenu(menu: &HMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
         } else {
             pal.hmenu_hot
         };
-        let label = format!(" {} ", tab.title);
-        let drawn = interf::put_hotkey(buf, x, area.y, 40, &label, style, hot);
-        x = drawn + 1;
+        let label = format!("  {}  ", tab.title);
+        interf::put_hotkey(buf, x, area.y, area.right() - x, &label, style, hot);
     }
-    let Some(tab) = menu.tabs.get(menu.current) else {
+    let Some(rect) = menu.submenu_rect(area) else {
         return;
     };
-    let mut width = 24u16;
-    for item in &tab.items {
-        let w = UnicodeWidthStr::width(item.label.as_str())
-            + UnicodeWidthStr::width(item.accel.as_str())
-            + 6;
-        width = width.max(w as u16);
-    }
-    width = width.min(area.width.saturating_sub(2));
-    let height = (tab.items.len() as u16 + 2).min(area.height.saturating_sub(2));
-    let dx = (menu.current as u16 * 12).min(area.width.saturating_sub(width));
-    let rect = Rect {
-        x: area.x + dx,
-        y: area.y + 1,
-        width,
-        height,
-    };
+    let tab = &menu.tabs[menu.current];
+    let height = rect.height;
+    let first = menu.first_row(height);
     interf::fill(buf, rect, pal.hmenu);
     interf::box_single(buf, rect, pal.menu_box);
     for (i, item) in tab
         .items
         .iter()
+        .skip(first)
         .take(height.saturating_sub(2) as usize)
         .enumerate()
     {
@@ -819,7 +816,7 @@ fn draw_hmenu(menu: &HMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
             );
             continue;
         }
-        let selected = i == tab.cursor;
+        let selected = first + i == tab.cursor;
         let style = if selected { pal.hmenu_sel } else { pal.hmenu };
         let hot = if selected {
             pal.hmenu_hot_sel

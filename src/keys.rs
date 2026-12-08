@@ -92,6 +92,7 @@ pub struct Mouse {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseKind {
+    Moved,
     Down(MouseButton),
     Up(MouseButton),
     Drag(MouseButton),

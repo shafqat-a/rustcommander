@@ -79,6 +79,11 @@ fn on_key(app: &mut App, key: Key) {
     }
 
     if !app.modal.is_empty() {
+        if let Some(Modal::Menu(menu)) = app.modal.last_mut() {
+            if let Some(rect) = menu.submenu_rect(Rect::new(0, 0, app.cols, app.rows)) {
+                menu.first_visible = menu.first_row(rect.height);
+            }
+        }
         let out = app
             .modal
             .last_mut()
@@ -400,11 +405,7 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, false, BaseKey::F(9)) => actions::menu_bar(app),
         (false, false, true, BaseKey::F(9)) => actions::run_menu(app, "save"),
         (false, false, false, BaseKey::F(10)) => actions::quit_ask(app),
-        (false, false, true, BaseKey::F(10)) => {
-            if let Some(id) = app.last_menu.clone() {
-                actions::run_menu(app, &id);
-            }
-        }
+        (false, false, true, BaseKey::F(10)) => actions::last_menu_bar(app),
         (false, false, false, BaseKey::F(11)) => actions::run_menu(app, "plugins"),
         (false, false, false, BaseKey::F(12)) => actions::run_menu(app, "screens"),
         (false, true, false, BaseKey::F(1)) => app
@@ -891,25 +892,49 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
     let regions = draw::layout(app, area);
     if !app.modal.is_empty() && !matches!(app.modal.last(), Some(Modal::Folder(_))) {
         app.pressed_keybar = None;
+        if let Some(Modal::Menu(menu)) = app.modal.last_mut() {
+            match menu.on_mouse(mouse, area) {
+                WidgetOut::Stay => {}
+                WidgetOut::Cancel => {
+                    app.modal.pop();
+                }
+                WidgetOut::Done(done) => {
+                    app.modal.pop();
+                    actions::on_done(app, done);
+                }
+            }
+        }
         return;
     }
     let hit = regions.keybar.filter(|r| in_rect(mouse, *r)).and_then(|r| {
         let x = mouse.x - r.x;
-        crate::keys::keybar::cells(r.width).into_iter()
+        crate::keys::keybar::cells(r.width)
+            .into_iter()
             .find(|cell| x >= cell.start && x < cell.end)
             .map(|cell| cell.number)
     });
     match mouse.kind {
         MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) => {
-            app.pressed_keybar = hit.map(|n| (button, Key {
-                base: BaseKey::F(n), ctrl: mouse.ctrl, alt: mouse.alt || button == MouseButton::Right,
-                shift: mouse.shift,
-            }));
-            if hit.is_some() { return; }
+            app.pressed_keybar = hit.map(|n| {
+                (
+                    button,
+                    Key {
+                        base: BaseKey::F(n),
+                        ctrl: mouse.ctrl,
+                        alt: mouse.alt || button == MouseButton::Right,
+                        shift: mouse.shift,
+                    },
+                )
+            });
+            if hit.is_some() {
+                return;
+            }
         }
         MouseKind::Up(button) => {
             if let Some((pressed, key)) = app.pressed_keybar.take() {
-                if pressed == button && hit == key.f() { on_key(app, key); }
+                if pressed == button && hit == key.f() {
+                    on_key(app, key);
+                }
             }
             return;
         }
@@ -917,6 +942,52 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         _ => {}
     }
     if crate::tree::picker_mouse(app, mouse) || app.screens.last().is_some() || hit.is_some() { return; }
+    if let MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) = mouse.kind {
+        let header = u16::from(app.config.panel.column_titles);
+        for (id, rect) in [(SideId::Left, regions.left), (SideId::Right, regions.right)] {
+            let Some(rect) = rect else { continue };
+            if app.config.panel.sort_mode
+                && app.side(id).view == PanelView::Files
+                && mouse.y == rect.y + header
+                && mouse.x > rect.x
+                && mouse.x < rect.x + 2 + header
+            {
+                if button == MouseButton::Left {
+                    app.modal.push(Modal::List(crate::menus::drive_menu(id)));
+                } else {
+                    actions::open_sort_for(app, id);
+                }
+                return;
+            }
+        }
+    }
+    if mouse.kind == MouseKind::Down(MouseButton::Middle) {
+        on_key(
+            app,
+            Key {
+                base: BaseKey::Enter,
+                ctrl: mouse.ctrl,
+                alt: mouse.alt,
+                shift: mouse.shift,
+            },
+        );
+        return;
+    }
+    if mouse.y == 0
+        && matches!(
+            mouse.kind,
+            MouseKind::Down(MouseButton::Left | MouseButton::Right)
+        )
+    {
+        if mouse.x == 0 {
+            app.toggle_panels();
+        } else {
+            let mut menu = crate::menus::main_menu(app);
+            menu.on_mouse(mouse, area);
+            app.modal.push(Modal::Menu(menu));
+        }
+        return;
+    }
     match mouse.kind {
         MouseKind::ScrollUp | MouseKind::ScrollDown if !app.left.visible && !app.right.visible => {
             history_step(app, mouse.kind == MouseKind::ScrollUp);
@@ -987,7 +1058,7 @@ fn in_rect(mouse: Mouse, rect: Rect) -> bool {
 pub(crate) fn panel_page(app: &App) -> usize {
     let key = if app.config.show_keybar { 1 } else { 0 };
     let gap = app.config.height_decrements[app.active as usize].min(app.rows.saturating_sub(8));
-    let height = app.rows.saturating_sub(key + 1 + gap);
+    let height = app.rows.saturating_sub(key + 1 + gap + u16::from(app.config.interface.show_menu_bar));
     if app.active_side().view == PanelView::Files {
         draw::file_rows(Rect::new(0, 0, app.cols, height), &app.config.panel)
     } else if app.active_side().view == PanelView::Tree {

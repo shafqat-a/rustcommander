@@ -502,8 +502,12 @@ impl App {
     }
 
     pub fn set_sort(&mut self, sort: SortBy) {
+        self.set_panel_sort(self.active, sort);
+    }
+
+    pub fn set_panel_sort(&mut self, id: SideId, sort: SortBy) {
         let allow = self.config.panel.reverse_sort;
-        let side = self.active_side_mut();
+        let side = self.side_mut(id);
         side.files.opt.allow_reverse_sort = allow;
         side.files.set_sort_mode(sort, false);
     }

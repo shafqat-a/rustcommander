@@ -4712,7 +4712,7 @@ Check it only after a Rust test locks that function's behavior.
 
 ## `old/far/menubar.cpp`
 
-- [ ] `MenuBar::DisplayObject`
+- [x] `MenuBar::DisplayObject`
 
 ## `old/far/menubar.hpp`
 

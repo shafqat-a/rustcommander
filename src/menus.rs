@@ -5,9 +5,13 @@ use crate::state::{App, PanelView, Side, SideId};
 use crate::widgets::{HItem, HMenu, HTab, VItem, VMenu};
 
 pub fn main_menu(app: &App) -> HMenu {
-    let right_active = app.active == SideId::Right;
+    let right_active = app.active == SideId::Right && app.right.visible;
     let mut menu = HMenu {
         current: if right_active { 4 } else { 0 },
+        right_active,
+        submenu_open: false,
+        first_visible: 0,
+        pressed: None,
         tabs: vec![
             panel_tab("Left", "left", &app.left),
             files_tab(),
@@ -22,6 +26,17 @@ pub fn main_menu(app: &App) -> HMenu {
         }
     }
     menu
+}
+
+pub fn bar_titles() -> [String; 5] {
+    [
+        "MMenuLeftTitle",
+        "MMenuFilesTitle",
+        "MMenuCommandsTitle",
+        "MMenuOptionsTitle",
+        "MMenuRightTitle",
+    ]
+    .map(crate::lang::msg)
 }
 
 fn panel_tab(title: &str, side: &str, panel: &Side) -> HTab {
@@ -83,7 +98,7 @@ fn panel_tab(title: &str, side: &str, panel: &Side) -> HTab {
             "&Right".into()
         },
         items,
-        cursor: 2,
+        cursor: 0,
     }
     .with_title(title)
 }
@@ -198,8 +213,12 @@ fn options_tab() -> HTab {
 }
 
 pub fn sort_menu(app: &App) -> VMenu {
+    sort_menu_for(app, app.active)
+}
+
+pub fn sort_menu_for(app: &App, id: SideId) -> VMenu {
     use crate::config::SortBy;
-    let opt = &app.active_side().files.opt;
+    let opt = &app.side(id).files.opt;
     let item = |id: &str, label: &str, key: &str, on: bool| VItem::item(id, label, key).check(on);
     VMenu::new(
         "sort",
@@ -331,3 +350,6 @@ pub fn user_menu(app: &App) -> VMenu {
     }
     VMenu::new("usermenu", "User menu", items)
 }
+
+#[cfg(test)]
+mod shell_bar_tests;
