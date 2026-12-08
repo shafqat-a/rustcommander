@@ -221,12 +221,49 @@ pub fn copy_file(
             "destination is a directory",
         ));
     }
-    if flag == CopyFlag::FailIfExists && exists(&dst) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "file exists"));
+    let mut read_options = std::fs::OpenOptions::new();
+    let mut write_options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        read_options.custom_flags(libc::O_NONBLOCK);
+        write_options.custom_flags(libc::O_NONBLOCK);
     }
-    let mut input = File::open(src)?;
-    let total = input.metadata()?.len();
-    let mut output = File::create(&dst)?;
+    let mut input = read_options.read(true).open(src)?;
+    let source = input.metadata()?;
+    if !source.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "source is not a regular file",
+        ));
+    }
+    let total = source.len();
+    write_options.write(true);
+    match flag {
+        CopyFlag::FailIfExists => write_options.create_new(true),
+        CopyFlag::AllowOverwrite => write_options.create(true).truncate(false),
+    };
+    let mut output = write_options.open(&dst)?;
+    if flag == CopyFlag::AllowOverwrite {
+        let destination = output.metadata()?;
+        if !destination.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "destination is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if source.dev() == destination.dev() && source.ino() == destination.ino() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "source and destination are the same file",
+                ));
+            }
+        }
+        output.set_len(0)?;
+    }
     let mut buf = vec![0u8; 64 * 1024];
     let mut transferred = 0u64;
     loop {
@@ -1872,6 +1909,38 @@ mod tests {
         let short = get_short_path_name(Path::new("longname.txt"));
         let name = short.rsplit(['/', '\\']).next().unwrap();
         assert_eq!(name, "LONGNA~1.TXT");
+    }
+
+    #[test]
+    fn copy_file_preserves_source_through_aliases() {
+        let dir = Scratch::new("aliases");
+        let source = dir.0.join("source");
+        std::fs::write(&source, b"keep").unwrap();
+        let hard = dir.0.join("hard");
+        std::fs::hard_link(&source, &hard).unwrap();
+        let sym = dir.0.join("symbolic");
+        symlink(&source, &sym, false).unwrap();
+        for alias in [&source, &hard, &sym] {
+            assert!(copy_file(&source, alias, CopyFlag::AllowOverwrite, None).is_err());
+            assert_eq!(std::fs::read(&source).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
+    fn copy_file_preserves_dangling_destination_with_no_overwrite() {
+        let dir = Scratch::new("dangling");
+        let source = dir.0.join("source");
+        std::fs::write(&source, b"bytes").unwrap();
+        let missing = dir.0.join("missing");
+        let link = dir.0.join("link");
+        symlink(&missing, &link, false).unwrap();
+        assert_eq!(
+            copy_file(&source, &link, CopyFlag::FailIfExists, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(!missing.exists());
     }
 
     #[test]

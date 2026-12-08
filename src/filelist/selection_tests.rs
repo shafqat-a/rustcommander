@@ -353,3 +353,25 @@ fn marked_file_commands_use_only_visible_rows_in_panel_order() {
         .collect();
     assert_eq!(names, ["zz", "aa"]);
 }
+
+#[test]
+fn copy_file_preserves_marks_and_source_on_f5_alias_failure() {
+    let src = Scratch::new("alias-src");
+    let dst = Scratch::new("alias-dst");
+    for name in ["a", "b", "c"] {
+        fs::write_bytes(&src.0.join(name), name.as_bytes()).unwrap();
+    }
+    fs::hard_link(&src.0.join("b"), &dst.0.join("b")).unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.config.confirm_overwrite = false;
+    app.left.files.select_all(false);
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    finish(&mut app);
+    assert_eq!(fs::read_bytes(&src.0.join("b")).unwrap(), b"b");
+    assert_eq!(fs::read_bytes(&dst.0.join("a")).unwrap(), b"a");
+    assert!(!dst.0.join("c").exists());
+    assert_eq!(app.left.files.real_selected_count(), 2);
+    assert!(app.left.files.is_selected_name("b") && app.left.files.is_selected_name("c"));
+    assert!(!app.modal.is_empty());
+}
