@@ -1,6 +1,6 @@
 # Phase C — FileList, method by method
 
-> **Status:** Draft for review. Phase B's B24 approval and B25 verification gate completed; this document is still a plan only.
+> **Status:** Execution authorized 2026-10-17. Phase B's B24 approval and B25 verification gate completed; Phase C implementation is in progress.
 >
 > **For agentic workers:** Use the approved full plan's function procedure: read the Far declaration and body, add a failing behavior test, implement original Rust, check only the matching existing coverage rows, then run the relevant tests. Keep the nine areas below in order.
 
