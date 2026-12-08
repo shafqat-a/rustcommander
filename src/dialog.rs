@@ -44,6 +44,9 @@ pub struct Dialog {
     items: Vec<DialogItem>,
     default: Option<ItemId>,
     focused: Option<ItemId>,
+    pressed_button: Option<ItemId>,
+    pressed_choice: Option<(ItemId, usize)>,
+    dragging_edit: Option<(ItemId, usize)>,
 }
 
 /// Accepted values in declaration order and the control that closed the dialog.
@@ -69,6 +72,9 @@ impl DialogBuilder {
                 items: Vec::new(),
                 default: None,
                 focused: None,
+                pressed_button: None,
+                pressed_choice: None,
+                dragging_edit: None,
             },
         }
     }
@@ -258,7 +264,13 @@ impl Dialog {
             }
         }
     }
+    fn clear_mouse_capture(&mut self) {
+        self.pressed_button = None;
+        self.pressed_choice = None;
+        self.dragging_edit = None;
+    }
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        self.clear_mouse_capture();
         use BaseKey::*;
         if self.field_key(key) {
             return WidgetOut::Stay;
@@ -315,170 +327,340 @@ impl Dialog {
     }
 }
 
+use ratatui::layout::Rect;
+struct PositionedItem {
+    field: Option<Rect>,
+    id: ItemId,
+    bounds: ratatui::layout::Rect,
+    label: String,
+}
+
+struct Popup {
+    id: ItemId,
+    bounds: Rect,
+    first: usize,
+}
+
+struct DialogLayout {
+    popup: Option<Popup>,
+    frame: ratatui::layout::Rect,
+    items: Vec<PositionedItem>,
+}
+
+impl DialogLayout {
+    fn new(dialog: &Dialog, area: ratatui::layout::Rect) -> Self {
+        use unicode_width::UnicodeWidthStr;
+        let (buttons, fields): (Vec<_>, Vec<_>) = dialog
+            .items()
+            .partition(|(_, i)| matches!(i.control, Control::Button(_)));
+        let chrome = 2 + usize::from(!buttons.is_empty());
+        let height = (fields.len() + chrome).min(usize::from(area.height)) as u16;
+        let frame = interf::center(area, dialog.width.min(area.width), height);
+        let mut items = Vec::new();
+        if frame.width < 6 || frame.height < 3 {
+            return Self {
+                frame,
+                items,
+                popup: None,
+            };
+        }
+        let mut popup = None;
+        let room = usize::from(frame.height).saturating_sub(chrome);
+        let first = fields
+            .iter()
+            .position(|(id, _)| Some(*id) == dialog.focus())
+            .map_or(0, |n| (n + 1).saturating_sub(room));
+        for (row, (id, item)) in fields.into_iter().skip(first).take(room).enumerate() {
+            let indent = item.indent.min(frame.width - 5);
+            let y = frame.y + 1 + row as u16;
+            let prefix = match item.control {
+                Control::Checkbox(true) => "[x] ",
+                Control::Checkbox(false) => "[ ] ",
+                _ => "",
+            };
+            let label = format!("{prefix}{}", item.label);
+            let width = UnicodeWidthStr::width(interf::strip_hotkey(&label).as_str());
+            let is_field = matches!(item.control, Control::Edit(_) | Control::Combo(_));
+            let bounds = if item.control == Control::Separator {
+                Rect::new(frame.x + 1, y, frame.width - 2, 1)
+            } else {
+                Rect::new(
+                    frame.x + 2 + indent,
+                    y,
+                    if is_field {
+                        frame.width - indent - 4
+                    } else {
+                        width.min(usize::from(frame.width - indent - 4)) as u16
+                    },
+                    1,
+                )
+            };
+            let field = is_field.then(|| {
+                let start =
+                    (width + usize::from(!label.is_empty())).min(usize::from(bounds.width)) as u16;
+                Rect::new(bounds.x + start, y, bounds.width - start, 1)
+            });
+            if let (Some(field), Control::Combo(choice)) = (field, &item.control) {
+                if let Some(selected) = choice.preview {
+                    let rows = choice.items.len().min(usize::from(area.height)) as u16;
+                    let top = (y + 1).min(area.bottom().saturating_sub(rows));
+                    popup = Some(Popup {
+                        id,
+                        bounds: Rect::new(field.x, top, field.width, rows),
+                        first: (selected + 1).saturating_sub(usize::from(rows)),
+                    });
+                }
+            }
+            items.push(PositionedItem {
+                id,
+                bounds,
+                label,
+                field,
+            });
+        }
+        let labels = buttons
+            .into_iter()
+            .map(|(id, item)| {
+                let label = if Some(id) == dialog.default_button() {
+                    format!("{{ {} }}", item.label)
+                } else {
+                    format!("[ {} ]", item.label)
+                };
+                let width = UnicodeWidthStr::width(interf::strip_hotkey(&label).as_str());
+                (id, label, width)
+            })
+            .collect::<Vec<_>>();
+        let total = labels
+            .iter()
+            .map(|(_, _, w)| w + 1)
+            .sum::<usize>()
+            .saturating_sub(1);
+        let mut x = frame.x + ((usize::from(frame.width).saturating_sub(total)) / 2).max(1) as u16;
+        for (id, label, width) in labels {
+            let room = (frame.x + frame.width - 1).saturating_sub(x);
+            if room == 0 {
+                break;
+            }
+            let width = width.min(usize::from(room)) as u16;
+            items.push(PositionedItem {
+                id,
+                field: None,
+                bounds: Rect::new(x, frame.y + frame.height - 2, width, 1),
+                label,
+            });
+            x = x.saturating_add(width + 1);
+        }
+        Self {
+            frame,
+            items,
+            popup,
+        }
+    }
+}
+
+impl Dialog {
+    pub(crate) fn on_mouse(
+        &mut self,
+        mouse: crate::keys::Mouse,
+        area: ratatui::layout::Rect,
+        outside_buttons: i64,
+    ) -> WidgetOut {
+        use crate::keys::{MouseButton, MouseKind};
+        let layout = DialogLayout::new(self, area);
+        let contains = |rect: ratatui::layout::Rect| {
+            mouse.x >= rect.x
+                && mouse.x < rect.right()
+                && mouse.y >= rect.y
+                && mouse.y < rect.bottom()
+        };
+        if let Some(popup) = &layout.popup {
+            let index =
+                contains(popup.bounds).then(|| popup.first + usize::from(mouse.y - popup.bounds.y));
+            let Control::Combo(choice) = &mut self.items[popup.id.0].control else {
+                unreachable!()
+            };
+            match mouse.kind {
+                MouseKind::Down(MouseButton::Left) => {
+                    self.pressed_choice = index.map(|n| (popup.id, n));
+                    choice.preview = index;
+                }
+                MouseKind::Up(MouseButton::Left) => {
+                    if let Some((_, n)) = self
+                        .pressed_choice
+                        .take()
+                        .filter(|(id, n)| *id == popup.id && Some(*n) == index)
+                    {
+                        choice.selected = n;
+                        choice.preview = None;
+                    }
+                }
+                _ => {}
+            }
+            return WidgetOut::Stay;
+        }
+        let hit = layout
+            .items
+            .iter()
+            .find(|i| contains(i.bounds) && self.focusable(i.id));
+        match mouse.kind {
+            MouseKind::Down(button) => {
+                self.pressed_button = None;
+                self.dragging_edit = None;
+                if !contains(layout.frame) {
+                    return match button {
+                        MouseButton::Left if outside_buttons & 1 != 0 => WidgetOut::Cancel,
+                        MouseButton::Right if outside_buttons & 2 != 0 => {
+                            self.on_key(Key::plain(BaseKey::Enter))
+                        }
+                        _ => WidgetOut::Stay,
+                    };
+                }
+                if button == MouseButton::Left {
+                    if let Some(positioned) = hit {
+                        let id = positioned.id;
+                        if let Some(field) = positioned.field {
+                            self.focused = Some(id);
+                            match &mut self.items[id.0].control {
+                                Control::Edit(edit) if contains(field) => {
+                                    let chars = edit.text.chars().collect::<Vec<_>>();
+                                    let (first, _) = edit_view(&chars, edit.cursor, field.width);
+                                    edit.cursor = edit_cursor_at(&chars, first, mouse.x - field.x);
+                                    edit.clear_mark();
+                                    self.dragging_edit = Some((id, first));
+                                }
+                                Control::Combo(choice) => choice.preview = Some(choice.selected),
+                                _ => {}
+                            }
+                        } else if matches!(self.items[id.0].control, Control::Button(_)) {
+                            self.focused = Some(id);
+                            self.pressed_button = Some(id);
+                        } else {
+                            return self.activate(id);
+                        }
+                    }
+                }
+            }
+            MouseKind::Drag(MouseButton::Left) => {
+                if let Some((id, field, first)) = self.dragging_edit.and_then(|(id, first)| {
+                    layout
+                        .items
+                        .iter()
+                        .find(|i| i.id == id)
+                        .and_then(|i| i.field)
+                        .map(|r| (id, r, first))
+                }) {
+                    if let Control::Edit(edit) = &mut self.items[id.0].control {
+                        let old = edit.cursor;
+                        let chars = edit.text.chars().collect::<Vec<_>>();
+                        edit.cursor = edit_cursor_at(
+                            &chars,
+                            first,
+                            mouse.x.saturating_sub(field.x).min(field.width),
+                        );
+                        edit.extend_mark(old);
+                    }
+                }
+            }
+            MouseKind::Up(MouseButton::Left) => {
+                self.dragging_edit = None;
+                if let Some(id) = self
+                    .pressed_button
+                    .take()
+                    .filter(|&id| hit.is_some_and(|i| i.id == id))
+                {
+                    return self.close(id);
+                }
+            }
+            _ => {}
+        }
+        WidgetOut::Stay
+    }
+}
+
 pub(crate) fn render(
     dialog: &Dialog,
     area: ratatui::layout::Rect,
     buf: &mut ratatui::buffer::Buffer,
     pal: &crate::palette::Palette,
 ) {
-    use unicode_width::UnicodeWidthStr;
-    let fields: Vec<_> = dialog
-        .items()
-        .filter(|(_, i)| !matches!(i.control, Control::Button(_)))
-        .collect();
-    let buttons: Vec<_> = dialog
-        .items()
-        .filter(|(_, i)| matches!(i.control, Control::Button(_)))
-        .collect();
-    let borders_and_buttons = 2 + usize::from(!buttons.is_empty());
-    let height = (fields.len() + borders_and_buttons).min(usize::from(area.height)) as u16;
-    let rect = interf::center(area, dialog.width.min(area.width), height);
+    let layout = DialogLayout::new(dialog, area);
+    let rect = layout.frame;
     if rect.width < 6 || rect.height < 3 {
         return;
     }
     interf::fill(buf, rect, pal.dialog);
     interf::box_single(buf, rect, pal.dialog);
     interf::title_on_top(buf, rect, &dialog.title, pal.dialog);
-    let room = usize::from(rect.height).saturating_sub(borders_and_buttons);
-    let first = fields
-        .iter()
-        .position(|(id, _)| Some(*id) == dialog.focus())
-        .map_or(0, |n| (n + 1).saturating_sub(room));
-    let mut popup = None;
-    for (row, (id, item)) in fields.into_iter().skip(first).take(room).enumerate() {
-        let indent = item.indent.min(rect.width - 5);
-        let x = rect.x + 2 + indent;
-        let y = rect.y + 1 + row as u16;
-        if item.control == Control::Separator {
-            interf::hline_single(buf, rect.x + 1, y, rect.width - 2, pal.dialog);
+
+    for positioned in layout.items {
+        let id = positioned.id;
+        let bounds = positioned.bounds;
+        let control = &dialog.items[id.0].control;
+        if *control == Control::Separator {
+            interf::hline_single(buf, bounds.x, bounds.y, bounds.width, pal.dialog);
             continue;
         }
-        let enabled = dialog.enabled(id);
-        let style = if !enabled {
-            pal.dialog_disabled
-        } else if dialog.focus() == Some(id) {
-            pal.dialog_edit_sel
-        } else {
-            pal.dialog
+        let focused = dialog.focus() == Some(id);
+        let (style, hot) = match (dialog.enabled(id), control, focused) {
+            (false, _, _) => (pal.dialog_disabled, pal.dialog_disabled),
+            (_, Control::Button(_), true) => (pal.dialog_btn_sel, pal.dialog_btn_hot_sel),
+            (_, Control::Button(_), false) => (pal.dialog_btn, pal.dialog_btn_hot),
+            (_, _, true) => (pal.dialog_edit_sel, pal.dialog_hot),
+            _ => (pal.dialog, pal.dialog_hot),
         };
-        let hot = if enabled {
-            pal.dialog_hot
-        } else {
-            pal.dialog_disabled
-        };
-        if matches!(item.control, Control::Edit(_) | Control::Combo(_)) {
-            let limit = rect.x + rect.width - 2;
-            let mut start =
-                interf::put_hotkey(buf, x, y, limit.saturating_sub(x), &item.label, style, hot);
-            if !item.label.is_empty() {
-                start = start.saturating_add(1);
-            }
-            let width = limit.saturating_sub(start);
-            match &item.control {
-                Control::Edit(edit) => {
-                    draw_edit(
-                        edit,
-                        buf,
-                        start,
-                        y,
-                        width,
-                        dialog.focus() == Some(id),
-                        enabled,
-                        pal,
-                    );
-                }
-                Control::Combo(choice) => {
-                    let value = interf::strip_hotkey(&choice.items[choice.selected]);
-                    interf::put_clip(
-                        buf,
-                        start,
-                        y,
-                        width,
-                        &interf::pad_fit(&value, width as usize, false),
-                        style,
-                    );
-                    if width > 0 {
-                        interf::put(buf, limit - 1, y, "▼", style);
-                    }
-                    if let Some(i) = choice.preview {
-                        popup = Some((start, y, width, choice, i));
-                    }
-                }
-                _ => unreachable!(),
-            }
-            continue;
-        }
-        let prefix = match item.control {
-            Control::Checkbox(true) => "[x] ",
-            Control::Checkbox(false) => "[ ] ",
-            _ => "",
-        };
-        let label = format!("{prefix}{}", item.label);
         interf::put_hotkey(
             buf,
-            x,
-            y,
-            rect.width.saturating_sub(indent + 4),
-            &label,
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            &positioned.label,
             style,
             hot,
         );
-    }
-    if buttons.is_empty() {
-        return;
-    }
-    let y = rect.y + rect.height - 2;
-    let labels: Vec<_> = buttons
-        .into_iter()
-        .map(|(id, item)| {
-            let label = if Some(id) == dialog.default_button() {
-                format!("{{ {} }}", item.label)
-            } else {
-                format!("[ {} ]", item.label)
-            };
-            let width = UnicodeWidthStr::width(interf::strip_hotkey(&label).as_str());
-            (id, label, width)
-        })
-        .collect();
-    let total = labels
-        .iter()
-        .map(|(_, _, w)| w + 1)
-        .sum::<usize>()
-        .saturating_sub(1);
-    let mut x = rect.x + ((usize::from(rect.width).saturating_sub(total)) / 2).max(1) as u16;
-    for (id, label, _) in labels {
-        let style = if !dialog.enabled(id) {
-            pal.dialog_disabled
-        } else if dialog.focus() == Some(id) {
-            pal.dialog_btn_sel
-        } else {
-            pal.dialog_btn
-        };
-        let hot = if !dialog.enabled(id) {
-            style
-        } else if dialog.focus() == Some(id) {
-            pal.dialog_btn_hot_sel
-        } else {
-            pal.dialog_btn_hot
-        };
-        let room = (rect.x + rect.width - 1).saturating_sub(x);
-        if room == 0 {
-            break;
+
+        if let Some(field) = positioned.field {
+            match control {
+                Control::Edit(edit) => draw_edit(
+                    edit,
+                    buf,
+                    field,
+                    dialog
+                        .dragging_edit
+                        .filter(|(item, _)| *item == id)
+                        .map(|(_, first)| first),
+                    focused,
+                    dialog.enabled(id),
+                    pal,
+                ),
+                Control::Combo(choice) if field.width != 0 => {
+                    let value = interf::strip_hotkey(&choice.items[choice.selected]);
+                    interf::put_clip(
+                        buf,
+                        field.x,
+                        field.y,
+                        field.width,
+                        &interf::pad_fit(&value, field.width.into(), false),
+                        style,
+                    );
+                    interf::put(buf, field.right() - 1, field.y, "▼", style);
+                }
+                _ => {}
+            }
         }
-        x = interf::put_hotkey(buf, x, y, room, &label, style, hot).saturating_add(1);
     }
-    if let Some((x, y, width, choice, selected)) = popup {
-        let rows = choice.items.len().min(usize::from(area.height)) as u16;
-        let top = (y + 1).min(area.bottom().saturating_sub(rows));
-        let first = (selected + 1).saturating_sub(usize::from(rows));
+    if let Some(popup) = layout.popup {
+        let Control::Combo(choice) = &dialog.items[popup.id.0].control else {
+            unreachable!()
+        };
+        let rect = popup.bounds;
         for (line, label) in choice
             .items
             .iter()
-            .skip(first)
-            .take(usize::from(rows))
+            .skip(popup.first)
+            .take(rect.height.into())
             .enumerate()
         {
-            let style = if first + line == selected {
+            let style = if choice.preview == Some(popup.first + line) {
                 pal.hmenu_sel
             } else {
                 pal.dialog
@@ -486,27 +668,52 @@ pub(crate) fn render(
             let value = interf::strip_hotkey(label);
             interf::put_clip(
                 buf,
-                x,
-                top + line as u16,
-                width,
-                &interf::pad_fit(&value, width as usize, false),
+                rect.x,
+                rect.y + line as u16,
+                rect.width,
+                &interf::pad_fit(&value, rect.width.into(), false),
                 style,
             );
         }
     }
 }
+fn edit_view(chars: &[char], cursor: usize, width: u16) -> (usize, u16) {
+    use unicode_width::UnicodeWidthChar;
+    let mut first = cursor.min(chars.len());
+    let mut before = 0;
+    while first > 0 {
+        let w = chars[first - 1].width().unwrap_or(0) as u16;
+        if before + w >= width {
+            break;
+        }
+        before += w;
+        first -= 1;
+    }
+    (first, before)
+}
 
+fn edit_cursor_at(chars: &[char], first: usize, cell: u16) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let mut offset = 0;
+    for (i, c) in chars.iter().enumerate().skip(first) {
+        offset += c.width().unwrap_or(0) as u16;
+        if offset > cell {
+            return i;
+        }
+    }
+    chars.len()
+}
 fn draw_edit(
     edit: &crate::cmdline::CmdLine,
     buf: &mut ratatui::buffer::Buffer,
-    x: u16,
-    y: u16,
-    width: u16,
+    field: Rect,
+    drag_first: Option<usize>,
     focused: bool,
     enabled: bool,
     pal: &crate::palette::Palette,
 ) {
     use unicode_width::UnicodeWidthChar;
+    let Rect { x, y, width, .. } = field;
     if width == 0 {
         return;
     }
@@ -517,16 +724,18 @@ fn draw_edit(
     };
     let chars = edit.text.chars().collect::<Vec<_>>();
     let cursor = edit.cursor.min(chars.len());
-    let mut first = cursor;
-    let mut before = 0;
-    while first > 0 {
-        let w = chars[first - 1].width().unwrap_or(0) as u16;
-        if before + w >= width {
-            break;
-        }
-        before += w;
-        first -= 1;
-    }
+    let (first, before) = drag_first.map_or_else(
+        || edit_view(&chars, cursor, width),
+        |first| {
+            (
+                first,
+                chars[first..cursor]
+                    .iter()
+                    .filter_map(|c| c.width())
+                    .sum::<usize>() as u16,
+            )
+        },
+    );
     interf::put_clip(buf, x, y, width, &" ".repeat(width as usize), normal);
     let mut offset = 0;
     let marked = edit.selection();

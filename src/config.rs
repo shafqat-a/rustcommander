@@ -4748,17 +4748,14 @@ mod tests {
             "opt.dialog must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
-            other => panic!("opt.dialog must push a form, got {other:?}"),
+            Some(crate::widgets::Modal::Dialog(form)) => form,
+            other => panic!("opt.dialog must push a dialog, got {other:?}"),
         };
         assert_eq!(form.id, "opt.dialog");
         assert_eq!(form.title, crate::lang::msg("MConfigDlgSetsTitle"));
         assert_eq!(form.title, "Dialog settings");
-        let checks: Vec<(String, bool)> = form
-            .fields
-            .iter()
-            .filter_map(|field| match field {
-                crate::widgets::Field::Check { label, value, .. } => Some((label.clone(), *value)),
+        let checks: Vec<(String, bool)> = form.items().filter_map(|(_,item)|match item.control {
+                crate::dialog::Control::Checkbox(value) => Some((item.label.clone(),value)),
                 _ => None,
             })
             .collect();
@@ -4775,7 +4772,7 @@ mod tests {
         );
         assert_eq!(checks[0].0, "&History in dialog edit controls");
         assert_eq!(checks[5].0, "Mouse click &outside a dialog closes it");
-        assert_eq!(form.fields.len(), checks.len());
+        assert_eq!(form.checks().len(), checks.len());
         assert!(app.config.dialog.edit_history);
         assert_eq!(app.config.dialog.mouse_button, 0xFFFF);
 
@@ -4796,17 +4793,13 @@ mod tests {
         app.config.dialog.mouse_button = 1;
         crate::actions::run_menu(&mut app, "opt.dialog");
         let partial_form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
-            other => panic!("opt.dialog must push a form, got {other:?}"),
+            Some(crate::widgets::Modal::Dialog(form)) => form,
+            other => panic!("opt.dialog must push a dialog, got {other:?}"),
         };
-        let mouse_checked = |form: &crate::widgets::Form| {
-            form.fields.iter().find_map(|field| match field {
-                crate::widgets::Field::Check { label, value, .. }
-                    if label == &crate::lang::msg("MConfigDialogsMouseButton") =>
-                {
-                    Some(*value)
-                }
-                _ => None,
+        let mouse_checked=|form:&crate::dialog::Dialog|{
+            form.items().find_map(|(_,item)|match item.control {
+                crate::dialog::Control::Checkbox(value) if item.label==crate::lang::msg("MConfigDialogsMouseButton")=>Some(value),
+                _=>None,
             })
         };
         assert_eq!(
@@ -4818,8 +4811,8 @@ mod tests {
         app.config.dialog.mouse_button = 0;
         crate::actions::run_menu(&mut app, "opt.dialog");
         let clear_form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
-            other => panic!("opt.dialog must push a form, got {other:?}"),
+            Some(crate::widgets::Modal::Dialog(form)) => form,
+            other => panic!("opt.dialog must push a dialog, got {other:?}"),
         };
         assert_eq!(mouse_checked(clear_form), Some(false));
         assert_eq!(app.config.dialog.mouse_button, 0);

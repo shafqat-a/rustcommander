@@ -3234,36 +3234,22 @@ fn cmdline_settings(app: &mut App) {
 }
 
 fn dialog_settings(app: &mut App) {
-    let dialog = &app.config.dialog;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.dialog".into(),
-        title: crate::lang::msg("MConfigDlgSetsTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MConfigDialogsEditHistory", dialog.edit_history),
-            check("MConfigDialogsEditBlock", dialog.edit_block),
-            check("MConfigDialogsDelRemovesBlocks", dialog.del_removes_blocks),
-            check("MConfigDialogsAutoComplete", dialog.auto_complete),
-            check("MConfigDialogsEULBsClear", dialog.eulbs_clear),
-            check("MConfigDialogsMouseButton", dialog.mouse_button != 0),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let settings = &app.config.dialog;
+    let mut dialog = crate::dialog::DialogBuilder::new(
+        "opt.dialog", &crate::lang::msg("MConfigDlgSetsTitle"), 56,
+    );
+    for (label, checked) in [
+        ("MConfigDialogsEditHistory", settings.edit_history),
+        ("MConfigDialogsEditBlock", settings.edit_block),
+        ("MConfigDialogsDelRemovesBlocks", settings.del_removes_blocks),
+        ("MConfigDialogsAutoComplete", settings.auto_complete),
+        ("MConfigDialogsEULBsClear", settings.eulbs_clear),
+        ("MConfigDialogsMouseButton", settings.mouse_button != 0),
+    ] {
+        dialog.checkbox(&crate::lang::msg(label), checked);
+    }
+    dialog.ok_cancel();
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn plugins_manager_settings(app: &mut App) {

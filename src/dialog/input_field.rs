@@ -79,6 +79,7 @@ impl Choice {
 
 impl Dialog {
     pub fn paste(&mut self, text: &str) {
+        self.clear_mouse_capture();
         let Some(ItemId(i)) = self.focused else {
             return;
         };

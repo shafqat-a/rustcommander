@@ -897,16 +897,21 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
     let regions = draw::layout(app, area);
     if !app.modal.is_empty() && !matches!(app.modal.last(), Some(Modal::Folder(_))) {
         app.pressed_keybar = None;
-        if let Some(Modal::Menu(menu)) = app.modal.last_mut() {
-            match menu.on_mouse(mouse, area) {
-                WidgetOut::Stay => {}
-                WidgetOut::Cancel => {
-                    app.modal.pop();
-                }
-                WidgetOut::Done(done) => {
-                    app.modal.pop();
-                    actions::on_done(app, done);
-                }
+        let outcome = match app.modal.last_mut() {
+            Some(Modal::Menu(menu)) => menu.on_mouse(mouse, area),
+            Some(Modal::Dialog(dialog)) => {
+                dialog.on_mouse(mouse, area, app.config.dialog.mouse_button)
+            }
+            _ => return,
+        };
+        match outcome {
+            WidgetOut::Stay => {}
+            WidgetOut::Cancel => {
+                app.modal.pop();
+            }
+            WidgetOut::Done(done) => {
+                app.modal.pop();
+                actions::on_done(app, done);
             }
         }
         return;
