@@ -867,7 +867,16 @@ fn wipe_file(path: &Path, len: u64) -> io::Result<()> {
 }
 
 pub fn move_to_trash(path: &Path) -> io::Result<()> {
-    let trash = super::env::trash_dir();
+    move_to_trash_in(path, &super::env::trash_dir())
+}
+
+#[cfg(target_os = "linux")]
+mod recycle;
+#[cfg(target_os = "linux")]
+use recycle::move_to_trash_in;
+
+#[cfg(not(target_os = "linux"))]
+fn move_to_trash_in(path: &Path, trash: &Path) -> io::Result<()> {
     std::fs::create_dir_all(&trash)?;
     let name = path
         .file_name()
@@ -2111,6 +2120,65 @@ mod tests {
         assert!(exists(&long));
         move_to_recycle_bin(&file).unwrap();
         assert!(!exists(&file));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn move_to_trash_preserves_each_concurrent_duplicate() {
+        let dir = TestScratchDir::new();
+        let trash = dir.file("trash");
+        std::fs::create_dir(&trash).unwrap();
+        std::fs::write(trash.join("same"), b"earlier").unwrap();
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let parent = dir.file(&format!("parent-{i}"));
+                std::fs::create_dir(&parent).unwrap();
+                let src = parent.join("same");
+                std::fs::write(&src, [i]).unwrap();
+                let trash = &trash;
+                scope.spawn(move || move_to_trash_in(&src, trash).unwrap());
+            }
+        });
+        let mut copies: Vec<_> = std::fs::read_dir(&trash).unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap()).collect();
+        copies.sort();
+        let mut expected: Vec<_> = (0..8).map(|i| vec![i]).collect();
+        expected.push(b"earlier".to_vec());
+        assert_eq!(copies, expected);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn move_to_trash_preserves_cross_device_link_and_raw_filename() {
+        use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+        let source = TestScratchDir::new();
+        let other_root = Path::new("/dev/shm");
+        let Ok(meta) = other_root.metadata() else { return };
+        if meta.dev() == source.0.metadata().unwrap().dev() { return; }
+        let path = other_root.join(source.0.file_name().unwrap());
+        std::fs::create_dir(&path).unwrap();
+        let trash = TestScratchDir(path);
+        let dir = source.file("folder");
+        std::fs::create_dir(&dir).unwrap();
+        let raw = std::ffi::OsStr::from_bytes(b"raw-\xff");
+        std::fs::write(dir.join(raw), b"contents").unwrap();
+        std::os::unix::fs::symlink(raw, dir.join("link")).unwrap();
+        move_to_trash_in(&dir, &trash.0).unwrap();
+        assert!(!dir.exists());
+        assert_eq!(std::fs::read(trash.file("folder").join(raw)).unwrap(), b"contents");
+        assert_eq!(std::fs::read_link(trash.file("folder/link")).unwrap(), Path::new(raw));
+        let blocked = source.file("with-socket");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("keep"), b"keep").unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(blocked.join("socket")).unwrap();
+        assert_eq!(move_to_trash_in(&blocked, &trash.0).unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(std::fs::read(blocked.join("keep")).unwrap(), b"keep");
+        assert!(blocked.join("socket").exists());
+        assert_eq!(std::fs::read_dir(&trash.0).unwrap().count(), 1);
+        let dangling = source.file("dangling");
+        std::os::unix::fs::symlink("missing", &dangling).unwrap();
+        move_to_trash_in(&dangling, &trash.0).unwrap();
+        assert_eq!(std::fs::read_link(trash.file("dangling")).unwrap(), Path::new("missing"));
     }
 
     #[test]
