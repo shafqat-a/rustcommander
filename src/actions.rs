@@ -172,7 +172,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "copy" => transfer_dialog(app, false),
         "move" => transfer_dialog(app, true),
         "link" => link_dialog(app),
-        "mkdir" => mkdir_dialog(app),
+        "mkdir" => crate::mkdir::open(app),
         "delete" => delete_dialog(app, false),
         "wipe" => delete_dialog(app, true),
         "add" => add_archive_dialog(app),
@@ -497,20 +497,6 @@ fn link_dialog(app: &mut App) {
         focus: 0,
         button: 0,
     }));
-}
-
-fn mkdir_dialog(app: &mut App) {
-    if app.active_side().files.is_provider() {
-        return;
-    }
-    app.modal.push(Modal::Form(text_form(
-        "mkdir",
-        "Make folder",
-        "Create the folder",
-        "",
-        "&Create",
-        "&Cancel",
-    )));
 }
 
 fn delete_dialog(app: &mut App, wipe: bool) {
@@ -1257,6 +1243,7 @@ fn finish_quit(app: &mut App) {
 
 pub fn on_done(app: &mut App, done: Done) {
     match done {
+        Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
         Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),
         Done::Menu { id } => {
             app.last_menu = Some(id.clone());
@@ -1524,6 +1511,7 @@ fn plugin_pick(app: &mut App, item: &str) {
 
 fn on_ask(app: &mut App, id: &str, button: usize) {
     match id {
+        "mkdir.error" => crate::mkdir::resume(app, button),
         "panel.filter.delete" if button == 0 => crate::filtermenu::delete(app),
         "job.diz.readonly" => {
             if let Some((updates, path)) = app.pending_job_descriptions.take() {
@@ -1628,21 +1616,6 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                     app.job = Some(Job::Transfer(job));
                 }
                 Err(err) => warn(app, "Copy", &err),
-            }
-        }
-        "mkdir" => {
-            let name = texts.first().map(|s| s.as_str()).unwrap_or("");
-            if name.is_empty() {
-                return;
-            }
-            let path = platform::path::parse_user(&app.work_dir(), name);
-            if let Err(err) = fs::create_dir(&path) {
-                warn(app, "Make folder", &err.to_string());
-            } else {
-                app.active_side_mut().files.reload(None);
-                app.active_side_mut()
-                    .files
-                    .position_on(path.file_name().and_then(|s| s.to_str()).unwrap_or(name));
             }
         }
         "select" | "unselect" => {

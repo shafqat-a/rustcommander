@@ -1,6 +1,6 @@
 //! Command-line editing and history navigation for the panel screen.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CmdLine {
     pub text: String,
     pub cursor: usize,

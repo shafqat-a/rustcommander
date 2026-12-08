@@ -4776,8 +4776,8 @@ Check it only after a Rust test locks that function's behavior.
 
 ## `old/far/mkdir.cpp`
 
-- [ ] `MkDirDlgProc`
-- [ ] `create_directory`
+- [x] `MkDirDlgProc`
+- [x] `create_directory`
 - [ ] `add_reparse_point`
 - [ ] `ShellMakeDirImpl`
 - [ ] `SetPosition`

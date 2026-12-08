@@ -1,4 +1,7 @@
 //! Item-based focus and draft state for Far dialogs.
+mod input_field;
+pub use input_field::Choice;
+
 use crate::{
     interf,
     keys::{BaseKey, Key},
@@ -14,8 +17,10 @@ pub enum ButtonRole {
     Cancel,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
+    Edit(crate::cmdline::CmdLine),
+    Combo(Choice),
     Label,
     Separator,
     Checkbox(bool),
@@ -47,6 +52,8 @@ pub struct DialogResult {
     pub id: String,
     pub control: ItemId,
     pub checks: Vec<bool>,
+    pub texts: Vec<String>,
+    pub combos: Vec<usize>,
 }
 
 pub struct DialogBuilder {
@@ -79,6 +86,26 @@ impl DialogBuilder {
     pub fn label(&mut self, label: &str) -> ItemId {
         self.push(label, Control::Label)
     }
+    pub fn edit(&mut self, label: &str, initial: &str) -> ItemId {
+        let mut value = crate::cmdline::CmdLine::new();
+        value.insert(initial);
+        value.extend_mark(0);
+        self.push(label, Control::Edit(value))
+    }
+    pub fn combo(&mut self, label: &str, items: Vec<String>, selected: usize) -> ItemId {
+        assert!(selected < items.len());
+        self.push(
+            label,
+            Control::Combo(Choice {
+                items,
+                selected,
+                preview: None,
+            }),
+        )
+    }
+    pub fn separator(&mut self) -> ItemId {
+        self.push("", Control::Separator)
+    }
     pub fn checkbox(&mut self, label: &str, value: bool) -> ItemId {
         self.push(label, Control::Checkbox(value))
     }
@@ -101,7 +128,10 @@ impl DialogBuilder {
     /// Far's LinkFlags(parent, target, DIF_DISABLE). The target keeps its draft value.
     pub fn link_disable(&mut self, parent: ItemId, target: ItemId) {
         assert!(
-            matches!(self.dialog.items[parent.0].control, Control::Checkbox(_)) && parent != target
+            matches!(
+                self.dialog.items[parent.0].control,
+                Control::Checkbox(_) | Control::Combo(_)
+            ) && parent != target
         );
         self.dialog.items[target.0].enabled_by = Some(parent);
     }
@@ -138,7 +168,11 @@ impl Dialog {
         !item.disabled
             && item
                 .enabled_by
-                .is_none_or(|p| matches!(self.items[p.0].control, Control::Checkbox(true)))
+                .is_none_or(|p| match &self.items[p.0].control {
+                    Control::Checkbox(v) => *v,
+                    Control::Combo(c) => c.selected != 0,
+                    _ => false,
+                })
     }
     fn first_focusable(&self) -> Option<ItemId> {
         self.items()
@@ -149,7 +183,7 @@ impl Dialog {
         self.enabled(id)
             && matches!(
                 self.items[id.0].control,
-                Control::Button(_) | Control::Checkbox(_)
+                Control::Button(_) | Control::Checkbox(_) | Control::Edit(_) | Control::Combo(_)
             )
     }
     pub fn checks(&self) -> Vec<bool> {
@@ -189,6 +223,22 @@ impl Dialog {
                 id: self.id.clone(),
                 control: id,
                 checks: self.checks(),
+                texts: self
+                    .items
+                    .iter()
+                    .filter_map(|i| match &i.control {
+                        Control::Edit(v) => Some(v.text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                combos: self
+                    .items
+                    .iter()
+                    .filter_map(|i| match &i.control {
+                        Control::Combo(v) => Some(v.selected),
+                        _ => None,
+                    })
+                    .collect(),
             }))
         }
     }
@@ -203,11 +253,16 @@ impl Dialog {
                 WidgetOut::Stay
             }
             Control::Button(_) => self.close(id),
-            Control::Label | Control::Separator => WidgetOut::Stay,
+            Control::Edit(_) | Control::Combo(_) | Control::Label | Control::Separator => {
+                WidgetOut::Stay
+            }
         }
     }
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
         use BaseKey::*;
+        if self.field_key(key) {
+            return WidgetOut::Stay;
+        }
         match (key.ctrl, key.alt, key.shift, key.base) {
             (false, false, false, Esc | F(10)) => return WidgetOut::Cancel,
             (false, false, false, Tab | Down | Right) => self.move_focus(true),
@@ -234,14 +289,22 @@ impl Dialog {
                 }
             }
             (false, _, _, Char(c)) => {
-                let hot = self
-                    .items()
-                    .find(|(id, item)| {
-                        self.focusable(*id)
-                            && interf::hotkey_char(&item.label)
-                                .is_some_and(|k| k.eq_ignore_ascii_case(&c))
-                    })
-                    .map(|(id, _)| id);
+                let hot = self.items().find_map(|(id, item)| {
+                    if !interf::hotkey_char(&item.label).is_some_and(|k| k.eq_ignore_ascii_case(&c))
+                    {
+                        return None;
+                    }
+                    if self.focusable(id) {
+                        return Some(id);
+                    }
+                    if item.control == Control::Label {
+                        let next = ItemId(id.0 + 1);
+                        if next.0 < self.items.len() && self.focusable(next) {
+                            return Some(next);
+                        }
+                    }
+                    None
+                });
                 if let Some(id) = hot {
                     return self.activate(id);
                 }
@@ -281,6 +344,7 @@ pub(crate) fn render(
         .iter()
         .position(|(id, _)| Some(*id) == dialog.focus())
         .map_or(0, |n| (n + 1).saturating_sub(room));
+    let mut popup = None;
     for (row, (id, item)) in fields.into_iter().skip(first).take(room).enumerate() {
         let indent = item.indent.min(rect.width - 5);
         let x = rect.x + 2 + indent;
@@ -302,6 +366,48 @@ pub(crate) fn render(
         } else {
             pal.dialog_disabled
         };
+        if matches!(item.control, Control::Edit(_) | Control::Combo(_)) {
+            let limit = rect.x + rect.width - 2;
+            let mut start =
+                interf::put_hotkey(buf, x, y, limit.saturating_sub(x), &item.label, style, hot);
+            if !item.label.is_empty() {
+                start = start.saturating_add(1);
+            }
+            let width = limit.saturating_sub(start);
+            match &item.control {
+                Control::Edit(edit) => {
+                    draw_edit(
+                        edit,
+                        buf,
+                        start,
+                        y,
+                        width,
+                        dialog.focus() == Some(id),
+                        enabled,
+                        pal,
+                    );
+                }
+                Control::Combo(choice) => {
+                    let value = interf::strip_hotkey(&choice.items[choice.selected]);
+                    interf::put_clip(
+                        buf,
+                        start,
+                        y,
+                        width,
+                        &interf::pad_fit(&value, width as usize, false),
+                        style,
+                    );
+                    if width > 0 {
+                        interf::put(buf, limit - 1, y, "▼", style);
+                    }
+                    if let Some(i) = choice.preview {
+                        popup = Some((start, y, width, choice, i));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            continue;
+        }
         let prefix = match item.control {
             Control::Checkbox(true) => "[x] ",
             Control::Checkbox(false) => "[ ] ",
@@ -360,5 +466,87 @@ pub(crate) fn render(
             break;
         }
         x = interf::put_hotkey(buf, x, y, room, &label, style, hot).saturating_add(1);
+    }
+    if let Some((x, y, width, choice, selected)) = popup {
+        let rows = choice.items.len().min(usize::from(area.height)) as u16;
+        let top = (y + 1).min(area.bottom().saturating_sub(rows));
+        let first = (selected + 1).saturating_sub(usize::from(rows));
+        for (line, label) in choice
+            .items
+            .iter()
+            .skip(first)
+            .take(usize::from(rows))
+            .enumerate()
+        {
+            let style = if first + line == selected {
+                pal.hmenu_sel
+            } else {
+                pal.dialog
+            };
+            let value = interf::strip_hotkey(label);
+            interf::put_clip(
+                buf,
+                x,
+                top + line as u16,
+                width,
+                &interf::pad_fit(&value, width as usize, false),
+                style,
+            );
+        }
+    }
+}
+
+fn draw_edit(
+    edit: &crate::cmdline::CmdLine,
+    buf: &mut ratatui::buffer::Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    focused: bool,
+    enabled: bool,
+    pal: &crate::palette::Palette,
+) {
+    use unicode_width::UnicodeWidthChar;
+    if width == 0 {
+        return;
+    }
+    let normal = if enabled {
+        pal.dialog_edit
+    } else {
+        pal.dialog_disabled
+    };
+    let chars = edit.text.chars().collect::<Vec<_>>();
+    let cursor = edit.cursor.min(chars.len());
+    let mut first = cursor;
+    let mut before = 0;
+    while first > 0 {
+        let w = chars[first - 1].width().unwrap_or(0) as u16;
+        if before + w >= width {
+            break;
+        }
+        before += w;
+        first -= 1;
+    }
+    interf::put_clip(buf, x, y, width, &" ".repeat(width as usize), normal);
+    let mut offset = 0;
+    let marked = edit.selection();
+    for (n, &ch) in chars.iter().enumerate().skip(first) {
+        let w = ch.width().unwrap_or(0) as u16;
+        if offset + w > width {
+            break;
+        }
+        let style = if focused && (n == cursor || marked.as_ref().is_some_and(|r| r.contains(&n))) {
+            pal.dialog_edit_sel
+        } else {
+            normal
+        };
+        interf::put_clip(buf, x + offset, y, width - offset, &ch.to_string(), style);
+        offset += w;
+        if offset >= width {
+            break;
+        }
+    }
+    if focused && cursor == chars.len() && before < width {
+        interf::put(buf, x + before, y, " ", pal.dialog_edit_sel);
     }
 }

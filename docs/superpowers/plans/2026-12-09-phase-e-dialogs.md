@@ -10,6 +10,14 @@ The builder implements the checkbox dependency in `Options::AutoCompleteSettings
 
 The original entry failed `checkbox_enter_activates_the_default_button_in_autocomplete` because Enter toggled the focused checkbox. Run `cargo test --offline --test e1_dialog` for keyboard and builder regressions and `cargo test --offline --lib autocomplete_settings` for the migrated dialog's rendered control styles, linked values and Far settings storage.
 
+## E2 directory creation
+
+F7 opens the item-based Make folder dialog on a filesystem file panel or a selected tree directory. The name and link target accept Unicode editing and paste. F4 opens the link list. Choosing a link enables its target. Escape inside the list discards the pending choice. NewFolder and NewFolderLinkTarget use Far dialog history when edit history is enabled. Setup records the Process multiple names option in System / MultiMakeDir.
+
+The command creates missing parents and diagnoses an existing final name. In multiple-name mode it reads comma and semicolon separators outside quotes. Retry resumes the failed component. Skip, Skip all and Cancel preserve completed work. Directory symbolic links keep relative targets. Linux reports directory junctions as unsupported before creating any parent, and existing links remain intact.
+
+Run `cargo test --offline --test e2_mkdir` for F7 entry, focus, cancellation, namespace boundaries, nested paths, link selection and partial outcomes. The full `ShellMakeDirImpl` row remains open for the tree-cache hook and platform-specific junction behavior. General dialog mouse handling, editable histories and the other item types remain Phase E work.
+
 ## Remaining Phase E work
 
 - Extend the model to edit fields, radio and three-state controls, lists, comboboxes and user controls. Port the corresponding keyboard, hotkey, multiline and scrolling behavior.

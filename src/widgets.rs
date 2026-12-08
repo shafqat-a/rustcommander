@@ -1051,8 +1051,10 @@ impl Modal {
         }
     }
     pub fn paste(&mut self, text: &str) {
-        if let Self::Form(f) = self {
-            f.paste(text);
+        match self {
+            Self::Form(f) => f.paste(text),
+            Self::Dialog(d) => d.paste(text),
+            _ => {}
         }
     }
 }

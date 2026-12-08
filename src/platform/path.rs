@@ -63,7 +63,12 @@ pub fn parse_user(base: &Path, input: &str) -> PathBuf {
     if trimmed.is_empty() {
         return base.to_path_buf();
     }
-    let native: String = trimmed
+    base.join(typed_path(trimmed))
+}
+
+/// Converts Far separators without stripping quoted leading or trailing spaces.
+pub fn typed_path(input: &str) -> PathBuf {
+    let native: String = input
         .chars()
         .map(|c| {
             if c == '/' || c == '\\' {
@@ -73,12 +78,7 @@ pub fn parse_user(base: &Path, input: &str) -> PathBuf {
             }
         })
         .collect();
-    let path = PathBuf::from(&native);
-    if path.is_absolute() {
-        path
-    } else {
-        base.join(path)
-    }
+    PathBuf::from(native)
 }
 
 pub fn ends_with_separator(input: &str) -> bool {

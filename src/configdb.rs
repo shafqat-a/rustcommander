@@ -49,6 +49,45 @@ impl ConfigDb {
         Ok(Self { conn })
     }
 
+    /// Far HISTORYTYPE_DIALOG uses kind 3 and HR_DEFAULT uses type 0.
+    pub fn last_dialog_history(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT name FROM history WHERE kind=3 AND key=?1 ORDER BY time DESC,id DESC LIMIT 1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn save_dialog_history(&self, key: &str, name: &str) -> io::Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        // Far history stores 100-nanosecond ticks since 1601.
+        let ticks = (now.as_nanos() / 100) as i64 + 116_444_736_000_000_000;
+        let tx = self.conn.unchecked_transaction().map_err(io_err)?;
+        let updated = tx
+            .execute(
+                "UPDATE history SET time=?3 WHERE id=(SELECT id FROM history
+                 WHERE kind=3 AND key=?1 AND type=0 AND name=?2 AND guid='' AND file='' AND data=''
+                 ORDER BY time DESC,id DESC LIMIT 1)",
+                rusqlite::params![key, name, ticks],
+            )
+            .map_err(io_err)?;
+        if updated == 0 {
+            tx.execute(
+                "INSERT INTO history(kind,key,type,lock,name,time,guid,file,data)
+                     VALUES(3,?1,0,0,?2,?3,'','','')",
+                rusqlite::params![key, name, ticks],
+            )
+            .map_err(io_err)?;
+        }
+        tx.commit().map_err(io_err)
+    }
+
     pub fn get_string(&self, key: &str, name: &str) -> Option<String> {
         string_value(self.raw_value(key, name).ok()??)
     }

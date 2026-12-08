@@ -92,6 +92,11 @@ fn on_key(app: &mut App, key: Key) {
         match out {
             WidgetOut::Stay => {}
             WidgetOut::Cancel => {
+                if matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "mkdir.error") {
+                    app.modal.pop();
+                    crate::mkdir::resume(app, 3);
+                    return;
+                }
                 if matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "describe.readonly")
                     || matches!(app.modal.last(), Some(Modal::Form(form)) if form.id == "describe")
                 {

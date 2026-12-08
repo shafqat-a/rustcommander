@@ -27,6 +27,7 @@ pub mod keys;
 pub mod lang;
 pub mod manager;
 pub mod menus;
+pub mod mkdir;
 pub mod palette;
 pub mod platform;
 pub mod state;

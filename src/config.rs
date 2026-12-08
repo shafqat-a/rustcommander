@@ -113,6 +113,14 @@ pub struct Config {
     pub(crate) trailing_highlights: Vec<HighlightRule>,
     pub associations: Vec<Association>,
     pub user_menu: Vec<UserItem>,
+    #[serde(default)]
+    pub multi_make_dir: bool,
+    #[serde(default)]
+    pub new_folder_history: [String; 2],
+    #[serde(skip)]
+    pub(crate) new_folder_history_dirty: [bool; 2],
+    #[serde(skip)]
+    pub(crate) live_history_db: Option<PathBuf>,
     pub history_cmd: Vec<String>,
     pub history_folder: Vec<PathBuf>,
     pub history_view: Vec<PathBuf>,
@@ -1982,6 +1990,10 @@ impl Default for Config {
             trailing_highlights: Vec::new(),
             associations: Vec::new(),
             user_menu: default_user_menu(),
+            multi_make_dir: false,
+            new_folder_history: Default::default(),
+            new_folder_history_dirty: [false; 2],
+            live_history_db: None,
             history_cmd: Vec::new(),
             history_folder: Vec::new(),
             history_view: Vec::new(),
@@ -2042,6 +2054,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     cfg.right_sort_flags = cfg.left_sort_flags;
     if let Some(db) = db {
         cfg.read_system(db);
+        cfg.read_mkdir(db);
         cfg.read_panel(db);
         if let Some(value) = db.get_optional_i64("Layout", "WidthDecrement") {
             cfg.width_decrement = Some(value.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
@@ -2141,6 +2154,7 @@ fn save_with(
         )
         .map_err(|err| err.to_string())?;
         cfg.write_system(db).map_err(|err| err.to_string())?;
+        cfg.write_mkdir(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
         if let Some(decrement) = cfg.width_decrement {
             db.set_i64("Layout", "WidthDecrement", i64::from(decrement)).map_err(|e| e.to_string())?;
@@ -2178,7 +2192,11 @@ impl Config {
     pub fn load() -> Self {
         let path = crate::platform::env::config_file();
         match crate::configdb::ConfigDb::open() {
-            Ok(db) => load_with(Some(&db), &path),
+            Ok(db) => {
+                let mut config = load_with(Some(&db), &path);
+                config.live_history_db = Some(crate::platform::env::config_dir().join("far.db"));
+                config
+            }
             Err(_) => load_with(None, &path),
         }
     }
@@ -2269,6 +2287,25 @@ impl Config {
             }
         }
         failed
+    }
+
+    fn read_mkdir(&mut self, db: &crate::configdb::ConfigDb) {
+        self.multi_make_dir = db.get_bool("System", "MultiMakeDir", self.multi_make_dir);
+        for (i, key) in ["NewFolder", "NewFolderLinkTarget"].iter().enumerate() {
+            if let Some(last) = db.last_dialog_history(key) {
+                self.new_folder_history[i] = last;
+            }
+        }
+    }
+
+    fn write_mkdir(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        db.set_bool("System", "MultiMakeDir", self.multi_make_dir)?;
+        for (i, key) in ["NewFolder", "NewFolderLinkTarget"].iter().enumerate() {
+            if self.new_folder_history_dirty[i] && self.dialog.edit_history {
+                db.save_dialog_history(key, &self.new_folder_history[i])?;
+            }
+        }
+        Ok(())
     }
 
     /// `use_trash` follows `DeleteToRecycleBin`. `auto_save` follows `AutoSaveSetup`.
