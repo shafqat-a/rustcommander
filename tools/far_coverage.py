@@ -6,7 +6,9 @@ Reads function definitions. Does not copy their bodies. Skips thirdparty.
 
 from __future__ import annotations
 
+import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -181,6 +183,17 @@ def functions_in(path: Path) -> list[str]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plugins", action="store_true", help="generate the separate plugin inventory")
+    parser.add_argument("--ctags", default="ctags", help="Universal Ctags executable for --plugins")
+    args = parser.parse_args()
+    if args.plugins:
+        from plugin_coverage import report
+        try:
+            print(report(ROOT, args.ctags))
+        except (OSError, ValueError, subprocess.CalledProcessError) as err:
+            parser.exit(1, f"Plugin inventory failed: {err}\n")
+        return 0
     files = sorted(
         p for p in FAR.rglob("*") if p.suffix in {".cpp", ".hpp"} and "thirdparty" not in p.parts
     )

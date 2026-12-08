@@ -4,6 +4,8 @@ A dual-panel file manager in the shape of Far Manager. The panels, menus, viewer
 
 `old/` is a checkout of [Far Manager](https://github.com/FarGroup/FarManager) (BSD-3-Clause). It is a behavior reference only. Nothing here is copied from that tree, and Cargo does not build it.
 
+Far compatibility is tracked in the [core function checklist](docs/far-coverage.md) and the [plugin source inventory](docs/far-plugin-coverage.md). Each plugin row identifies a routine and its line in the pinned checkout.
+
 ## Run
 
 ```bash
