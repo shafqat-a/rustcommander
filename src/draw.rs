@@ -557,6 +557,12 @@ fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     let x = rect.x + px;
     let room = rect.width.saturating_sub(px);
     interf::put_clip(buf, x, rect.y, room, &app.cmdline.text, pal.cmdline);
+    if let Some(range) = app.cmdline.selection() {
+        let prefix: String = app.cmdline.text.chars().take(range.start).collect();
+        let selected: String = app.cmdline.text.chars().skip(range.start).take(range.len()).collect();
+        let offset = UnicodeWidthStr::width(prefix.as_str()).min(room as usize) as u16;
+        interf::put_clip(buf, x + offset, rect.y, room - offset, &selected, pal.cmdline_sel);
+    }
     let before: String = app.cmdline.text.chars().take(app.cmdline.cursor).collect();
     let cx = x + UnicodeWidthStr::width(before.as_str()) as u16;
     if cx < rect.x + rect.width {

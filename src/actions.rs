@@ -1260,8 +1260,8 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         "drive.left" => open_on_side(app, SideId::Left, PathBuf::from(item)),
         "drive.right" => open_on_side(app, SideId::Right, PathBuf::from(item)),
         "history.cmd" => {
-            app.cmdline.text = item.to_string();
-            app.cmdline.cursor = app.cmdline.text.chars().count();
+            app.cmdline.clear();
+            app.cmdline.insert(item);
         }
         "history.folder" | "hotplug" => {
             let path = PathBuf::from(item);

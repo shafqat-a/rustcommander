@@ -356,6 +356,9 @@ fn switch_view_file(app: &mut App, next: bool) {
 fn panel_key(app: &mut App, key: Key) {
     let page = panel_page(app);
     if !key.shift { app.active_side_mut().files.end_shift_selection(); }
+    if command_edit_key(app, key) {
+        return;
+    }
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
         (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
@@ -508,11 +511,6 @@ fn panel_key(app: &mut App, key: Key) {
             app.active_side_mut().files.set_view_mode(mode);
             app.active_side_mut().view = PanelView::Files;
             ensure_active_file_visible(app);
-        }
-        (true, false, false, BaseKey::Left | BaseKey::Right)
-            if !app.cmdline.is_empty() || (!app.left.visible && !app.right.visible) =>
-        {
-            app.cmdline.move_word(key.base == BaseKey::Right, &app.config.cmdline.word_dividers);
         }
         (true, false, false, BaseKey::Left) if app.cmdline.is_empty() => {
             app.split = app.split.saturating_sub(5).max(15);
@@ -704,7 +702,7 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (false, false, false, BaseKey::Char(c)) if !key.ctrl && !key.alt => {
             app.fast.clear();
-            app.cmdline.insert(&c.to_string());
+            insert_command_text(app, &c.to_string());
         }
         _ => {}
     }
@@ -755,6 +753,60 @@ fn jump_ends(app: &mut App, home: bool) {
             }
         }
     }
+}
+
+fn command_edit_key(app: &mut App, key: Key) -> bool {
+    let hidden = !app.left.visible && !app.right.visible;
+    if hidden && key.ctrl && !key.alt && !key.shift && matches!(key.base, BaseKey::Char('u' | 'U')) {
+        app.cmdline.clear_mark();
+        return true;
+    }
+    if !hidden && app.cmdline.is_empty() {
+        return false;
+    }
+    let arrows = matches!(key.base, BaseKey::Left | BaseKey::Right);
+    let ends = matches!(key.base, BaseKey::Home | BaseKey::End);
+    let edit_move = if key.shift {
+        (key.alt || key.ctrl || hidden || (arrows && panel_stripes(app) == 1)) && (arrows || ends)
+    } else {
+        !key.alt && (arrows || (!key.ctrl && ends))
+    };
+    if edit_move {
+        let edit = &mut app.cmdline;
+        let before = edit.cursor;
+        match key.base {
+            BaseKey::Left | BaseKey::Right if key.ctrl => {
+                edit.move_word(key.base == BaseKey::Right, &app.config.cmdline.word_dividers);
+            }
+            BaseKey::Left => edit.left(),
+            BaseKey::Right => edit.right(),
+            BaseKey::Home => edit.cursor = 0,
+            BaseKey::End => edit.cursor = edit.text.chars().count(),
+            _ => unreachable!(),
+        }
+        if key.shift {
+            edit.extend_mark(before);
+        } else if !app.config.cmdline.edit_block {
+            edit.clear_mark();
+        }
+        return true;
+    }
+    if !key.alt && !key.ctrl && !key.shift && matches!(key.base, BaseKey::Backspace | BaseKey::Delete) {
+        if app.config.cmdline.del_removes_blocks && app.cmdline.remove_marked_text() {
+            return true;
+        }
+        if !app.config.cmdline.edit_block {
+            app.cmdline.clear_mark();
+        }
+    }
+    false
+}
+
+fn insert_command_text(app: &mut App, text: &str) {
+    if !app.config.cmdline.edit_block {
+        app.cmdline.remove_marked_text();
+    }
+    app.cmdline.insert(text);
 }
 
 fn history_step(app: &mut App, older: bool) {
@@ -813,9 +865,10 @@ fn complete(app: &mut App) {
     app.complete_at += 1;
     if let Some(pos) = app.cmdline.text.rfind(|c: char| c.is_whitespace()) {
         let keep = app.cmdline.text[..=pos].to_string();
-        app.cmdline.text = keep;
+        app.cmdline.clear();
+        app.cmdline.insert(&keep);
     } else {
-        app.cmdline.text.clear();
+        app.cmdline.clear();
     }
     let quoted = if app.config.quote_names {
         crate::platform::path::quote_if_needed(&name)
@@ -835,7 +888,7 @@ fn paste(app: &mut App, text: &str) {
         return;
     }
     if app.screens.is_empty() {
-        app.cmdline.insert(text);
+        insert_command_text(app, text);
     }
 }
 
@@ -1296,6 +1349,39 @@ mod command_history_tests {
         app.cmdline.clear();
         on_input(&mut app, key(BaseKey::Left));
         assert_eq!(app.split, split);
+    }
+
+    #[test]
+    fn command_edit_block_keys_replace_or_keep_marked_text() {
+        let scratch = TestScratchDir::new();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        let mark = |base| Input::Key(Key { base, ctrl: false, alt: true, shift: true });
+        app.cmdline.insert("Aβé");
+        on_input(&mut app, mark(BaseKey::Left));
+        on_input(&mut app, mark(BaseKey::Left));
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = "$g".into();
+        let area = Rect::new(0, 0, 90, 25);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        draw::render(&app, area, &mut buffer);
+        let y = draw::layout(&app, area).cmd.y;
+        assert_eq!(buffer[(3, y)].symbol(), "é");
+        assert_eq!(buffer[(3, y)].style().bg, app.config.palette().cmdline_sel.bg);
+        on_input(&mut app, Input::Paste("界".into()));
+        assert_eq!(app.cmdline.text, "A界");
+        app.config.cmdline.edit_block = true;
+        on_input(&mut app, mark(BaseKey::Home));
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::End)));
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Backspace)));
+        assert!(app.cmdline.is_empty());
+        app.cmdline.insert("one two");
+        on_input(&mut app, mark(BaseKey::Home));
+        app.left.visible = false;
+        app.right.visible = false;
+        on_input(&mut app, Input::Key(Key { base: BaseKey::Char('u'), ctrl: true, alt: false, shift: false }));
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Delete)));
+        assert_eq!(app.cmdline.text, "ne two");
+
     }
 
     #[test]
