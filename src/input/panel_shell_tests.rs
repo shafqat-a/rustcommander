@@ -7,7 +7,9 @@ fn with_panels(test: impl FnOnce(&mut App)) {
         .as_nanos();
     let fixture = crate::platform::env::temp_dir().join(format!("rc-d1-{unique}"));
     crate::platform::fs::create_dir(&fixture).unwrap();
-    test(&mut App::fresh(fixture.clone(), fixture.clone()));
+    let mut app = App::fresh(fixture.clone(), fixture.clone());
+    app.tree_mount_roots = Some(vec![fixture.clone()]);
+    test(&mut app);
     crate::platform::fs::remove_tree(&fixture).unwrap();
 }
 

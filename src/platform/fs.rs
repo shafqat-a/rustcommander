@@ -873,6 +873,72 @@ pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// All mount boundaries, including bind and virtual mounts omitted from the drive menu.
+pub fn tree_mount_roots() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let data = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        mountinfo_roots(&data)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        volumes().into_iter().map(|v| v.root).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_roots(bytes: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut roots = Vec::new();
+    for line in bytes.split(|&b| b == b'\n') {
+        let Some(field) = line.split(|&b| b == b' ').nth(4) else {
+            continue;
+        };
+        let mut path = Vec::with_capacity(field.len());
+        let mut pos = 0;
+        while pos < field.len() {
+            if field[pos] == b'\\'
+                && field
+                    .get(pos + 1..pos + 4)
+                    .is_some_and(|s| s.iter().all(|b| (b'0'..=b'7').contains(b)) && s[0] <= b'3')
+            {
+                path.push(
+                    (field[pos + 1] - b'0') * 64
+                        + (field[pos + 2] - b'0') * 8
+                        + (field[pos + 3] - b'0'),
+                );
+                pos += 4;
+            } else {
+                path.push(field[pos]);
+                pos += 1;
+            }
+        }
+        roots.push(PathBuf::from(std::ffi::OsString::from_vec(path)));
+    }
+    roots
+}
+
+/// Read immediate child directories using directory-entry types without following links.
+pub fn tree_children(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut children = Vec::new();
+    for item in std::fs::read_dir(dir)? {
+        let Ok(item) = item else { continue };
+        if item.file_type().is_ok_and(|k| k.is_dir()) {
+            children.push(item.path());
+        }
+    }
+    children.sort_by_cached_key(|p| {
+        (
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase(),
+            p.clone(),
+        )
+    });
+    Ok(children)
+}
+
 pub fn volumes() -> Vec<Volume> {
     backend::volumes()
 }
@@ -1405,6 +1471,15 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    #[cfg(target_os="linux")]
+    #[test]
+    fn mountinfo_roots_preserves_escaped_mount_names_and_nested_mounts() {
+        use std::os::unix::ffi::OsStrExt;
+        let roots=mountinfo_roots(b"11 8 0:1 / / rw - tmpfs tmpfs rw\n12 11 0:2 / /my\\040disk rw - ext4 dev rw\n13 12 0:2 / /my\\040disk/\\377 rw - ext4 dev rw\n");
+        assert_eq!(roots[0],Path::new("/"));
+        assert_eq!(roots[1],Path::new("/my disk"));
+        assert_eq!(roots[2].as_os_str().as_bytes(),b"/my disk/\xff");
+    }
     #[test]
     fn metadata_change_time_preserves_native_nanoseconds() {
         use std::os::unix::fs::MetadataExt;

@@ -16,6 +16,7 @@ fn scratch() -> (fs::TestScratchDir, fs::TestScratchDir, App) {
         fs::create_dir(&right.0.join(sub)).unwrap();
     }
     let mut app = App::fresh(left.0.clone(), right.0.clone());
+    app.tree_mount_roots = Some(vec![left.0.clone(), right.0.clone()]);
     let db = ConfigDb::open_at(&left.0.join("opt.db")).unwrap();
     db.set_bool("Panel.Tree", "TurnOffCompletely", false)
         .unwrap();
@@ -347,4 +348,45 @@ fn missing_free_root_keeps_transfer_form_and_its_destination() {
     };
     assert_eq!(form.edits()[0], "missing-directory");
     assert!(app.job.is_none());
+}
+
+#[test]
+fn entering_tree_selects_current_directory_under_its_volume_root() {
+    let (_left, right, mut app) = scratch();
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("alpha"));
+    actions::run_menu(&mut app, "left.tree");
+    assert_eq!(app.left.tree.current().unwrap().path, right.0.join("alpha"));
+    key(&mut app, BaseKey::Home);
+    assert_eq!(app.left.tree.current().unwrap().path, right.0);
+    key(&mut app, BaseKey::Down);
+    assert_eq!(app.left.tree.current().unwrap().name, "alpha");
+}
+
+#[test]
+fn longest_volume_boundary_excludes_nested_mount_contents_and_keeps_other_branches_lazy() {
+    let (_left, right, mut app) = scratch();
+    for path in ["0-earlier", "0-earlier/unread", "mount", "mount/deep"] {
+        fs::create_dir(&right.0.join(path)).unwrap();
+    }
+    let child_mount = right.0.join("mount");
+    app.tree_mount_roots
+        .as_mut()
+        .unwrap()
+        .push(child_mount.clone());
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("beta"));
+    actions::run_menu(&mut app, "left.tree");
+    assert_eq!(app.left.tree.root, right.0);
+    assert!(!app
+        .left
+        .tree
+        .rows
+        .iter()
+        .any(|r| r.name == "unread" || r.name == "deep"));
+    crate::actions::open_on_side(&mut app, SideId::Right, child_mount.clone());
+    input::on_input(&mut app, Input::Resize(80, 25));
+    assert_eq!(app.left.tree.root, child_mount);
+    key(&mut app, BaseKey::Home);
+    assert_eq!(app.left.tree.current().unwrap().path, child_mount);
+    key(&mut app, BaseKey::Down);
+    assert_eq!(app.left.tree.current().unwrap().name, "deep");
 }

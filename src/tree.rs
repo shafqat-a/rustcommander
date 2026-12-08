@@ -12,6 +12,23 @@ pub struct Row {
     pub path: PathBuf,
     pub name: String,
     pub depth: usize,
+    loaded: bool,
+}
+
+impl Row {
+    fn child(path: PathBuf, depth: usize) -> Self {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            path,
+            name,
+            depth,
+            loaded: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -21,8 +38,16 @@ pub struct TreePanel {
     pub rows: Vec<Row>,
     pub cursor: usize,
     pub scroll: usize,
-    // Children of all rows before this index have been inserted in preorder.
-    scanned: usize,
+    mounts: Vec<PathBuf>,
+}
+
+fn volume_root(dir: &Path, mounts: &[PathBuf]) -> PathBuf {
+    mounts
+        .iter()
+        .filter(|p| dir.starts_with(p))
+        .max_by_key(|p| p.components().count())
+        .cloned()
+        .unwrap_or_else(|| path::root_of(dir))
 }
 
 impl TreePanel {
@@ -37,6 +62,7 @@ impl TreePanel {
                 path: root.to_owned(),
                 name: path::display(root),
                 depth: 0,
+                loaded: false,
             });
         }
         tree
@@ -44,31 +70,80 @@ impl TreePanel {
     pub fn current(&self) -> Option<&Row> {
         self.rows.get(self.cursor)
     }
-    fn scan_next(&mut self) -> bool {
-        let Some(row) = self.rows.get(self.scanned) else {
-            return false;
-        };
-        let depth = row.depth + 1;
-        let mut children = Vec::new();
-        if let Ok(items) = fs::read_directory(&row.path) {
-            children.extend(
-                items
-                    .into_iter()
-                    .filter(|f| f.is_dir && !f.is_symlink)
-                    .map(|f| Row {
-                        path: f.path,
-                        name: f.name,
-                        depth,
-                    }),
-            );
-            children.sort_by_cached_key(|r| (r.name.to_lowercase(), r.name.clone()));
-        }
-        self.scanned += 1;
-        self.rows.splice(self.scanned..self.scanned, children);
-        true
+    fn for_dir(dir: &Path, mounts: Vec<PathBuf>) -> Self {
+        let root = volume_root(dir, &mounts);
+        let mut tree = Self::from_root(&root);
+        tree.mounts = mounts;
+        tree.synced_dir = dir.to_owned();
+        tree.position_on(dir);
+        tree.scroll = tree.cursor;
+        tree
     }
-    fn scan_to(&mut self, end: usize) {
-        while self.scanned < end && self.scan_next() {}
+    fn position_on(&mut self, target: &Path) {
+        let Ok(parts) = target.strip_prefix(&self.root) else {
+            return;
+        };
+        let mut dir = self.root.clone();
+        self.cursor = 0;
+        for part in parts.components() {
+            self.expand(self.cursor);
+            dir.push(part);
+            let Some(i) = self.rows.iter().position(|r| r.path == dir) else {
+                break;
+            };
+            self.cursor = i;
+        }
+    }
+    fn expand(&mut self, i: usize) {
+        let Some(row) = self.rows.get_mut(i) else {
+            return;
+        };
+        if row.loaded {
+            return;
+        }
+        row.loaded = true;
+        if row.depth != 0 && self.mounts.contains(&row.path) {
+            return;
+        }
+        let depth = row.depth + 1;
+        let Ok(paths) = fs::tree_children(&row.path) else {
+            return;
+        };
+        if i < self.cursor {
+            self.cursor += paths.len();
+        }
+        if i < self.scroll {
+            self.scroll += paths.len();
+        }
+        let children = paths.into_iter().map(|path| Row::child(path, depth));
+        self.rows.splice(i + 1..i + 1, children);
+    }
+    fn next(&mut self, i: usize) -> Option<usize> {
+        self.expand(i);
+        (i + 1 < self.rows.len()).then_some(i + 1)
+    }
+    fn last_descendant(&mut self, mut i: usize) -> usize {
+        loop {
+            self.expand(i);
+            let depth = self.rows[i].depth;
+            let end = self.rows[i + 1..]
+                .iter()
+                .take_while(|r| r.depth > depth)
+                .count()
+                + i;
+            if end == i {
+                return i;
+            }
+            i = end;
+        }
+    }
+    fn prev(&mut self, i: usize) -> Option<usize> {
+        let prev = i.checked_sub(1)?;
+        Some(if self.rows[i].path.starts_with(&self.rows[prev].path) {
+            prev
+        } else {
+            self.last_descendant(prev)
+        })
     }
     pub fn ensure(&mut self, height: usize) {
         let height = height.max(1);
@@ -76,39 +151,34 @@ impl TreePanel {
             .scroll
             .min(self.cursor)
             .max((self.cursor + 1).saturating_sub(height));
-        self.scan_to(self.scroll.saturating_add(height));
+        // Keep the current directory visible without enumerating unrelated subtrees
+        // before it. Navigation materializes siblings and ancestors on demand.
+        for i in self.cursor..self.scroll.saturating_add(height) {
+            if i >= self.rows.len() {
+                break;
+            }
+            self.expand(i);
+        }
     }
     pub fn move_by(&mut self, delta: isize) {
-        let pos = self.cursor.saturating_add_signed(delta);
-        self.scan_to(pos);
-        self.cursor = pos.min(self.rows.len().saturating_sub(1));
+        for _ in 0..delta.unsigned_abs() {
+            let next = if delta > 0 {
+                self.next(self.cursor)
+            } else {
+                self.prev(self.cursor)
+            };
+            let Some(next) = next else { break };
+            self.cursor = next;
+        }
     }
     fn refresh(&mut self) {
-        let current = self.current().map(|r| r.path.clone());
-        let old_cursor = self.cursor;
-        let synced_dir = self.synced_dir.clone();
-        *self = Self::from_root(&self.root);
-        self.synced_dir = synced_dir;
-        if let Some(current) = current {
-            // Current and all ancestors lie in the old cursor's prefix unless the
-            // directory changed. Stop after passing its branch, including stale paths.
-            let mut best = 0;
-            while let Some(row) = self.rows.get(self.scanned) {
-                if current.starts_with(&row.path) {
-                    best = self.scanned;
-                    if row.path == current {
-                        break;
-                    }
-                } else if !row.path.starts_with(&self.rows[best].path) {
-                    break;
-                }
-                self.scan_next();
-                if self.scanned > old_cursor && !fs::is_dir(&current) {
-                    break;
-                }
-            }
-            self.cursor = best;
-        }
+        let current = self
+            .current()
+            .map(|r| r.path.clone())
+            .unwrap_or_else(|| self.root.clone());
+        let synced = self.synced_dir.clone();
+        *self = Self::for_dir(&current, std::mem::take(&mut self.mounts));
+        self.synced_dir = synced;
     }
     fn peer(&mut self, forward: bool) {
         let Some(depth) = self.current().map(|r| r.depth) else {
@@ -118,21 +188,27 @@ impl TreePanel {
             return;
         }
         if forward {
-            let mut pos = self.cursor + 1;
-            loop {
-                self.scan_to(pos);
-                let Some(row) = self.rows.get(pos) else { break };
-                if row.depth == depth {
-                    self.cursor = pos;
-                    break;
+            let mut i = self.cursor + 1;
+            while i < self.rows.len() {
+                let other = self.rows[i].depth;
+                if other == depth {
+                    self.cursor = i;
+                    return;
                 }
-                pos += 1;
+                if other < depth {
+                    self.expand(i);
+                }
+                i += 1;
             }
-        } else if let Some(pos) = self.rows[..self.cursor]
-            .iter()
-            .rposition(|r| r.depth == depth)
-        {
-            self.cursor = pos;
+        } else {
+            let mut i = self.cursor;
+            while let Some(prev) = self.prev(i) {
+                if self.rows[prev].depth == depth {
+                    self.cursor = prev;
+                    return;
+                }
+                i = prev;
+            }
         }
     }
     fn navigate(&mut self, key: Key, height: usize) -> bool {
@@ -145,8 +221,9 @@ impl TreePanel {
             (false, false, false, PageDown) => self.move_by(height as isize),
             (false, false, false, Home) => self.cursor = 0,
             (false, false, false, End) => {
-                while self.scan_next() {}
-                self.cursor = self.rows.len().saturating_sub(1);
+                if !self.rows.is_empty() {
+                    self.cursor = self.last_descendant(0);
+                }
             }
             (false, false, false, Char('+' | '-')) => self.peer(key.base == Char('+')),
             _ => return false,
@@ -180,7 +257,12 @@ pub(crate) fn open_panel(app: &mut App, side: SideId) {
     let Some(root) = panel_dir(app, side.other()) else {
         return;
     };
-    let mut tree = TreePanel::from_root(&root);
+    let mut tree = TreePanel::for_dir(
+        &root,
+        app.tree_mount_roots
+            .clone()
+            .unwrap_or_else(fs::tree_mount_roots),
+    );
     if tree.rows.is_empty() {
         return;
     }
@@ -205,11 +287,11 @@ pub(crate) fn sync_panels(app: &mut App) {
         let dir = dir.clone();
         let height = app.rows as usize;
         let tree = &mut app.side_mut(side).tree;
-        if let Some(pos) = tree.rows.iter().position(|row| row.path == dir) {
-            tree.cursor = pos;
+        if tree.root == volume_root(&dir, &tree.mounts) {
+            tree.position_on(&dir);
             tree.synced_dir = dir;
         } else {
-            *tree = TreePanel::from_root(&dir);
+            *tree = TreePanel::for_dir(&dir, tree.mounts.clone());
         }
         tree.ensure(height);
     }
@@ -329,35 +411,22 @@ impl FolderPicker {
             return;
         }
         let needle = text.to_lowercase();
-        // Scan forward on demand until a match. Reverse wrap needs the last row.
         let start = self.tree.cursor;
-        let matches = |row: &Row| row.name.to_lowercase().starts_with(&needle);
-        let found = if direction > 0 {
-            let mut i = start + usize::from(next);
-            loop {
-                self.tree.scan_to(i);
-                match self.tree.rows.get(i) {
-                    Some(row) if matches(row) => break Some(i),
-                    Some(_) => i += 1,
-                    None => {
-                        break self.tree.rows[..start.min(self.tree.rows.len())]
-                            .iter()
-                            .position(matches)
-                    }
+        let matches = |r: &Row| r.name.to_lowercase().starts_with(&needle);
+        let n = self.tree.rows.len();
+        if n == 0 {
+            return;
+        }
+        let found = (0..n)
+            .map(|d| {
+                let step = d + usize::from(next);
+                if direction > 0 {
+                    (start + step) % n
+                } else {
+                    (start + n - step % n) % n
                 }
-            }
-        } else {
-            self.tree.rows[..start]
-                .iter()
-                .rposition(matches)
-                .or_else(|| {
-                    while self.tree.scan_next() {}
-                    self.tree.rows[start..]
-                        .iter()
-                        .rposition(matches)
-                        .map(|i| start + i)
-                })
-        };
+            })
+            .find(|&i| matches(&self.tree.rows[i]));
         if let Some(i) = found {
             self.tree.cursor = i;
             self.search = text;
@@ -426,7 +495,15 @@ pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
     let Some(root) = root else {
         return;
     };
-    let tree = TreePanel::from_root(&root);
+    if !fs::is_dir(&root) {
+        return;
+    }
+    let tree = TreePanel::for_dir(
+        &root,
+        app.tree_mount_roots
+            .clone()
+            .unwrap_or_else(fs::tree_mount_roots),
+    );
     if tree.rows.is_empty() {
         return;
     }
