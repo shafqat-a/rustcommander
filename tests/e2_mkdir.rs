@@ -173,9 +173,11 @@ fn f7_from_tree_targets_the_current_directory_and_virtual_sources_are_inert() {
         let subtree = dir.join("selected");
         fs::create_dir(&subtree).unwrap();
         fs::create_dir(&subtree.join("child")).unwrap();
-        app.left.tree = rustcommander::tree::TreePanel::from_root(&subtree);
+        app.config.tree.turn_off_completely = false;
+        rustcommander::actions::run_menu(app, "left.tree");
+        press(app, BaseKey::Down);
         let selected = app.left.tree.current().unwrap().path.clone();
-        app.left.view = rustcommander::state::PanelView::Tree;
+        assert_eq!(selected, subtree);
         open(app);
         paste(app, "nested");
         press(app, BaseKey::Enter);

@@ -153,7 +153,7 @@ mod mode_live_tests {
 pub fn run_menu(app: &mut App, id: &str) {
     // Tree file operations need their own source adapter before starting host jobs.
     if app.active_side().view == PanelView::Tree && matches!(id,
-        "copy" | "move" | "delete" | "wipe" | "link" | "mkdir" | "add" | "extract" |
+        "copy" | "move" | "delete" | "wipe" | "link" | "add" | "extract" |
         "attr" | "apply" | "describe"
     ) {
         return;
