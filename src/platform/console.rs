@@ -124,6 +124,16 @@ fn map_key(key: KeyEvent) -> Option<Key> {
         KeyCode::Modifier(ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift) => {
             BaseKey::ModifierShift
         }
+        KeyCode::Char(c) if ctrl && key.state.contains(crossterm::event::KeyEventState::KEYPAD) => {
+            match c {
+                '2' if !alt => BaseKey::Down,
+                '4' if !alt && !shift => BaseKey::Left,
+                '5' if !shift => BaseKey::KeypadBegin,
+                '6' if !alt && !shift => BaseKey::Right,
+                '8' if !alt => BaseKey::Up,
+                _ => BaseKey::Char(c),
+            }
+        }
         KeyCode::Char(c) => BaseKey::Char(c),
         KeyCode::F(n) => BaseKey::F(n),
         KeyCode::Up => BaseKey::Up,
@@ -140,6 +150,7 @@ fn map_key(key: KeyEvent) -> Option<Key> {
         KeyCode::BackTab => BaseKey::BackTab,
         KeyCode::Backspace => BaseKey::Backspace,
         KeyCode::Delete => BaseKey::Delete,
+        KeyCode::KeypadBegin => BaseKey::KeypadBegin,
         KeyCode::Insert => BaseKey::Insert,
         KeyCode::Null => return None,
         _ => return None,
@@ -183,6 +194,20 @@ mod tests {
     use super::*;
     use crate::keys::{far_name, BaseKey};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn modified_keypad_geometry_keys_are_distinct_from_number_row() {
+        use crossterm::event::KeyEventState;
+        for (digit, expected) in [('2', BaseKey::Down), ('4', BaseKey::Left),
+            ('5', BaseKey::KeypadBegin), ('6', BaseKey::Right), ('8', BaseKey::Up)] {
+            let mut event = KeyEvent::new(KeyCode::Char(digit), KeyModifiers::CONTROL);
+            assert_eq!(map_key(event).unwrap().base, BaseKey::Char(digit));
+            event.state = KeyEventState::KEYPAD;
+            assert_eq!(map_key(event).unwrap().base, expected);
+            event.modifiers = KeyModifiers::empty();
+            assert_eq!(map_key(event).unwrap().base, BaseKey::Char(digit));
+        }
+    }
 
     #[test]
     fn disambiguated_ctrl_chords_stay_letters() {

@@ -28,21 +28,9 @@ pub fn layout(app: &App, area: Rect) -> Regions {
         0
     };
     let cmd_y = area.height.saturating_sub(key_h + 1);
-    let gap = app.gap.min(cmd_y.saturating_sub(4));
-    let panel_bottom = cmd_y.saturating_sub(gap);
-    let panel_h = panel_bottom;
-    let left_w = if app.left.visible && app.right.visible {
-        ((area.width as u32 * app.split as u32) / 100) as u16
-    } else if app.left.visible {
-        area.width
-    } else {
-        0
-    };
-    let left_w = if app.left.visible && app.right.visible && area.width >= 16 {
-        left_w.clamp(8, area.width.saturating_sub(8))
-    } else {
-        left_w.min(area.width)
-    };
+    let max_gap = area.height.saturating_sub(8);
+    let [left_h, right_h] = app.config.height_decrements.map(|gap| cmd_y.saturating_sub(gap.min(max_gap)));
+    let left_w = (i32::from(area.width.div_ceil(2)) - app.width_decrement(area.width)) as u16;
     let left_wants_full = app.left.visible
         && app.left.view == PanelView::Files
         && app.left.files.panel_mode().full_screen;
@@ -51,18 +39,18 @@ pub fn layout(app: &App, area: Rect) -> Regions {
         && app.right.files.panel_mode().full_screen;
     let left_full = left_wants_full && (!right_wants_full || app.active == SideId::Left);
     let right_full = right_wants_full && !left_full;
-    let left = if app.left.visible && !right_full && panel_h > 0 && left_w > 0 {
+    let left = if app.left.visible && !right_full && left_h > 0 && left_w > 0 {
         Some(Rect {
             x: area.x,
             y: area.y,
             width: if left_full { area.width } else { left_w },
-            height: panel_h,
+            height: left_h,
         })
     } else {
         None
     };
     let right =
-        if app.right.visible && !left_full && panel_h > 0 && (right_full || left_w < area.width) {
+        if app.right.visible && !left_full && right_h > 0 && (right_full || left_w < area.width) {
             Some(Rect {
                 x: if right_full { area.x } else { area.x + left_w },
                 y: area.y,
@@ -71,7 +59,7 @@ pub fn layout(app: &App, area: Rect) -> Regions {
                 } else {
                     area.width - left_w
                 },
-                height: panel_h,
+                height: right_h,
             })
         } else {
             None
@@ -1488,7 +1476,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         fs::write_bytes(&dir.join("very-long-file-name.txt"), b"x").unwrap();
         let mut app = App::fresh(dir.clone(), dir.clone());
-        app.split = 25;
+        app.config.split = 25;
         let area = Rect::new(0, 0, 40, 14);
         for mode in 0..10 {
             app.left.files.set_view_mode(mode);
@@ -1547,7 +1535,9 @@ mod tests {
         let panel = layout(&app, area).left.unwrap();
         let text = buffer_text(&buf);
         assert!(text.lines().nth(3).unwrap().contains("√ item"), "{text}");
-        let status = text.lines().nth((panel.height - 3) as usize).unwrap();
+        let status = (panel.x..panel.right())
+            .map(|x| buf.cell((x, panel.bottom() - 3)).unwrap().symbol())
+            .collect::<String>();
         assert!(status.ends_with("item║"), "{status}");
         fs::remove_tree(&dir).unwrap();
     }

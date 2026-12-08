@@ -92,9 +92,13 @@ impl ConfigDb {
 
     /// Missing row, or a value that is not an integer, returns `default`.
     pub fn get_i64(&self, key: &str, name: &str, default: i64) -> i64 {
+        self.get_optional_i64(key, name).unwrap_or(default)
+    }
+
+    pub fn get_optional_i64(&self, key: &str, name: &str) -> Option<i64> {
         match self.raw_value(key, name) {
-            Ok(Some(rusqlite::types::Value::Integer(value))) => value,
-            _ => default,
+            Ok(Some(rusqlite::types::Value::Integer(value))) => Some(value),
+            _ => None,
         }
     }
 

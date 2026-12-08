@@ -27,6 +27,10 @@ pub struct Config {
     pub left_hidden: bool,
     pub right_hidden: bool,
     pub split: u16,
+    #[serde(default)]
+    pub width_decrement: Option<i32>,
+    #[serde(default)]
+    pub height_decrements: [u16; 2],
     pub show_clock: bool,
     pub show_keybar: bool,
     pub use_mouse: bool,
@@ -1925,6 +1929,8 @@ impl Default for Config {
             left_hidden: false,
             right_hidden: false,
             split: 50,
+            width_decrement: None,
+            height_decrements: [0; 2],
             show_clock: true,
             show_keybar: true,
             use_mouse: true,
@@ -2027,6 +2033,15 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     if let Some(db) = db {
         cfg.read_system(db);
         cfg.read_panel(db);
+        if let Some(value) = db.get_optional_i64("Layout", "WidthDecrement") {
+            cfg.width_decrement = Some(value.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+        }
+        for (height, name) in cfg.height_decrements.iter_mut()
+            .zip(["LeftHeightDecrement", "RightHeightDecrement"])
+        {
+            *height = db.get_i64("Layout", name, i64::from(*height))
+                .clamp(0, u16::MAX as i64) as u16;
+        }
         cfg.panel_filters = crate::filefilter::PanelFilters::load(db).unwrap_or_default().into();
         cfg.read_sort_layers(db);
         cfg.read_panel_sort_state(db);
@@ -2117,6 +2132,12 @@ fn save_with(
         .map_err(|err| err.to_string())?;
         cfg.write_system(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
+        if let Some(decrement) = cfg.width_decrement {
+            db.set_i64("Layout", "WidthDecrement", i64::from(decrement)).map_err(|e| e.to_string())?;
+        }
+        for (height, name) in cfg.height_decrements.iter().zip(["LeftHeightDecrement", "RightHeightDecrement"]) {
+            db.set_i64("Layout", name, i64::from(*height)).map_err(|e| e.to_string())?;
+        }
         cfg.write_sort_layers(db).map_err(|err| err.to_string())?;
         cfg.write_panel_sort_state(db).map_err(|err| err.to_string())?;
         cfg.write_tree(db).map_err(|err| err.to_string())?;
@@ -2948,6 +2969,24 @@ mod tests {
         fn drop(&mut self) {
             let _ = crate::platform::fs::remove_tree(&self.0);
         }
+    }
+
+    #[test]
+    fn layout_rows_override_legacy_split_and_round_trip() {
+        let scratch = Scratch::new("panel-layout");
+        let path = scratch.0.join("config.json");
+        let db = ConfigDb::open_at(&scratch.0.join("far.db")).unwrap();
+        db.set_i64("Layout", "WidthDecrement", -1).unwrap();
+        db.set_i64("Layout", "LeftHeightDecrement", 2).unwrap();
+        let mut cfg = load_with(Some(&db), &path);
+        assert_eq!(cfg.width_decrement, Some(-1));
+        assert_eq!(cfg.height_decrements, [2, 0]);
+        cfg.width_decrement = Some(4);
+        cfg.height_decrements = [5, 3];
+        save_with(Some(&db), &path, &cfg).unwrap();
+        assert_eq!(db.get_i64("Layout", "WidthDecrement", 0), 4);
+        assert_eq!(db.get_i64("Layout", "LeftHeightDecrement", 0), 5);
+        assert_eq!(db.get_i64("Layout", "RightHeightDecrement", 0), 3);
     }
 
     fn sample() -> Config {

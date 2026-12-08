@@ -81,6 +81,7 @@ pub struct Side {
     pub files: FileList,
     pub view: PanelView,
     pub visible: bool,
+    pub visible_before_hide: bool,
     pub info_scroll: usize,
     pub quick_scroll: usize,
     pub tree: TreePanel,
@@ -94,6 +95,7 @@ impl Side {
             files: FileList::open(Place::Dir(path), opt, mode),
             view: PanelView::Files,
             visible: true,
+            visible_before_hide: false,
             info_scroll: 0,
             quick_scroll: 0,
             tree,
@@ -139,8 +141,6 @@ pub struct App {
     pub left: Side,
     pub right: Side,
     pub active: SideId,
-    pub split: u16,
-    pub gap: u16,
     pub cmdline: CmdLine,
     pub modal: Vec<Modal>,
     pub screens: Vec<Screen>,
@@ -179,11 +179,9 @@ impl App {
         let left_opt = list_opt(&config, true);
         let right_opt = list_opt(&config, false);
         Self {
-            split: config.split.clamp(15, 85),
             left: Side::open(left_path, left_opt, config.left_mode),
             right: Side::open(right_path, right_opt, config.right_mode),
             active: SideId::Left,
-            gap: 0,
             cmdline: CmdLine::new(),
             modal: Vec::new(),
             screens: Vec::new(),
@@ -239,6 +237,70 @@ impl App {
         self.side_mut(id)
     }
 
+    pub fn focus_other_panel(&mut self) {
+        let other = self.active.other();
+        if self.side(other).visible {
+            self.active = other;
+            self.fast.clear();
+        }
+    }
+
+    pub fn toggle_panel(&mut self, id: SideId) {
+        self.side_mut(id).visible = !self.side(id).visible;
+        if self.side(id).visible && !self.side(id.other()).visible {
+            self.active = id;
+        } else if !self.side(id).visible && self.side(id.other()).visible {
+            self.active = id.other();
+        }
+    }
+
+    pub fn toggle_panels(&mut self) {
+        if self.left.visible || self.right.visible {
+            for side in [&mut self.left, &mut self.right] {
+                side.visible_before_hide = side.visible;
+                side.visible = false;
+            }
+        } else {
+            let show_both = !self.left.visible_before_hide && !self.right.visible_before_hide;
+            for side in [&mut self.left, &mut self.right] {
+                side.visible = show_both || side.visible_before_hide;
+            }
+            if !self.active_side().visible {
+                self.focus_other_panel();
+            }
+        }
+    }
+
+    pub fn width_decrement(&self, cols: u16) -> i32 {
+        let center = i32::from(cols.div_ceil(2));
+        let decrement = self.config.width_decrement.unwrap_or_else(|| {
+            // Older setup documents store the divider as a percentage.
+            let percent = i32::from(self.config.split.clamp(15, 85));
+            center - (i32::from(cols) * percent + 50) / 100
+        });
+        Self::clamp_width(cols, decrement)
+    }
+
+    fn clamp_width(cols: u16, decrement: i32) -> i32 {
+        let limit = i32::from((cols.saturating_sub(1) / 2).saturating_sub(10));
+        decrement.clamp(-limit, limit)
+    }
+
+    pub fn resize_width(&mut self, delta: i32) {
+        let width = Self::clamp_width(self.cols, self.width_decrement(self.cols) + delta);
+        self.config.width_decrement = Some(width);
+    }
+
+    pub fn resize_height(&mut self, shrink: bool, active_only: bool) {
+        let max = self.rows.saturating_sub(8);
+        for id in [SideId::Left, SideId::Right] {
+            if !active_only || self.active == id {
+                let h = &mut self.config.height_decrements[id as usize];
+                *h = if shrink { h.saturating_add(1).min(max) } else { h.saturating_sub(1) };
+            }
+        }
+    }
+
     pub fn sync_config_from_panels(&mut self) {
         let left = self.left.files.startup_panel();
         let right = self.right.files.startup_panel();
@@ -253,7 +315,6 @@ impl App {
         self.config.left_hidden = left.opt.show_hidden;
         self.config.right_hidden = right.opt.show_hidden;
         self.config.panel.show_hidden = self.config.left_hidden;
-        self.config.split = self.split;
         self.config.dirs_first = left.opt.dirs_first;
         self.config.select_on_top = left.opt.selected_first;
         self.config.sort_groups = left.opt.group_sort;
