@@ -738,6 +738,7 @@ impl PanelSettings {
 /// `AutoChangeFolder` is 0 or 1. `MinTreeCount` is an integer.
 #[derive(Clone, Debug)]
 pub struct TreeSettings {
+    pub turn_off_completely: bool,
     pub auto_change_folder: bool,
     pub min_tree_count: i64,
 }
@@ -745,6 +746,7 @@ pub struct TreeSettings {
 impl Default for TreeSettings {
     fn default() -> Self {
         Self {
+            turn_off_completely: true,
             auto_change_folder: false,
             min_tree_count: 4,
         }
@@ -754,6 +756,7 @@ impl Default for TreeSettings {
 impl TreeSettings {
     pub fn load(db: &crate::configdb::ConfigDb) -> Self {
         Self {
+            turn_off_completely: db.get_bool(PANEL_TREE_KEY, "TurnOffCompletely", true),
             auto_change_folder: db.get_bool(PANEL_TREE_KEY, "AutoChangeFolder", false),
             min_tree_count: db.get_i64(PANEL_TREE_KEY, "MinTreeCount", 4),
         }
@@ -3615,11 +3618,13 @@ mod tests {
             let settings = TreeSettings {
                 auto_change_folder: true,
                 min_tree_count: 7,
+                ..Default::default()
             };
             settings.save(&db).unwrap();
             let TreeSettings {
                 auto_change_folder,
                 min_tree_count,
+                ..
             } = settings;
             assert!(auto_change_folder);
             assert_eq!(min_tree_count, 7);
@@ -3673,6 +3678,7 @@ mod tests {
             let TreeSettings {
                 auto_change_folder,
                 min_tree_count,
+                ..
             } = loaded;
             assert!(auto_change_folder);
             assert_eq!(min_tree_count, 7);

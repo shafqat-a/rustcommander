@@ -12,7 +12,7 @@ use crate::helptext::{Help, Topic};
 use crate::jobs::{self, Job, OverwriteChoice};
 use crate::menus;
 use crate::platform::{self, fs};
-use crate::state::{fs_dir, App, PanelView, PendingDescription, Screen, ShellCmd, SideId};
+use crate::state::{App, PanelView, PendingDescription, Screen, ShellCmd, SideId};
 use crate::tree::TreePanel;
 use crate::viewer::Viewer;
 use crate::widgets::{
@@ -133,6 +133,13 @@ mod mode_live_tests {
 
 pub fn run_menu(app: &mut App, id: &str) {
     app.last_menu = Some(id.to_string());
+    // Tree file operations need their own source adapter before starting host jobs.
+    if app.active_side().view == PanelView::Tree && matches!(id,
+        "copy" | "move" | "delete" | "wipe" | "link" | "mkdir" | "add" | "extract" |
+        "attr" | "apply" | "describe"
+    ) {
+        return;
+    }
     if let Some(rest) = id.strip_prefix("left.") {
         panel_cmd(app, SideId::Left, rest);
         return;
@@ -172,10 +179,7 @@ pub fn run_menu(app: &mut App, id: &str) {
             &app.config.history_cmd,
         ))),
         "video" => video_info(app),
-        "findfolder" => {
-            let side = app.active;
-            open_tree(app, side);
-        }
+        "findfolder" => crate::tree::open_picker(app, crate::tree::PickerRoot::Active),
         "viewhs" => app.modal.push(Modal::List(menus::path_menu(
             "history.view",
             "View history",
@@ -278,7 +282,7 @@ fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
 }
 
 pub fn toggle_auxiliary(app: &mut App, view: PanelView) {
-    if !app.active_side().visible {
+    if !app.active_side().visible || (view == PanelView::Tree && app.config.tree.turn_off_completely) {
         return;
     }
     let id = if app.active_side().view == view { app.active } else { app.active.other() };
@@ -286,6 +290,7 @@ pub fn toggle_auxiliary(app: &mut App, view: PanelView) {
         app.side_mut(id).view = PanelView::Files;
     } else if view == PanelView::Tree {
         open_tree(app, id);
+        if app.side(id).view != PanelView::Tree { return; }
     } else {
         app.side_mut(id).view = view;
     }
@@ -294,10 +299,7 @@ pub fn toggle_auxiliary(app: &mut App, view: PanelView) {
 }
 
 fn open_tree(app: &mut App, side: SideId) {
-    let root = fs_dir(&app.side(side).files).unwrap_or_else(platform::env::current_dir);
-    let panel = app.side_mut(side);
-    panel.tree = TreePanel::from_root(&root);
-    panel.view = PanelView::Tree;
+    crate::tree::open_panel(app, side);
 }
 
 fn open_procs(app: &mut App, side: SideId) {
@@ -308,6 +310,7 @@ fn open_procs(app: &mut App, side: SideId) {
 }
 
 pub fn view(app: &mut App) {
+    if app.active_side().view == PanelView::Tree { return; }
     let Some(entry) = app.active_side().files.current().cloned() else {
         return;
     };
@@ -338,7 +341,7 @@ pub(crate) fn open_viewer(app: &mut App, path: &Path) {
 }
 
 pub fn edit(app: &mut App, create: bool) {
-    if app.active_side().files.is_provider() {
+    if app.active_side().view == PanelView::Tree || app.active_side().files.is_provider() {
         return;
     }
     if create {
@@ -395,7 +398,7 @@ fn materialize(entry: &Entry) -> Option<PathBuf> {
 }
 
 pub fn transfer_dialog(app: &mut App, moving: bool) {
-    if app.left.files.is_provider() || app.right.files.is_provider() {
+    if app.active_side().view == PanelView::Tree || app.left.files.is_provider() || app.right.files.is_provider() {
         return;
     }
     let targets = app.active_side_mut().files.job_targets();
@@ -1462,6 +1465,7 @@ fn plugin_pick(app: &mut App, item: &str) {
             side.view = PanelView::Files;
         }
         "tmp.add" => {
+            if app.active_side().view == PanelView::Tree { return; }
             let extra: Vec<PathBuf> = app.active_side_mut().files.job_targets().into_iter().map(|e| e.info.path).collect();
             for path in extra {
                 if !app.temp_items.contains(&path) {
@@ -2360,6 +2364,7 @@ pub fn kill_proc_ask(app: &mut App) {
 }
 
 fn current_file(app: &App) -> Option<Entry> {
+    if app.active_side().view == PanelView::Tree { return None; }
     app.active_side()
         .files
         .current()
@@ -2367,7 +2372,7 @@ fn current_file(app: &App) -> Option<Entry> {
         .cloned()
 }
 
-fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
+pub(crate) fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
     if !fs::is_dir(&path) {
         return;
     }
@@ -2376,7 +2381,7 @@ fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
     let panel = app.side_mut(side);
     panel.files = FileList::open(Place::Dir(path.clone()), opt, mode);
     panel.view = PanelView::Files;
-    panel.tree = TreePanel::from_root(&path);
+    panel.tree = TreePanel::default();
     app.push_folder_history(path);
 }
 

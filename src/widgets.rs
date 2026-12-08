@@ -933,6 +933,7 @@ impl Message {
 
 #[derive(Clone, Debug)]
 pub enum Modal {
+    Folder(crate::tree::FolderPicker),
     Menu(HMenu),
     List(VMenu),
     Form(Form),
@@ -942,6 +943,7 @@ pub enum Modal {
 impl Modal {
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
         match self {
+            Self::Folder(_) => WidgetOut::Stay,
             Self::Menu(m) => m.on_key(key),
             Self::List(m) => m.on_key(key),
             Self::Form(f) => f.on_key(key),

@@ -6815,8 +6815,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `TreeList::ProcessKey`
 - [ ] `PutFiles`
 - [ ] `repeat`
-- [ ] `TreeList::GetNextNavPos`
-- [ ] `TreeList::GetPrevNavPos`
+- [x] `TreeList::GetNextNavPos`
+- [x] `TreeList::GetPrevNavPos`
 - [ ] `TreeList::ToBegin`
 - [ ] `TreeList::ToEnd`
 - [ ] `TreeList::Up`

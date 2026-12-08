@@ -6,7 +6,7 @@ use crate::widgets::{HItem, HMenu, HTab, VItem, VMenu};
 
 pub fn main_menu(app: &App) -> HMenu {
     let right_active = app.active == SideId::Right;
-    HMenu {
+    let mut menu = HMenu {
         current: if right_active { 4 } else { 0 },
         tabs: vec![
             panel_tab("Left", "left", &app.left),
@@ -15,7 +15,13 @@ pub fn main_menu(app: &App) -> HMenu {
             options_tab(),
             panel_tab("Right", "right", &app.right),
         ],
+    };
+    if app.config.tree.turn_off_completely {
+        for tab in &mut menu.tabs {
+            tab.items.retain(|item| !matches!(item.id.as_str(), "left.tree" | "right.tree" | "findfolder"));
+        }
     }
+    menu
 }
 
 fn panel_tab(title: &str, side: &str, panel: &Side) -> HTab {

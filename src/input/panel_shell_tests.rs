@@ -47,6 +47,7 @@ fn visibility_focus_and_swap_follow_panel_contents() {
 #[test]
 fn auxiliary_keys_reveal_passive_view_and_close_matching_active_view() {
     with_panels(|app| {
+        app.config.tree.turn_off_completely = false;
         for (key, view) in [
             ('q', PanelView::Quick),
             ('t', PanelView::Tree),

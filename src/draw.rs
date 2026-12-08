@@ -150,6 +150,16 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     }
     for modal in &app.modal {
         match modal {
+            Modal::Folder(picker) => {
+                let rect = picker.rect(area);
+                interf::fill(buf, rect, pal.dialog);
+                interf::box_single(buf, rect, pal.menu_box);
+                interf::title_on_top(buf, rect, "Find folder", pal.menu_title);
+                draw_tree_rows(&picker.tree, rect, buf, &pal);
+                if rect.height >= 3 {
+                    interf::put_clip(buf, rect.x+1, rect.bottom()-2, rect.width.saturating_sub(2), &picker.search, pal.dialog);
+                }
+            }
             Modal::Menu(menu) => draw_hmenu(menu, area, buf, &pal),
             Modal::List(menu) => draw_vmenu(menu, area, buf, &pal),
             Modal::Form(form) => draw_form(form, area, buf, &pal),
@@ -407,19 +417,22 @@ fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
 }
 
 fn draw_tree(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
+    draw_tree_rows(&side.tree, rect, buf, pal);
+}
+
+fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     let rows = rect.height.saturating_sub(3) as usize;
-    for (i, row) in side
-        .tree
+    for (i, row) in tree
         .rows
         .iter()
-        .skip(side.tree.scroll)
+        .skip(tree.scroll)
         .take(rows)
         .enumerate()
     {
         let y = rect.y + 1 + i as u16;
-        let current = side.tree.scroll + i == side.tree.cursor;
+        let current = tree.scroll + i == tree.cursor;
         let style = if current { pal.panel_cursor } else { pal.dir };
-        let mark = if row.expanded { "− " } else { "+ " };
+        let mark = if row.depth == 0 { "" } else { "└─" };
         let indent = " ".repeat(row.depth.min(8));
         let text = format!("{indent}{mark}{}", row.name);
         interf::put_clip(

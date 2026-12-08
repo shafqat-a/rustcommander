@@ -27,6 +27,9 @@ pub fn on_input(app: &mut App, input: Input) {
                 *height = (*height).min(h.saturating_sub(8));
             }
             ensure_panel_cursors_visible(app);
+            if let Some(Modal::Folder(picker))=app.modal.last_mut() {
+                picker.tree.ensure(picker.height(h));
+            }
         }
         Input::Paste(text) => paste(app, &text),
         Input::Mouse(mouse) => {
@@ -36,7 +39,8 @@ pub fn on_input(app: &mut App, input: Input) {
         }
         Input::Key(key) => on_key(app, key),
     }
-    if editing && app.screens.is_empty() {crate::auxpanel::invalidate(app);}
+    crate::tree::sync_panels(app);
+    if editing && app.screens.is_empty() { crate::auxpanel::invalidate(app); }
     crate::auxpanel::refresh(app);
 }
 
@@ -64,6 +68,10 @@ fn on_key(app: &mut App, key: Key) {
         if app.job.is_some() {
             cancel_job(app);
         }
+        return;
+    }
+
+    if crate::tree::modal_key(app, key) {
         return;
     }
 
@@ -368,6 +376,9 @@ fn panel_key(app: &mut App, key: Key) {
     if command_edit_key(app, key) {
         return;
     }
+    if crate::tree::panel_key(app, key, page) {
+        return;
+    }
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
         (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
@@ -544,19 +555,7 @@ fn panel_key(app: &mut App, key: Key) {
             actions::execute_cmdline(app);
         }
         (false, false, false, BaseKey::Enter) => {
-            if app.active_side().view == PanelView::Tree {
-                if let Some(row) = app.active_side().tree.current().cloned() {
-                    let other = app.active.other();
-                    let opt = app.side(other).files.opt.clone();
-                    let mode = app.side(other).files.mode;
-                    app.side_mut(other).files = crate::filelist::FileList::open(
-                        crate::filelist::Place::Dir(row.path.clone()),
-                        opt,
-                        mode,
-                    );
-                    app.enter_dir(row.path);
-                }
-            } else if app.active_side().view == PanelView::Procs {
+            if app.active_side().view == PanelView::Procs {
                 if let Some(proc) = app.active_side().procs.current().cloned() {
                     app.modal.push(message(
                         "Process",
@@ -623,8 +622,6 @@ fn panel_key(app: &mut App, key: Key) {
                 let rows = page.max(1);
                 app.active_side_mut().files.move_by(-(rows as isize));
                 ensure_active_file_visible(app);
-            } else if app.active_side().view == PanelView::Tree {
-                app.active_side_mut().tree.toggle();
             } else {
                 app.cmdline.left();
             }
@@ -637,8 +634,6 @@ fn panel_key(app: &mut App, key: Key) {
                 let rows = page.max(1);
                 app.active_side_mut().files.move_by(rows as isize);
                 ensure_active_file_visible(app);
-            } else if app.active_side().view == PanelView::Tree {
-                app.active_side_mut().tree.toggle();
             } else {
                 app.cmdline.right();
             }
@@ -709,8 +704,7 @@ fn move_panel(app: &mut App, delta: isize, page: usize) {
             app.active_side_mut().files.ensure_visible(visible);
         }
         PanelView::Tree => {
-            app.active_side_mut().tree.move_by(delta);
-            app.active_side_mut().tree.ensure(page.max(1));
+            crate::tree::scroll_panel(app, delta, page);
         }
         PanelView::Procs => {
             app.active_side_mut().procs.move_by(delta);
@@ -794,7 +788,7 @@ fn command_edit_key(app: &mut App, key: Key) -> bool {
     false
 }
 
-fn insert_command_text(app: &mut App, text: &str) {
+pub(crate) fn insert_command_text(app: &mut App, text: &str) {
     if !app.config.cmdline.edit_block {
         app.cmdline.remove_marked_text();
     }
@@ -885,6 +879,9 @@ fn paste(app: &mut App, text: &str) {
 }
 
 fn on_mouse(app: &mut App, mouse: Mouse) {
+    if crate::tree::picker_mouse(app, mouse) {
+        return;
+    }
     let area = Rect {
         x: 0,
         y: 0,
@@ -934,6 +931,12 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
 }
 
 fn click_panel(app: &mut App, rect: Rect, mouse: Mouse) {
+    if app.active_side().view == PanelView::Tree {
+        if mouse.x > rect.x && mouse.x < rect.right().saturating_sub(1) && mouse.y > rect.y && mouse.y < rect.bottom().saturating_sub(2) {
+            crate::tree::click_panel(app, (mouse.y - rect.y - 1) as usize, rect.height.saturating_sub(3) as usize);
+        }
+        return;
+    }
     if app.active_side().view != PanelView::Files {
         return;
     }
@@ -975,6 +978,8 @@ pub(crate) fn panel_page(app: &App) -> usize {
     let height = app.rows.saturating_sub(key + 1 + gap);
     if app.active_side().view == PanelView::Files {
         draw::file_rows(Rect::new(0, 0, app.cols, height), &app.config.panel)
+    } else if app.active_side().view == PanelView::Tree {
+        height.saturating_sub(3) as usize
     } else {
         height.saturating_sub(4) as usize
     }
@@ -1015,6 +1020,10 @@ pub(crate) fn ensure_file_visible(app: &mut App, side: SideId) {
         SideId::Right => regions.right,
     };
     if let Some(rect) = rect {
+        if app.side(side).view == PanelView::Tree {
+            app.side_mut(side).tree.ensure(rect.height.saturating_sub(3) as usize);
+            return;
+        }
         let rows = draw::file_rows(rect, &app.config.panel).max(1);
         let stripes = app
             .side(side)

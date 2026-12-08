@@ -88,8 +88,16 @@ pub struct Side {
 }
 
 impl Side {
+    fn displayed_directory(&self) -> Option<PathBuf> {
+        if self.view == PanelView::Tree {
+            self.tree.current().map(|row| row.path.clone())
+        } else {
+            fs_dir(&self.files)
+        }
+    }
+
     pub fn open(path: PathBuf, opt: ListOpt, mode: u8) -> Self {
-        let tree = TreePanel::from_root(&path);
+        let tree = TreePanel::default();
         Self {
             files: FileList::open(Place::Dir(path), opt, mode),
             view: PanelView::Files,
@@ -423,7 +431,7 @@ impl App {
         let mode = side.files.mode;
         side.files = FileList::open(Place::Dir(path.clone()), opt, mode);
         side.view = PanelView::Files;
-        side.tree = TreePanel::from_root(&path);
+        side.tree = TreePanel::default();
         let _ = platform::env::set_current_dir(&path);
     }
 
@@ -509,13 +517,13 @@ impl App {
     }
 
     pub fn work_dir(&self) -> PathBuf {
-        fs_dir(&self.active_side().files)
-            .or_else(|| fs_dir(&self.side(self.active.other()).files))
+        self.active_side().displayed_directory()
+            .or_else(|| self.side(self.active.other()).displayed_directory())
             .unwrap_or_else(platform::env::current_dir)
     }
 
     pub fn other_dir(&self) -> PathBuf {
-        fs_dir(&self.side(self.active.other()).files).unwrap_or_else(|| self.work_dir())
+        self.side(self.active.other()).displayed_directory().unwrap_or_else(|| self.work_dir())
     }
 
     pub fn remember_view(&mut self, path: &Path) {
