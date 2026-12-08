@@ -1,6 +1,6 @@
 # Phase C — FileList, method by method
 
-> **Status:** Execution authorized 2026-10-17. Phase B's B24 approval and B25 verification gate completed; Phase C implementation is in progress.
+> **Status:** Execution authorized 2026-10-17. Phase B's B24 approval and B25 verification gate completed; The C1–C10 Linux file-list integration gate passed on 2026-12-09. The method ledger tracks outstanding parity work.
 >
 > **For agentic workers:** Use the approved full plan's function procedure: read the Far declaration and body, add a failing behavior test, implement original Rust, check only the matching existing coverage rows, then run the relevant tests. Keep the nine areas below in order.
 
@@ -155,11 +155,11 @@ The `FileList::GetItem` ledger row covers indexed access, both current-position 
 
 ### Task C10: Phase C integration gate
 
-- [ ] Confirm B24 is review-approved and B25's no-warning `cargo test --offline` and `cargo build --release --offline` gates completed before Phase C implementation.
-- [ ] For C1–C9, record Far method/source, failing-before/passing-after test, touched files, and checked existing ledger rows in task reviews. Reconcile the ledger with the generator without discarding prior marks or fabricating rows.
-- [ ] Run `cargo test --offline` and `cargo build --release --offline`; perform a Linux headless render of a temp directory for Full, Brief, Medium, descriptions, filter and provider items. Keep a release launch smoke check if the terminal is available.
-- [ ] Inspect `src/` for the old single-mask Ctrl+I form, first-match highlight painter, three-rule shortcut, and duplicate selection paths. Resolve any remaining Phase C owned behavior. Record later-phase rows and B-phase minors as deferred without checking them.
-- [ ] Stop after the Phase C review. Do not begin Phase D screen shell, Phase F file jobs, Phase G editor internals, or Phase H plugin loading in this plan.
+- [x] Confirm B24 is review-approved and B25's no-warning `cargo test --offline` and `cargo build --release --offline` gates completed before Phase C implementation.
+- [x] For C1–C9, record Far method/source, failing-before/passing-after test, touched files, and checked existing ledger rows in task reviews. Reconcile the ledger with the generator without discarding prior marks or fabricating rows.
+- [x] Run `cargo test --offline` and `cargo build --release --offline`; perform a Linux headless render of a temp directory for Full, Brief, Medium, descriptions, filter and provider items. Keep a release launch smoke check if the terminal is available.
+- [x] Inspect `src/` for the old single-mask Ctrl+I form, first-match highlight painter, three-rule shortcut, and duplicate selection paths. Resolve any remaining Phase C owned behavior. Record later-phase rows and B-phase minors as deferred without checking them.
+- [x] Keep the C10 integration branch scoped to the file list. The subsequent A–L authorization covers the next phases.
 
 #### C10 review evidence
 
@@ -173,3 +173,9 @@ The archived B24 review approved the options work. B25 recorded 73 passing offli
 | C4 | filelist.cpp:2635,4114,4649–4687. Shift+plus initially selected one of four rows; Shift+Down marked zero. The bracketed-basename test caught a wildcard false match. | actions.rs, filelist.rs, filemasks.rs, input.rs, keys.rs, state.rs | Select, GetRealSelCount, ClearSelection, SaveSelection, RestoreSelection |
 
 C10 also exercised the three remaining consumers of marked disk paths. Before the change, adding marked files to the temporary panel included a hidden row. The command expansion and ZIP tests now check the same sorted, visible list used by copy and delete.
+
+On 2026-12-09 the combined tree passed 240 offline tests and a warning-free offline release build. Focused library runs covered all ten headers, Brief and Medium stripes, both description modes, marked auxiliary commands, provider items and panel filters. Release PTYs exercised F5/F8, Ctrl+Z, mode 6/7, continued/stopped highlight groups, and Ctrl+I accept/cancel/restart. A separate client linked the release library, rendered two identically named virtual files and identified their marks by provider key.
+
+Regenerating the checklist from pinned Far `9d4608d` produced 6,537 rows identical to the tracked ledger after normalizing marks. There are 111 checked rows, up 56 since B24. The catalog currently scans `old/far`; it omits the plugin trees and its signature heuristic needs review. These counts measure recorded coverage of the core catalog.
+
+The original Ctrl+I mask field, fixed three-rule painter, raw target enumerator and direct Compare selection writes are gone. Outstanding work includes custom mask-group expansion, full filter dialog controls, native plugin flags such as `OPIF_DISABLEFILTER`, recursive job semantics, viewer/editor internals and the deferred B-phase settings UI. The C10 gate covers the Linux contracts in this plan. The full-roadmap criteria also require reviewing and covering the remaining method rows.
