@@ -4,7 +4,7 @@ A dual-panel file manager in the shape of Far Manager. The panels, menus, viewer
 
 `old/` is a checkout of [Far Manager](https://github.com/FarGroup/FarManager) (BSD-3-Clause). It is a behavior reference only. Nothing here is copied from that tree, and Cargo does not build it.
 
-Far compatibility is tracked in the [core function checklist](docs/far-coverage.md) and the [plugin source inventory](docs/far-plugin-coverage.md). Each plugin row identifies a routine and its line in the pinned checkout.
+Far compatibility is tracked in the [core function checklist](docs/far-coverage.md) and the [plugin source inventory](docs/far-plugin-coverage.md). Each plugin row identifies a routine and its line in the pinned checkout. Run `python3 -B tools/far_coverage.py --check` to compare core rows with the pinned source. Use `--plugins --check --ctags PATH` for the plugin ledger. Both checks preserve annotations and report the first missing, moved or extra row.
 
 ## Run
 
