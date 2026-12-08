@@ -469,8 +469,22 @@ pub fn mode_from_digit(d: u8) -> u8 {
     }
 }
 
+/// A stepped job can finish after a sort, reload, or panel swap.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SelectionItem {
+    id: u64,
+    index_hint: usize,
+}
+
+fn new_item_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
+    id: u64,
     pub info: FileInfo,
     pub selected: bool,
     pub prev_selected: bool,
@@ -483,6 +497,15 @@ pub struct Entry {
     /// Position in the provider's enumeration, before panel sorting.
     pub original_position: usize,
     pub sort_group: i32,
+}
+
+impl Entry {
+    pub(crate) fn selection_item(&self) -> SelectionItem {
+        SelectionItem {
+            id: self.id,
+            index_hint: self.original_position,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -553,6 +576,9 @@ pub struct FileList {
     pub opt: ListOpt,
     pub error: Option<String>,
     shift_selection: Option<bool>,
+    selection_order: std::vec::IntoIter<usize>,
+    selection_start: Option<bool>,
+    last_selected: Option<usize>,
 }
 
 impl FileList {
@@ -633,13 +659,19 @@ impl FileList {
             opt,
             error: None,
             shift_selection: None,
+            selection_order: Default::default(),
+            selection_start: None,
+            last_selected: None,
         };
         list.reload(None);
         list
     }
 
     pub fn reload(&mut self, keep_name: Option<&str>) {
-        let mut previous: HashMap<_, VecDeque<(bool, bool)>> = HashMap::new();
+        self.selection_order = Default::default();
+        self.selection_start = None;
+        self.last_selected = None;
+        let mut previous: HashMap<_, VecDeque<_>> = HashMap::new();
         for entry in self.entries.iter().filter(|e| !e.is_up) {
             previous
                 .entry((
@@ -649,7 +681,7 @@ impl FileList {
                     entry.inner.clone(),
                 ))
                 .or_default()
-                .push_back((entry.selected, entry.prev_selected));
+                .push_back((entry.selected, entry.prev_selected, entry.id));
         }
         let current = keep_name
             .map(|s| s.to_string())
@@ -665,7 +697,7 @@ impl FileList {
             }
         }
         for ent in &mut self.entries {
-            if let Some((selected, prev_selected)) = previous
+            if let Some((selected, prev_selected, id)) = previous
                 .get_mut(&(
                     ent.info.name.clone(),
                     ent.source,
@@ -676,6 +708,7 @@ impl FileList {
             {
                 ent.selected = selected;
                 ent.prev_selected = prev_selected;
+                ent.id = id;
             }
         }
         // The old view indexes the old entries; rebuild from an empty view after reload.
@@ -773,6 +806,29 @@ impl FileList {
 
     pub fn current(&self) -> Option<&Entry> {
         self.view.get(self.cursor).map(|&i| &self.entries[i])
+    }
+
+    pub fn file_info_at(&self, position: usize) -> Option<&FileInfo> {
+        self.entries.get(*self.view.get(position)?).map(|entry| &entry.info)
+    }
+
+    pub fn current_names(&self) -> Option<(&str, &str)> {
+        let info = self.file_info_at(self.cursor)?;
+        let short = if info.alt_name.is_empty() {
+            &info.name
+        } else {
+            &info.alt_name
+        };
+        Some((&info.name, short))
+    }
+
+    pub fn current_base_names(&self) -> Option<(&str, &str)> {
+        let names = self.current_names()?;
+        if let Place::Archive { path, .. } = &self.place {
+            let host = path.file_name()?.to_str()?;
+            return Some((host, host));
+        }
+        Some(names)
     }
 
     pub fn current_mut(&mut self) -> Option<&mut Entry> {
@@ -972,6 +1028,67 @@ impl FileList {
             .filter(|e| e.selected)
             .map(|e| e.info.name.clone())
             .collect()
+    }
+
+    /// Freeze the traversal order. Selection changes to rows still ahead are live.
+    pub fn reset_selection(&mut self, return_current_file: bool) {
+        self.last_selected = None;
+        self.selection_start = Some(return_current_file);
+        self.selection_order = self.view.clone().into_iter();
+    }
+
+    pub fn next_selected(&mut self) -> Option<&Entry> {
+        let fallback = self.selection_start.take()
+            .is_some_and(|current| current || self.real_selected_count() == 0);
+        let index = if fallback {
+            self.selection_order = Default::default();
+            *self.view.get(self.cursor)?
+        } else {
+            self.selection_order.find(|&i| self.entries[i].selected)?
+        };
+        self.last_selected = Some(index);
+        self.entries.get(index)
+    }
+
+    pub fn last_selected_item(&self) -> Option<&Entry> {
+        self.entries.get(self.last_selected?)
+    }
+
+    pub fn clear_last_get_selection(&mut self) {
+        if let Some(i) = self.last_selected {
+            self.clear_selected_index(i);
+        }
+    }
+
+    fn clear_selected_index(&mut self, i: usize) {
+        if self.entries[i].selected {
+            self.entries[i].selected = false;
+            if self.opt.selected_first { self.rebuild_view(); }
+        }
+    }
+
+    pub(crate) fn clear_completed_item(&mut self, item: SelectionItem) -> bool {
+        let index = if self.entries.get(item.index_hint).is_some_and(|e| e.id == item.id) {
+            Some(item.index_hint)
+        } else {
+            self.entries.iter().position(|e| e.id == item.id)
+        };
+        if let Some(i) = index {
+            self.clear_selected_index(i);
+            return true;
+        }
+        false
+    }
+
+    pub fn job_targets(&mut self) -> Vec<Entry> {
+        self.reset_selection(false);
+        let mut targets = Vec::new();
+        while let Some(entry) = self.next_selected() {
+            if !entry.is_up {
+                targets.push(entry.clone());
+            }
+        }
+        targets
     }
 
     pub fn targets(&self) -> Vec<Entry> {
@@ -1245,6 +1362,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                 let description = descriptions.get(&info.name).cloned().unwrap_or_default();
                 entries.push(Entry {
                     info,
+                    id: new_item_id(),
                     selected: false,
                     prev_selected: false,
                     description,
@@ -1276,6 +1394,7 @@ fn load_entries(place: &Place, opt: &ListOpt) -> Result<Vec<Entry>, String> {
                 match fs::metadata(item) {
                     Ok(info) => entries.push(Entry {
                         info,
+                        id: new_item_id(),
                         selected: false,
                         prev_selected: false,
                         description: crate::platform::path::display(item),
@@ -1352,6 +1471,7 @@ fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &
             is_symlink: false,
             link_target: None,
         },
+        id: new_item_id(),
         selected: false,
         prev_selected: false,
         description: String::new(),
@@ -1385,6 +1505,7 @@ fn up_entry() -> Entry {
             is_symlink: false,
             link_target: None,
         },
+        id: new_item_id(),
         selected: false,
         prev_selected: false,
         description: String::new(),
@@ -2109,10 +2230,10 @@ mod tests {
         );
     }
 
-    struct Scratch(PathBuf);
+    pub(super) struct Scratch(pub(super) PathBuf);
 
     impl Scratch {
-        fn new(label: &str) -> Self {
+        pub(super) fn new(label: &str) -> Self {
             let stamp = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
@@ -2295,7 +2416,7 @@ mod tests {
         assert!(list.cursor < list.len_view());
     }
 
-    fn dummy(name: &str, dir: bool, size: u64) -> Entry {
+    pub(super) fn dummy(name: &str, dir: bool, size: u64) -> Entry {
         let mut e = synthetic(name, size, dir, None, Path::new(name));
         e.info.written = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(size));
         e
@@ -2685,3 +2806,6 @@ mod tests {
         assert_eq!(list.entries[list.view[0]].info.name, "z");
     }
 }
+
+#[cfg(test)]
+mod selection_tests;

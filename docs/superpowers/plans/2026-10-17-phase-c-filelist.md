@@ -83,6 +83,12 @@ Every code task: (1) read cited Far declarations and bodies, (2) add a failing t
 
 **Ledger:** `FileList::GetSelName`, `FileList::ClearLastGetSelection`, `FileList::GetLastSelectedItem`, `FileList::GetCurName`, `FileList::GetCurBaseName`, `FileList::GetFileName` where tests cover them. Leave `FileList::CopyFiles` and delete job rows for F.
 
+**C5 Linux review (2026-12-09).** C4 at `d982705` merged with master at `63ff79e` in `0e4b9c5`. All 175 baseline tests passed. The release binary opened a two-item copy dialog after two Insert presses in a Linux pseudo-terminal. The source reference for C5 was the pinned `old` revision `9d4608d`.
+
+Copy and delete take marked items in visible panel order at job start, per the user's ordering decision. The stepped job clears each completed root by identity. A skipped child keeps its directory marked. The descending-name regression previously left all three rows marked after one copy succeeded and the next failed. It now leaves the failed and pending rows marked. The temporary-panel F8 regression previously removed two same-name rows for one selection. It now removes the yielded path and preserves both disk files.
+
+The Linux model and job changes are in `src/filelist.rs`, `src/actions.rs` and `src/jobs.rs`. Run `cargo test --offline --lib get_sel_name` for the eight model and input-dispatch tests in `src/filelist/selection_tests.rs`. The ledger records the tested enumeration, last-item clearing and lookup, current-name and indexed file-info behavior. The archive-host basename case has a test. Native plugin basename handling remains open under `FileList::GetCurBaseName`. File-job engine coverage belongs to Phase F.
+
 ### Task C6: `DizList` descriptions
 
 **Far:** `DizList::Reset`, `Read`, `Get`, `Find`, `Insert`, `Erase`, `Flush`, `Set`, `CopyDiz` (`dizlist.cpp`); `FileList::ReadDiz`, `GetDizName`, `GetDescription`, `DescribeFiles`, `DeleteDiz`, `FlushDiz`, `CopyDiz` (`filelist.cpp:5098–5199, 7687`). Read `DizList::Read`'s quoted-name and indented continuation parser and `Get`'s optional leading file-size stripping.

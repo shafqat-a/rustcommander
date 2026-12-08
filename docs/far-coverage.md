@@ -3191,10 +3191,10 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::GetPlainString`
 - [ ] `FileList::GetSelCount`
 - [x] `FileList::GetRealSelCount`
-- [ ] `FileList::GetSelName`
-- [ ] `FileList::ClearLastGetSelection`
-- [ ] `FileList::GetLastSelectedItem`
-- [ ] `FileList::GetCurName`
+- [x] `FileList::GetSelName`
+- [x] `FileList::ClearLastGetSelection`
+- [x] `FileList::GetLastSelectedItem`
+- [x] `FileList::GetCurName`
 - [ ] `FileList::GetCurBaseName`
 - [ ] `FileList::HardlinksSupported`
 - [ ] `FileList::StreamsSupported`
@@ -3212,7 +3212,7 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `FileList::ClearSelection`
 - [x] `FileList::SaveSelection`
 - [x] `FileList::RestoreSelection`
-- [ ] `FileList::GetFileName`
+- [x] `FileList::GetFileName`
 - [ ] `FileList::GetFilteredExtensions`
 - [ ] `FileList::GetCurrentPos`
 - [ ] `FileList::EditFilter`

@@ -344,7 +344,7 @@ fn materialize(entry: &Entry) -> Option<PathBuf> {
 }
 
 pub fn transfer_dialog(app: &mut App, moving: bool) {
-    let targets = app.active_side().files.targets();
+    let targets = app.active_side_mut().files.job_targets();
     if targets.is_empty() {
         return;
     }
@@ -436,12 +436,12 @@ fn mkdir_dialog(app: &mut App) {
 }
 
 fn delete_dialog(app: &mut App, wipe: bool) {
-    let targets = app.active_side().files.targets();
+    let targets = app.active_side_mut().files.job_targets();
     if targets.is_empty() {
         return;
     }
     if app.active_side().files.place.is_temp() {
-        remove_from_temp(app);
+        remove_from_temp(app, targets);
         return;
     }
     let names: Vec<String> = targets
@@ -1397,7 +1397,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             let dest = texts.first().map(|s| s.as_str()).unwrap_or("");
             let follow = checks.first().copied().unwrap_or(false);
             let moving = id == "move";
-            let targets = app.active_side().files.targets();
+            let targets = app.active_side_mut().files.job_targets();
             let base = app.work_dir();
             match jobs::plan_transfer(&targets, dest, &base, moving, follow) {
                 Ok(mut job) => {
@@ -1785,7 +1785,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
 }
 
 fn start_delete(app: &mut App, wipe: bool) {
-    let targets = app.active_side().files.targets();
+    let targets = app.active_side_mut().files.job_targets();
     app.active_side_mut().files.save_selection();
     app.job = Some(Job::Delete(jobs::plan_delete(
         &targets,
@@ -1794,20 +1794,10 @@ fn start_delete(app: &mut App, wipe: bool) {
     )));
 }
 
-fn remove_from_temp(app: &mut App) {
-    let names: Vec<String> = app
-        .active_side()
-        .files
-        .targets()
-        .into_iter()
-        .map(|e| e.info.name)
-        .collect();
-    app.temp_items.retain(|p| {
-        p.file_name()
-            .and_then(|s| s.to_str())
-            .map(|n| !names.contains(&n.to_string()))
-            .unwrap_or(true)
-    });
+fn remove_from_temp(app: &mut App, targets: Vec<Entry>) {
+    let paths: std::collections::HashSet<_> =
+        targets.into_iter().map(|entry| entry.info.path).collect();
+    app.temp_items.retain(|path| !paths.contains(path));
     let items = app.temp_items.clone();
     let side = app.active_side_mut();
     let opt = side.files.opt.clone();
@@ -1823,7 +1813,7 @@ fn remove_from_temp(app: &mut App) {
 }
 
 pub fn extract_selected(app: &mut App) {
-    let targets = app.active_side().files.targets();
+    let targets = app.active_side_mut().files.job_targets();
     if targets.is_empty() {
         return;
     }

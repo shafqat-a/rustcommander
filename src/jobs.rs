@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::archive;
-use crate::filelist::{Entry, Place};
+use crate::filelist::{Entry, Place, SelectionItem};
 use crate::filemasks::Mask;
 use crate::findfile::{FindQuery, Hit};
 use crate::platform::fs::{self, RenameOutcome};
@@ -95,6 +95,9 @@ pub struct Transfer {
     pub label: &'static str,
     pub moving: bool,
     stack: Vec<Node>,
+    // Stack depth before each panel item and all of its descendants.
+    root_boundaries: Vec<(usize, SelectionItem)>,
+    skipped_in_item: bool,
     pub policy: Policy,
     pub follow_links: bool,
     pub current: String,
@@ -110,7 +113,7 @@ pub struct Transfer {
 
 #[derive(Clone, Debug)]
 pub struct DeleteJob {
-    stack: Vec<PathBuf>,
+    stack: Vec<(PathBuf, SelectionItem)>,
     pub wipe: bool,
     pub trash: bool,
     pub current: String,
@@ -154,7 +157,12 @@ pub fn plan_transfer(
         return Err("destination is not a directory".into());
     }
     let mut stack = Vec::new();
+    let mut root_boundaries = Vec::new();
     for ent in entries.iter().rev() {
+        if ent.is_up {
+            continue;
+        }
+        root_boundaries.push((stack.len(), ent.selection_item()));
         let target = if dest_is_dir {
             dest.join(&ent.info.name)
         } else {
@@ -176,6 +184,8 @@ pub fn plan_transfer(
         paused: None,
         dest_hint: crate::platform::path::display(&dest),
         once: false,
+        root_boundaries,
+        skipped_in_item: false,
     })
 }
 
@@ -251,6 +261,8 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         paused: None,
         dest_hint: archive_path.display().to_string(),
         once: false,
+        root_boundaries: Vec::new(),
+        skipped_in_item: false,
     }
 }
 
@@ -260,7 +272,7 @@ pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
         if ent.is_up || ent.inner.is_some() {
             continue;
         }
-        stack.push(ent.info.path.clone());
+        stack.push((ent.info.path.clone(), ent.selection_item()));
     }
     DeleteJob {
         stack,
@@ -307,12 +319,26 @@ pub fn step(app: &mut App) -> bool {
     let Some(job) = app.job.as_mut() else {
         return true;
     };
-    match job {
-        Job::Transfer(t) => step_transfer(t),
-        Job::Delete(d) => step_delete(d),
+    let mut completed = None;
+    let done = match job {
+        Job::Transfer(t) => {
+            let done = step_transfer(t);
+            if !done {
+                completed = complete_transfer_item(t);
+            }
+            done
+        }
+        Job::Delete(d) => step_delete(d, &mut completed),
         Job::Find(_) => true,
         Job::Count(c) => step_count(c),
+    };
+    if let Some(item) = completed {
+        if !app.active_side_mut().files.clear_completed_item(item) {
+            let other = app.active.other();
+            app.side_mut(other).files.clear_completed_item(item);
+        }
     }
+    done
 }
 
 fn step_find_job(app: &mut App) -> bool {
@@ -344,6 +370,20 @@ fn step_find_job(app: &mut App) -> bool {
         session.current = current;
     }
     done
+}
+
+fn complete_transfer_item(t: &mut Transfer) -> Option<SelectionItem> {
+    let &(depth, item) = t.root_boundaries.last()?;
+    if t.stack.len() != depth {
+        return None;
+    }
+    t.root_boundaries.pop();
+    let skipped = std::mem::take(&mut t.skipped_in_item);
+    if skipped {
+        None
+    } else {
+        Some(item)
+    }
 }
 
 fn step_transfer(t: &mut Transfer) -> bool {
@@ -395,6 +435,7 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 return false;
             }
             if fs::exists(&dst) && t.policy == Policy::Skip {
+                t.skipped_in_item = true;
                 return false;
             }
             if t.moving {
@@ -527,13 +568,16 @@ pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
             t.policy = Policy::Overwrite;
             t.once = false;
         }
-        OverwriteChoice::Skip => {
+        OverwriteChoice::Skip | OverwriteChoice::SkipAll => {
+            t.skipped_in_item = true;
             t.stack.pop();
-            t.policy = Policy::Ask;
-        }
-        OverwriteChoice::SkipAll => {
-            t.stack.pop();
-            t.policy = Policy::Skip;
+            // A skipped final child also closes its root, without clearing the mark.
+            complete_transfer_item(t);
+            t.policy = if choice == OverwriteChoice::SkipAll {
+                Policy::Skip
+            } else {
+                Policy::Ask
+            };
         }
         OverwriteChoice::Cancel => {
             t.cancel = true;
@@ -551,11 +595,11 @@ pub enum OverwriteChoice {
     Cancel,
 }
 
-fn step_delete(d: &mut DeleteJob) -> bool {
+fn step_delete(d: &mut DeleteJob, completed: &mut Option<SelectionItem>) -> bool {
     if d.cancel {
         return true;
     }
-    let Some(path) = d.stack.pop() else {
+    let Some((path, item)) = d.stack.pop() else {
         return true;
     };
     d.current = path.display().to_string();
@@ -568,6 +612,7 @@ fn step_delete(d: &mut DeleteJob) -> bool {
     };
     match result {
         Ok(()) => {
+            *completed = Some(item);
             d.done += 1;
             false
         }

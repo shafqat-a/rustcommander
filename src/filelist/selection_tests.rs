@@ -1,0 +1,259 @@
+use super::tests::{dummy, Scratch};
+use super::*;
+use crate::{
+    actions, input, jobs,
+    keys::{BaseKey, Input, Key},
+    App,
+};
+
+fn press(app: &mut App, base: BaseKey) {
+    input::on_input(app, Input::Key(Key::plain(base)));
+}
+
+fn finish(app: &mut App) {
+    assert!(app.job.is_some());
+    for _ in 0..20 {
+        let done = jobs::step(app);
+        actions::finish_if_done(app, done);
+        if done {
+            return;
+        }
+    }
+    panic!("job did not finish");
+}
+
+#[test]
+fn get_sel_name_current_names_and_indexed_attributes_follow_view_order() {
+    let mut list = FileList::open(
+        Place::Temp {
+            title: "names".into(),
+            items: vec![],
+        },
+        ListOpt::default(),
+        3,
+    );
+    list.entries.clear();
+    list.view.clear();
+    assert!(list.current_names().is_none() && list.current_base_names().is_none());
+    list.entries = vec![dummy("z", false, 0), dummy("long folder", true, 0)];
+    list.entries[1].info.alt_name = "LONGFO~1".into();
+    list.rebuild_view();
+    list.position_on("long folder");
+    assert_eq!(list.current_names(), Some(("long folder", "LONGFO~1")));
+    assert!(list.file_info_at(0).unwrap().attributes.directory);
+    assert_eq!(list.file_info_at(1).unwrap().name, "z");
+    assert!(list.file_info_at(2).is_none());
+    list.position_on("z");
+    list.current_mut().unwrap().info.alt_name.clear();
+    assert_eq!(list.current_names(), Some(("z", "z")));
+    list.place = Place::Dir(PathBuf::from("/fixture"));
+    assert_eq!(list.current_base_names(), list.current_names());
+    list.place = Place::Archive {
+        path: "/fixture/host.zip".into(),
+        prefix: "inside".into(),
+    };
+    assert_eq!(list.current_base_names(), Some(("host.zip", "host.zip")));
+}
+
+#[test]
+fn get_sel_name_reset_current_parent_and_last_identity_after_sort() {
+    let scratch = Scratch::new("enumerate");
+    for name in ["b", "a", "c"] {
+        fs::write_bytes(&scratch.0.join(name), b"x").unwrap();
+    }
+    let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+    list.position_on("..");
+    list.reset_selection(false);
+    assert!(list.next_selected().unwrap().is_up);
+    assert!(list.next_selected().is_none());
+    list.select_mask("a,b", true, false);
+    for _ in 0..2 {
+        list.reset_selection(false);
+        assert!(list.last_selected_item().is_none());
+        assert_eq!(list.next_selected().unwrap().info.name, "a");
+        assert_eq!(list.next_selected().unwrap().info.name, "b");
+        assert!(list.next_selected().is_none());
+    }
+    list.reset_selection(false);
+    assert_eq!(list.next_selected().unwrap().info.name, "a");
+    list.change_sort_order(true);
+    list.clear_last_get_selection();
+    assert_eq!(list.last_selected_item().unwrap().info.name, "a");
+    assert_eq!(list.next_selected().unwrap().info.name, "b");
+    list.select_mask("c", true, false);
+    assert_eq!(list.next_selected().unwrap().info.name, "c");
+    assert!(list.next_selected().is_none());
+    list.reset_selection(true);
+    assert!(list.next_selected().unwrap().is_up);
+    assert!(list.next_selected().is_none());
+    assert_eq!(list.real_selected_count(), 2);
+}
+
+#[test]
+fn get_sel_name_copy_delete_clear_only_completed_items_in_panel_order() {
+    let src = Scratch::new("c5-src");
+    let dst = Scratch::new("c5-dst");
+    for name in ["a", "b", "c"] {
+        fs::write_bytes(&src.0.join(name), name.as_bytes()).unwrap();
+    }
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.config.use_trash = false;
+    app.config.confirm_delete = true;
+    app.left.files.position_on("..");
+    for key in [5, 8] {
+        press(&mut app, BaseKey::F(key));
+        assert!(app.modal.is_empty() && app.job.is_none());
+    }
+    app.left.files.select_all(false);
+    app.left.files.change_sort_order(true);
+    // The middle destination is a directory; c succeeds, b fails and a is pending.
+    fs::create_dir(&dst.0.join("b")).unwrap();
+    app.config.confirm_overwrite = false;
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    assert!(app.job.is_some());
+    finish(&mut app);
+    assert!(fs::exists(&dst.0.join("c")));
+    assert!(!fs::exists(&dst.0.join("a")));
+    assert_eq!(app.left.files.real_selected_count(), 2);
+    assert!(!app.left.files.is_selected_name("c"));
+    assert!(!app.modal.is_empty());
+    press(&mut app, BaseKey::Enter);
+    press(&mut app, BaseKey::F(8));
+    press(&mut app, BaseKey::Enter);
+    assert!(app.job.is_some());
+    finish(&mut app);
+    assert!(!fs::exists(&src.0.join("a")) && !fs::exists(&src.0.join("b")));
+    assert!(fs::exists(&src.0.join("c")));
+    app.left.files.position_on("c");
+    press(&mut app, BaseKey::F(8));
+    press(&mut app, BaseKey::Enter);
+    finish(&mut app);
+    assert!(!fs::exists(&src.0.join("c")));
+}
+
+#[test]
+fn get_sel_name_delete_failure_leaves_failed_and_pending_rows_marked() {
+    let src = Scratch::new("delete-partial");
+    let dst = Scratch::new("delete-hold");
+    for name in ["a", "b", "c"] {
+        fs::write_bytes(&src.0.join(name), b"x").unwrap();
+    }
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.config.use_trash = false;
+    app.config.confirm_delete = true;
+    app.left.files.select_all(false);
+    app.left.files.change_sort_order(true);
+    press(&mut app, BaseKey::F(8));
+    press(&mut app, BaseKey::Enter);
+    fs::rename(&src.0.join("b"), &dst.0.join("b")).unwrap();
+    assert!(!jobs::step(&mut app));
+    assert!(!fs::exists(&src.0.join("c")));
+    assert_eq!(app.left.files.real_selected_count(), 2);
+    assert!(jobs::step(&mut app));
+    fs::rename(&dst.0.join("b"), &src.0.join("b")).unwrap();
+    actions::finish_if_done(&mut app, true);
+    assert!(!app.modal.is_empty());
+    assert_eq!(app.left.files.real_selected_count(), 2);
+    assert!(app.left.files.is_selected_name("b") && app.left.files.is_selected_name("a"));
+}
+
+#[test]
+fn get_sel_name_skipped_child_keeps_directory_marked_across_panel_swap() {
+    let src = Scratch::new("skip-src");
+    let dst = Scratch::new("skip-dst");
+    for root in [&src.0, &dst.0] {
+        fs::create_dir(&root.join("folder")).unwrap();
+    }
+    fs::write_bytes(&src.0.join("folder/file"), b"new").unwrap();
+    fs::write_bytes(&dst.0.join("folder/file"), b"keep").unwrap();
+    fs::write_bytes(&src.0.join("later"), b"later").unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.config.confirm_overwrite = true;
+    app.left.files.select_all(true);
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    assert!(!jobs::step(&mut app));
+    assert!(!jobs::step(&mut app));
+    actions::poll_job_prompt(&mut app);
+    assert!(!app.modal.is_empty());
+    press(&mut app, BaseKey::Char('s'));
+    std::mem::swap(&mut app.left, &mut app.right);
+    app.right.files.reload(None);
+    finish(&mut app);
+    assert_eq!(fs::read_bytes(&dst.0.join("folder/file")).unwrap(), b"keep");
+    assert_eq!(fs::read_bytes(&dst.0.join("later")).unwrap(), b"later");
+    assert_eq!(app.right.files.selected_snapshot(), ["folder"]);
+}
+
+#[test]
+fn get_sel_name_reads_current_at_next_and_skips_filtered_marks() {
+    let src = Scratch::new("filtered");
+    for name in ["show", "hide"] {
+        fs::write_bytes(&src.0.join(name), b"x").unwrap();
+    }
+    let mut list = FileList::open(Place::Dir(src.0.clone()), ListOpt::default(), 3);
+    list.reset_selection(true);
+    list.position_on("show");
+    assert_eq!(list.next_selected().unwrap().info.name, "show");
+    list.select_mask("hide", true, false);
+    list.opt.filter = "show".into();
+    list.rebuild_view();
+    assert!(list.job_targets().is_empty());
+}
+
+#[test]
+fn get_sel_name_cancel_after_directory_copy_preserves_remaining_marks() {
+    let src = Scratch::new("cancel-src");
+    let dst = Scratch::new("cancel-dst");
+    fs::create_dir(&src.0.join("folder")).unwrap();
+    fs::write_bytes(&src.0.join("folder/child"), b"child").unwrap();
+    fs::write_bytes(&src.0.join("pending"), b"pending").unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.left.files.select_all(true);
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    assert!(!jobs::step(&mut app));
+    assert_eq!(app.left.files.real_selected_count(), 2);
+    assert!(!jobs::step(&mut app));
+    assert_eq!(app.left.files.selected_snapshot(), ["pending"]);
+    press(&mut app, BaseKey::Esc);
+    finish(&mut app);
+    assert_eq!(app.left.files.selected_snapshot(), ["pending"]);
+    assert_eq!(
+        fs::read_bytes(&dst.0.join("folder/child")).unwrap(),
+        b"child"
+    );
+    assert!(!fs::exists(&dst.0.join("pending")));
+}
+
+#[test]
+fn get_sel_name_temp_panel_delete_uses_yielded_path_for_duplicate_names() {
+    let left = Scratch::new("temp-left");
+    let right = Scratch::new("temp-right");
+    let kept = left.0.join("same");
+    let removed = right.0.join("same");
+    for path in [&kept, &removed] {
+        fs::write_bytes(path, b"keep on disk").unwrap();
+    }
+    let mut app = App::fresh(left.0.clone(), right.0.clone());
+    app.temp_items = vec![kept.clone(), removed.clone()];
+    app.left.files = FileList::open(
+        Place::Temp {
+            title: "Temporary panel".into(),
+            items: app.temp_items.clone(),
+        },
+        ListOpt::default(),
+        3,
+    );
+    app.left.files.cursor = app
+        .left
+        .files
+        .view
+        .iter()
+        .position(|&i| app.left.files.entries[i].info.path == removed)
+        .unwrap();
+    press(&mut app, BaseKey::F(8));
+    assert_eq!(app.temp_items, [kept.clone()]);
+    assert!(fs::exists(&kept) && fs::exists(&removed));
+}
