@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive;
 use crate::config::{self, Config, SortBy, UserItem};
+use crate::dizlist::FlushOutcome;
 use crate::editor::Editor;
 use crate::filelist::{self, Entry, FileList, Place};
 use crate::findfile::FindQuery;
@@ -11,7 +12,7 @@ use crate::helptext::{Help, Topic};
 use crate::jobs::{self, Job, OverwriteChoice};
 use crate::menus;
 use crate::platform::{self, fs};
-use crate::state::{fs_dir, App, PanelView, Screen, ShellCmd, SideId};
+use crate::state::{fs_dir, App, PanelView, PendingDescription, Screen, ShellCmd, SideId};
 use crate::tree::TreePanel;
 use crate::viewer::Viewer;
 use crate::widgets::{
@@ -538,17 +539,93 @@ fn apply_dialog(app: &mut App) {
 }
 
 fn describe_dialog(app: &mut App) {
-    let Some(entry) = current_file(app) else {
+    let side = app.active;
+    let files = &mut app.side_mut(side).files;
+    let Place::Dir(dir) = files.place.clone() else {
         return;
     };
+    let entries = files.job_targets();
+    if entries.is_empty() {
+        return;
+    }
+    files.save_selection();
+    app.pending_description = Some(PendingDescription {
+        side,
+        dir,
+        entries: entries.into(),
+        text: None,
+    });
+    next_description_dialog(app);
+}
+
+fn next_description_dialog(app: &mut App) {
+    let Some(pending) = app.pending_description.as_ref() else {
+        return;
+    };
+    let Some(entry) = pending.entries.front() else {
+        app.pending_description = None;
+        return;
+    };
+    // Explicit edits must load the previous text even with panel description reads disabled.
+    let mut diz = crate::dizlist::DizList::new();
+    if let Err(err) = diz.read(
+        &pending.dir,
+        None,
+        &app.side(pending.side).files.opt.diz,
+        true,
+    ) {
+        app.pending_description = None;
+        warn(app, "Describe", &err.to_string());
+        return;
+    }
+    let previous = diz.get(
+        &entry.info.name,
+        &entry.info.alt_name,
+        entry.info.size as i64,
+    );
     app.modal.push(Modal::Form(text_form(
         "describe",
         "Describe",
         &format!("Description of {}", entry.info.name),
-        &entry.description,
+        previous.unwrap_or_default(),
         "&Save",
         "&Cancel",
     )));
+}
+
+fn save_pending_description(app: &mut App, confirmed: bool) {
+    let Some(mut pending) = app.pending_description.take() else {
+        return;
+    };
+    let (Some(text), Some(entry)) = (pending.text.as_deref(), pending.entries.front()) else {
+        return;
+    };
+    let files = &mut app.side_mut(pending.side).files;
+    if !matches!(&files.place, Place::Dir(path) if path == &pending.dir) {
+        warn(app, "Describe", "The description directory changed");
+        return;
+    }
+    match files.edit_description(&entry.info.name, &entry.info.alt_name, text, |_| confirmed) {
+        Ok(FlushOutcome::Declined) => {
+            app.pending_description = Some(pending);
+            ask(
+                app,
+                "describe.readonly",
+                "Describe",
+                vec!["Description file is read-only. Update it?".into()],
+                &["&Yes", "&No"],
+                true,
+            );
+        }
+        Ok(_) => {
+            files.clear_completed_item(entry.selection_item());
+            pending.entries.pop_front();
+            pending.text = None;
+            app.pending_description = Some(pending);
+            next_description_dialog(app);
+        }
+        Err(err) => warn(app, "Describe", &err),
+    }
 }
 
 fn attr_dialog(app: &mut App) {
@@ -1100,6 +1177,9 @@ pub fn on_done(app: &mut App, done: Done) {
             button,
         } => {
             if button != 0 {
+                if id == "describe" {
+                    app.pending_description = None;
+                }
                 if id == "opt.modes.edit" {
                     if let Some(menu) = modes_menu_mut(app) {
                         menu.modes_insert = false;
@@ -1329,6 +1409,21 @@ fn plugin_pick(app: &mut App, item: &str) {
 
 fn on_ask(app: &mut App, id: &str, button: usize) {
     match id {
+        "job.diz.readonly" => {
+            if let Some((updates, path)) = app.pending_job_descriptions.take() {
+                if button == 0 {
+                    flush_job_descriptions(app, updates, Some(&path));
+                }
+                app.refresh_both();
+            }
+        }
+        "describe.readonly" => {
+            if button == 0 {
+                save_pending_description(app, true);
+            } else {
+                app.pending_description = None;
+            }
+        }
         "quit" if button == 0 => finish_quit(app),
         "delete" if button == 0 => start_delete(app, false),
         "wipe" if button == 0 => start_delete(app, true),
@@ -1401,6 +1496,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             let base = app.work_dir();
             match jobs::plan_transfer(&targets, dest, &base, moving, follow) {
                 Ok(mut job) => {
+                    job.track_descriptions(&app.active_side().files, &targets);
                     if !app.config.confirm_overwrite {
                         job.policy = jobs::Policy::Overwrite;
                     }
@@ -1470,22 +1566,9 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
         }
         "describe" => {
             let text = texts.first().cloned().unwrap_or_default();
-            let list_names = app.active_side().files.opt.description_names.clone();
-            let Some(dir) = fs_dir(&app.active_side().files) else {
-                return;
-            };
-            let Some(name) = app
-                .active_side()
-                .files
-                .current()
-                .map(|e| e.info.name.clone())
-            else {
-                return;
-            };
-            if let Err(err) = filelist::save_description(&dir, &list_names, &name, &text) {
-                warn(app, "Describe", &err);
-            } else {
-                app.active_side_mut().files.reload(None);
+            if let Some(pending) = app.pending_description.as_mut() {
+                pending.text = Some(text);
+                save_pending_description(app, false);
             }
         }
         "attr" => {
@@ -1787,11 +1870,9 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
 fn start_delete(app: &mut App, wipe: bool) {
     let targets = app.active_side_mut().files.job_targets();
     app.active_side_mut().files.save_selection();
-    app.job = Some(Job::Delete(jobs::plan_delete(
-        &targets,
-        wipe,
-        app.config.use_trash && !wipe,
-    )));
+    let mut job = jobs::plan_delete(&targets, wipe, app.config.use_trash && !wipe);
+    job.track_descriptions(&app.active_side().files, &targets);
+    app.job = Some(Job::Delete(job));
 }
 
 fn remove_from_temp(app: &mut App, targets: Vec<Entry>) {
@@ -2048,6 +2129,29 @@ pub fn poll_job_prompt(app: &mut App) {
     }
 }
 
+fn flush_job_descriptions(
+    app: &mut App,
+    mut updates: crate::dizlist::jobs::DescriptionUpdates,
+    confirmed: Option<&Path>,
+) {
+    match updates.flush(confirmed) {
+        Ok(Some(path)) => {
+            let prompt = format!("{} is read-only. Update descriptions?", path.display());
+            app.pending_job_descriptions = Some((updates, path));
+            ask(
+                app,
+                "job.diz.readonly",
+                "Descriptions",
+                vec![prompt],
+                &["&Yes", "&No"],
+                true,
+            );
+        }
+        Ok(None) => {}
+        Err(err) => warn(app, "Descriptions", &err.to_string()),
+    }
+}
+
 pub fn finish_if_done(app: &mut App, done: bool) {
     if !done {
         return;
@@ -2055,16 +2159,14 @@ pub fn finish_if_done(app: &mut App, done: bool) {
     let Some(job) = app.job.take() else { return };
     match job {
         Job::Transfer(t) => {
+            if let Some(err) = t.error { warn(app, t.label, &err); }
+            if let Some(updates) = t.descriptions { flush_job_descriptions(app, updates, None); }
             app.refresh_both();
-            if let Some(err) = t.error {
-                warn(app, t.label, &err);
-            }
         }
         Job::Delete(d) => {
+            if let Some(err) = d.error { warn(app, "Delete", &err); }
+            if let Some(updates) = d.descriptions { flush_job_descriptions(app, updates, None); }
             app.refresh_both();
-            if let Some(err) = d.error {
-                warn(app, "Delete", &err);
-            }
         }
         Job::Find(f) => {
             if let Some(Screen::Find(session)) = app
@@ -3345,4 +3447,221 @@ pub fn adjacent_file(app: &mut App, next: bool) -> Option<PathBuf> {
         return None;
     }
     Some(ent.info.path.clone())
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::*;
+
+    #[test]
+    fn describe_files_uses_marked_panel_order_and_cancel_preserves_remaining() {
+        use crate::keys::{BaseKey, Input, Key};
+        let scratch = fs::TestScratchDir::new();
+        for name in ["alpha", "beta", "current"] {
+            fs::write_bytes(&scratch.file(name), b"x").unwrap();
+        }
+        let diz = scratch.file("Descript.ion");
+        fs::write_bytes(&diz, b"alpha first\nbeta second\ncurrent leave\n").unwrap();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.diz.ansi_by_default = true;
+        app.config.read_descriptions = false;
+        app.apply_shared_flags();
+        app.left.files.select_mask("alpha,beta", true, false);
+        app.left.files.position_on("current");
+        let mut shortcut = Key::plain(BaseKey::Char('z'));
+        shortcut.ctrl = true;
+        crate::input::on_input(&mut app, Input::Key(shortcut));
+        let Some(Modal::Form(form)) = app.modal.last() else {
+            panic!("expected Describe");
+        };
+        assert!(matches!(&form.fields[0], Field::Label(s) if s.contains("alpha")));
+        assert!(matches!(&form.fields[1], Field::Edit { value, .. } if value == "first"));
+        app.modal.pop();
+        on_form(&mut app, "describe", &["edited".into()], &[], &[]);
+        assert_eq!(app.left.files.selected_snapshot(), ["beta"]);
+        assert!(
+            matches!(app.modal.last(), Some(Modal::Form(form)) if matches!(&form.fields[0], Field::Label(s) if s.contains("beta")))
+        );
+        crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Esc)));
+        let mut read = crate::dizlist::DizList::new();
+        read.read(&scratch.0, None, &app.config.diz, true).unwrap();
+        assert_eq!(read.get("alpha", "", 1), Some("edited"));
+        assert_eq!(read.get("beta", "", 1), Some("second"));
+        assert_eq!(read.get("current", "", 1), Some("leave"));
+    }
+
+    #[test]
+    fn description_updates_only_completed_copy_delete_items_and_preserves_other_records() {
+        let src = fs::TestScratchDir::new();
+        let dst = fs::TestScratchDir::new();
+        for name in ["alpha", "beta"] {
+            fs::write_bytes(&src.file(name), b"x").unwrap();
+        }
+        fs::write_bytes(
+            &src.file("Descript.ion"),
+            b"alpha copied\n continued\nbeta skipped\nthird retained\n",
+        )
+        .unwrap();
+        fs::write_bytes(&dst.file("Descript.ion"), b"other original\nbeta prior\n").unwrap();
+        fs::create_dir(&dst.file("beta")).unwrap();
+        let mut app = App::fresh(src.0.clone(), dst.0.clone());
+        app.config.diz.ansi_by_default = true;
+        app.config.diz.update_mode = 1;
+        app.config.confirm_overwrite = false;
+        app.config.use_trash = false;
+        app.apply_shared_flags();
+        app.left.files.set_view_mode(6);
+        app.left.files.select_mask("alpha,beta", true, false);
+        on_form(&mut app, "copy", &[dst.0.display().to_string()], &[], &[]);
+        let finish = |app: &mut App| {
+            for _ in 0..16 {
+                let done = jobs::step(app);
+                finish_if_done(app, done);
+                if done {
+                    return;
+                }
+            }
+            panic!("job did not finish");
+        };
+        finish(&mut app);
+        let mut read = crate::dizlist::DizList::new();
+        read.read(&dst.0, None, &app.config.diz, true).unwrap();
+        assert_eq!(read.lines("alpha", "").unwrap(), [" copied", " continued"]);
+        assert_eq!(read.get("other", "", 1), Some("original"));
+        assert_eq!(read.get("beta", "", 1), Some("prior"));
+        assert_eq!(app.left.files.selected_snapshot(), ["beta"]);
+        app.modal.clear();
+        start_delete(&mut app, false);
+        finish(&mut app);
+        read.read(&src.0, None, &app.config.diz, true).unwrap();
+        assert!(read.get("beta", "", 1).is_none());
+        assert_eq!(read.get("alpha", "", 1), Some("copied"));
+        assert_eq!(read.get("third", "", 1), Some("retained"));
+    }
+
+    #[test]
+    fn description_updates_respect_policy_and_readonly_confirmation_on_renamed_copy() {
+        for (mode, view, update) in [(0, 7, false), (1, 3, false), (1, 7, true), (2, 3, true)] {
+            let src = fs::TestScratchDir::new();
+            let dst = fs::TestScratchDir::new();
+            fs::write_bytes(&src.file("source"), b"x").unwrap();
+            fs::write_bytes(&src.file("Descript.ion"), b"source original\n").unwrap();
+            let ledger = dst.file("Descript.ion");
+            let before = b"keep existing\n";
+            fs::write_bytes(&ledger, before).unwrap();
+            let mut attrs = fs::get_file_attributes(&ledger).unwrap();
+            attrs.read_only = true;
+            fs::set_file_attributes(&ledger, &attrs).unwrap();
+            let mut app = App::fresh(src.0.clone(), dst.0.clone());
+            app.config.diz.ansi_by_default = true;
+            app.config.diz.update_mode = mode;
+            app.apply_shared_flags();
+            app.left.files.set_view_mode(view);
+            app.left.files.position_on("source");
+            on_form(
+                &mut app,
+                "copy",
+                &[dst.file("renamed").display().to_string()],
+                &[],
+                &[],
+            );
+            while !jobs::step(&mut app) {}
+            finish_if_done(&mut app, true);
+            assert_eq!(fs::read_bytes(&dst.file("renamed")).unwrap(), b"x");
+            assert_eq!(fs::read_bytes(&ledger).unwrap(), before);
+            assert_eq!(app.pending_job_descriptions.is_some(), update);
+            if update {
+                let yes = mode == 2;
+                app.modal.pop();
+                on_ask(&mut app, "job.diz.readonly", if yes { 0 } else { 1 });
+                let mut diz = crate::dizlist::DizList::new();
+                diz.read(&dst.0, None, &app.config.diz, true).unwrap();
+                assert_eq!(diz.get("renamed", "", 1), yes.then_some("original"));
+                assert_eq!(diz.get("keep", "", 1), Some("existing"));
+                assert!(fs::get_file_attributes(&ledger).unwrap().read_only);
+            }
+        }
+    }
+
+    #[test]
+    fn same_directory_move_retains_description_if_new_name_was_its_short_alias() {
+        let dir = fs::TestScratchDir::new();
+        let name = "long name for a file.txt";
+        fs::write_bytes(&dir.file(name), b"payload").unwrap();
+        let short = fs::metadata(&dir.file(name)).unwrap().alt_name;
+        fs::write_bytes(
+            &dir.file("Descript.ion"),
+            format!("{short} preserved\r\nother untouched\r\n").as_bytes(),
+        )
+        .unwrap();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.diz.ansi_by_default = true;
+        app.config.diz.update_mode = 2;
+        app.apply_shared_flags();
+        app.left.files.position_on(name);
+        on_form(
+            &mut app,
+            "move",
+            &[dir.file(&short).display().to_string()],
+            &[],
+            &[],
+        );
+        while !jobs::step(&mut app) {}
+        finish_if_done(&mut app, true);
+        assert_eq!(fs::read_bytes(&dir.file(&short)).unwrap(), b"payload");
+        let mut reopened = crate::dizlist::DizList::new();
+        reopened.read(&dir.0, None, &app.config.diz, true).unwrap();
+        assert_eq!(reopened.get(&short, "", 0), Some("preserved"));
+        assert_eq!(reopened.get("other", "", 0), Some("untouched"));
+    }
+
+    #[test]
+    fn readonly_prompt_keeps_original_target_and_no_leaves_file_untouched() {
+        let scratch = fs::TestScratchDir::new();
+        let item = scratch.file("note.txt");
+        let diz = scratch.file("Descript.ion");
+        fs::write_bytes(&item, b"item").unwrap();
+        fs::write_bytes(&diz, b"note.txt old\r\n").unwrap();
+        let mut attrs = fs::get_file_attributes(&diz).unwrap();
+        attrs.read_only = true;
+        fs::set_file_attributes(&diz, &attrs).unwrap();
+        let before = fs::read_bytes(&diz).unwrap();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.diz.ansi_by_default = true;
+        app.apply_shared_flags();
+        app.left.files.cursor = app
+            .left
+            .files
+            .view
+            .iter()
+            .position(|&i| app.left.files.entries[i].info.name == "note.txt")
+            .unwrap();
+        describe_dialog(&mut app);
+        assert!(app.pending_description.is_some());
+        app.active = SideId::Right;
+        on_form(&mut app, "describe", &["updated".into()], &[], &[]);
+        assert!(matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "describe.readonly"));
+        assert_eq!(fs::read_bytes(&diz).unwrap(), before);
+        on_ask(&mut app, "describe.readonly", 1);
+        assert!(app.pending_description.is_none());
+        assert_eq!(fs::read_bytes(&diz).unwrap(), before);
+
+        app.active = SideId::Left;
+        describe_dialog(&mut app);
+        on_form(&mut app, "describe", &["updated".into()], &[], &[]);
+        crate::input::on_input(
+            &mut app,
+            crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+        );
+        assert!(app.pending_description.is_none());
+        assert_eq!(fs::read_bytes(&diz).unwrap(), before);
+
+        app.active = SideId::Left;
+        describe_dialog(&mut app);
+        on_form(&mut app, "describe", &["updated".into()], &[], &[]);
+        on_ask(&mut app, "describe.readonly", 0);
+        assert!(app.pending_description.is_none());
+        assert!(fs::read_bytes(&diz).unwrap().ends_with(b"updated\r\n"));
+        assert!(fs::get_file_attributes(&diz).unwrap().read_only);
+    }
 }

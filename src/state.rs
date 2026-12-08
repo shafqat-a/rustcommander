@@ -23,6 +23,14 @@ pub enum SideId {
     Right,
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingDescription {
+    pub side: SideId,
+    pub dir: PathBuf,
+    pub entries: std::collections::VecDeque<crate::filelist::Entry>,
+    pub text: Option<String>,
+}
+
 impl SideId {
     pub fn other(self) -> Self {
         match self {
@@ -203,6 +211,8 @@ pub struct App {
     pub group: KeyGroup,
     pub quit: bool,
     pub last_menu: Option<String>,
+    pub pending_description: Option<PendingDescription>,
+    pub(crate) pending_job_descriptions: Option<(crate::dizlist::jobs::DescriptionUpdates, PathBuf)>,
     pub complete: Vec<String>,
     pub complete_at: usize,
     pub cols: u16,
@@ -244,6 +254,8 @@ impl App {
             group: KeyGroup::Main,
             quit: false,
             last_menu: None,
+            pending_description: None,
+            pending_job_descriptions: None,
             complete: Vec::new(),
             complete_at: 0,
             cols: 80,
@@ -476,11 +488,11 @@ impl App {
 
     pub fn apply_shared_flags(&mut self) {
         let desc = self.config.read_descriptions;
-        let names = self.config.diz.list_names.clone();
+        let diz = self.config.diz.clone();
         for side in [&mut self.left, &mut self.right] {
             side.files.opt.read_descriptions = desc;
-            side.files.opt.description_names = names.clone();
-            side.files.rebuild_view();
+            side.files.opt.diz = diz.clone();
+            side.files.reload(None);
         }
     }
 
@@ -536,8 +548,8 @@ pub fn list_opt(config: &Config, left: bool) -> ListOpt {
         short_names: false,
         filter: String::new(),
         read_descriptions: config.read_descriptions,
-        description_names: config.diz.list_names.clone(),
         panel_modes: config.panel_modes.clone(),
+        diz: config.diz.clone(),
     }
 }
 

@@ -292,6 +292,24 @@ pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
+/// Only regular description files can be consumed while loading a panel.
+pub fn read_description_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "description is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// The system code page used for unsigned description files on this host.
 /// A caller must explicitly select a legacy page when the source is known to use one.
 pub fn description_default_codepage(ansi: bool) -> io::Result<u32> {
@@ -423,7 +441,7 @@ fn replace_description_linux(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let source = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
     {
         Ok(file) => {
@@ -1603,6 +1621,54 @@ mod tests {
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ENODATA)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn description_replace_rejects_fifo_without_blocking() {
+        description_fifo_error(|path| replace_bytes(path, b"new", false));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reading_description_list_rejects_fifo_without_blocking() {
+        description_fifo_error(|path| {
+            let mut list = crate::dizlist::DizList::new();
+            list.read(path.parent().unwrap(), Some(path), &crate::config::DizSettings {
+                ansi_by_default: true, ..Default::default()
+            }, true)
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn description_fifo_error(operation: fn(&Path) -> io::Result<()>) {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = Scratch::new("diz-fifo");
+        let fifo = dir.0.join("Descript.ion");
+        let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        let worker = std::thread::spawn(move || {
+            sender.send(operation(&path)).unwrap();
+        });
+        let immediate = receiver.recv_timeout(std::time::Duration::from_millis(300));
+        if immediate.is_err() {
+            let writer = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
+            if writer >= 0 {
+                unsafe { libc::close(writer) };
+            }
+        }
+        let prompt = immediate.is_ok();
+        let result = match immediate {
+            Ok(result) => result,
+            Err(_) => receiver
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("worker must be released"),
+        };
+        worker.join().unwrap();
+        assert!(result.is_err());
+        assert!(prompt, "FIFO rejection blocked in open");
     }
 
     #[test]

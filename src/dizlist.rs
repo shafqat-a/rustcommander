@@ -1,5 +1,7 @@
 //! Ordered Far-style file descriptions.
 
+pub(crate) mod jobs;
+
 use crate::config::DizSettings;
 use crate::platform::fs;
 use std::io;
@@ -22,7 +24,7 @@ pub enum FlushOutcome {
     Declined,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DizList {
     entries: Vec<(String, Vec<String>)>,
     path: Option<PathBuf>,
@@ -93,7 +95,7 @@ impl DizList {
                     })
                     .unwrap_or(candidate)
             };
-            let bytes = match fs::read_bytes(&path) {
+            let bytes = match fs::read_description_bytes(&path) {
                 Ok(bytes) => bytes,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(err),

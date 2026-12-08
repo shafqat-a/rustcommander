@@ -6889,10 +6889,11 @@ mod tests {
 
         let mut cfg = Config::default();
         cfg.read_descriptions = true;
+        cfg.diz.ansi_by_default = true;
         cfg.diz.list_names = names.clone();
         let opt = crate::state::list_opt(&cfg, true);
         assert!(opt.read_descriptions);
-        assert_eq!(opt.description_names, names);
+        assert_eq!(opt.diz.list_names, names);
         assert_eq!(
             described(&dir, &opt).as_deref(),
             Some("hello from bbs"),
@@ -6926,13 +6927,12 @@ mod tests {
 
         let saved = scratch.0.join("save");
         crate::platform::fs::create_dir(&saved).unwrap();
-        crate::filelist::save_description(
-            &saved,
-            "descript.ion,files.bbs",
-            "note.txt",
-            "saved line",
-        )
-        .unwrap();
+        let mut write_diz = crate::dizlist::DizList::new();
+        let mut write_settings = DizSettings::default();
+        write_settings.list_names = "descript.ion,files.bbs".into();
+        write_settings.ansi_by_default = true;
+        write_diz.set("note.txt", "", "saved line", &write_settings);
+        write_diz.flush(&saved, None, &write_settings, |_| false).unwrap();
         assert!(crate::platform::fs::exists(&saved.join("descript.ion")));
         assert!(!crate::platform::fs::exists(&saved.join("files.bbs")));
         let written = String::from_utf8(
@@ -6963,8 +6963,8 @@ mod tests {
         app.config.read_descriptions = false;
         app.config.diz.list_names = "from-panel".into();
         app.apply_shared_flags();
-        assert_eq!(app.left.files.opt.description_names, "from-panel");
-        assert_eq!(app.right.files.opt.description_names, "from-panel");
+        assert_eq!(app.left.files.opt.diz.list_names, "from-panel");
+        assert_eq!(app.right.files.opt.diz.list_names, "from-panel");
         assert!(!app.left.files.opt.read_descriptions);
         app.config.diz = DizSettings::default();
         app.config.read_descriptions = false;

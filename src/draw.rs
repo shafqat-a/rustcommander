@@ -363,7 +363,7 @@ fn draw_files(
         let x = rect.x + rect.width.saturating_sub(w + 2);
         interf::put_clip(buf, x, y, w, &sel, pal.panel_sel_info);
     }
-    if let Some(err) = &list.error {
+    if let Some(err) = list.error.as_ref().or(list.description_error.as_ref()) {
         interf::put_clip(
             buf,
             rect.x + 1,
@@ -1512,6 +1512,29 @@ mod tests {
         let status = text.lines().nth((panel.height - 3) as usize).unwrap();
         assert!(status.ends_with("item║"), "{status}");
         fs::remove_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_description_modes_render_decoded_records_in_description_sort_order() {
+        let dir = fs::TestScratchDir::new();
+        for name in ["a", "z"] {
+            fs::write_bytes(&dir.file(name), b"x").unwrap();
+        }
+        fs::write_bytes(&dir.file("Descript.ion"), b"\xef\xbb\xbfa Last record\nz First record\n continuation\n").unwrap();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.right.visible = false;
+        app.set_sort(crate::config::SortBy::Description);
+        let area = Rect::new(0, 0, 100, 16);
+        for mode in [6, 7] {
+            app.left.files.set_view_mode(mode);
+            let mut buf = Buffer::empty(area);
+            render(&app, area, &mut buf);
+            let screen = buffer_text(&buf);
+            let first = screen.find("First record").unwrap();
+            let last = screen.find("Last record").unwrap();
+            assert!(first < last, "{screen}");
+            assert!(!screen.contains("continuation"));
+        }
     }
 
     #[test]

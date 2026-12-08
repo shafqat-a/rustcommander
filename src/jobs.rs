@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::archive;
-use crate::filelist::{Entry, Place, SelectionItem};
+use crate::dizlist::jobs::DescriptionUpdates;
+use crate::filelist::{Entry, FileList, Place, SelectionItem};
 use crate::filemasks::Mask;
 use crate::findfile::{FindQuery, Hit};
 use crate::platform::fs::{self, RenameOutcome};
@@ -92,6 +93,7 @@ enum Node {
 
 #[derive(Clone, Debug)]
 pub struct Transfer {
+    pub(crate) descriptions: Option<DescriptionUpdates>,
     pub label: &'static str,
     pub moving: bool,
     stack: Vec<Node>,
@@ -113,6 +115,7 @@ pub struct Transfer {
 
 #[derive(Clone, Debug)]
 pub struct DeleteJob {
+    pub(crate) descriptions: Option<DescriptionUpdates>,
     stack: Vec<(PathBuf, SelectionItem)>,
     pub wipe: bool,
     pub trash: bool,
@@ -140,6 +143,36 @@ pub struct CountJob {
     pub dirs: u64,
     pub cancel: bool,
     pub title: String,
+}
+
+impl Transfer {
+    pub(crate) fn track_descriptions(&mut self, panel: &FileList, entries: &[Entry]) {
+        let Some(mut updates) = DescriptionUpdates::prepare(panel, self.moving) else {
+            return;
+        };
+        for ((depth, _), entry) in self
+            .root_boundaries
+            .iter()
+            .zip(entries.iter().rev().filter(|e| !e.is_up))
+        {
+            if let Node::File { dst, .. } | Node::Dir { dst, .. } = &self.stack[*depth] {
+                updates.plan(entry, Some(dst));
+            }
+        }
+        self.descriptions = Some(updates);
+    }
+}
+
+impl DeleteJob {
+    pub(crate) fn track_descriptions(&mut self, panel: &FileList, entries: &[Entry]) {
+        let Some(mut updates) = DescriptionUpdates::prepare(panel, true) else {
+            return;
+        };
+        for entry in entries {
+            updates.plan(entry, None);
+        }
+        self.descriptions = Some(updates);
+    }
 }
 
 pub fn plan_transfer(
@@ -171,6 +204,7 @@ pub fn plan_transfer(
         push_entry(&mut stack, ent, &target, follow_links)?;
     }
     Ok(Transfer {
+        descriptions: None,
         label: if moving { "Move" } else { "Copy" },
         moving,
         stack,
@@ -248,6 +282,7 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         });
     }
     Transfer {
+        descriptions: None,
         label: "Add to archive",
         moving: false,
         stack,
@@ -275,6 +310,7 @@ pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
         stack.push((ent.info.path.clone(), ent.selection_item()));
     }
     DeleteJob {
+        descriptions: None,
         stack,
         wipe,
         trash,
@@ -333,6 +369,14 @@ pub fn step(app: &mut App) -> bool {
         Job::Count(c) => step_count(c),
     };
     if let Some(item) = completed {
+        let updates = match job {
+            Job::Transfer(t) => t.descriptions.as_mut(),
+            Job::Delete(d) => d.descriptions.as_mut(),
+            _ => None,
+        };
+        if let Some(updates) = updates {
+            updates.complete(item);
+        }
         if !app.active_side_mut().files.clear_completed_item(item) {
             let other = app.active.other();
             app.side_mut(other).files.clear_completed_item(item);

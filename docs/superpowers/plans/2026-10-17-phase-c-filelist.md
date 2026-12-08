@@ -99,6 +99,12 @@ The Linux model and job changes are in `src/filelist.rs`, `src/actions.rs` and `
 
 **Ledger:** `DizList::Reset`, `Read`, `Get`, `Find`, `Insert`, `Erase`, `Flush`, `Set`, `CopyDiz`; `FileList::ReadDiz`, `GetDizName`, `GetDescription`, `DescribeFiles`, `DeleteDiz`, `FlushDiz`, `CopyDiz` only where corresponding tests exist. Do not check `dizlist.hpp`'s `GetDizName` without its behavior test.
 
+**C6 Linux review (2026-12-09).** The C5 integration includes the ordered DizList and safe replacement foundation from `phase-c-diz`. Integrating `5930216` connects that data to panel loading, both description modes, description sorting, and Ctrl+Z. Selected Describe targets follow C5 panel order. Saving one clears its mark, and cancelling leaves the remaining items marked. Disk copy, move, and delete apply the source panel's UpdateMode only to completed roots. A read-only metadata prompt or encoding error preserves the file operation's completion status. The batch rereads destination descriptions before replacement, including on confirmation.
+
+Regression fixtures first reproduced a Describe prompt for an unmarked cursor row, missing description records after a partial copy, a blocking read on a named pipe, and a missing description after renaming a file to its short alias. The tests exercise the public key and job paths, mode 6/7 rendering, the read-only confirmation, modes 0/1/2, preservation of unrelated records and ordered multiline text. The Linux pseudo-terminal check used two marked files, Ctrl+Z, a saved edit, Esc on the second, Ctrl+6, and F5 with an existing destination description list.
+
+Linux preserves the configured list filename. A leading dot controls native hidden-name behavior. Linux lacks Far's independent SetHidden bit and an implicit OEM code page. An unsigned list with no configured converter reports an error before replacement. Signed UTF files and the Linux ANSI UTF-8 setting work through the UI. Native plugin description retrieval, legacy best-fit name lookup, and SetHidden-specific flush behavior remain open in the ledger. Recursive file-job engine coverage remains with Phase F.
+
 ### Task C7: `FileFilterParams` highlighting
 
 **Far:** `FileFilterParams::SetMask`, `SetDate`, `SetSize`, `SetAttr`, `SetColors`, `FileInFilter` (`filefilterparams.cpp`); `highlight::configuration::GetHiColor`, `GetGroup`, `UpdateHighlighting`, `ApplyFinalColor` (`hilight.cpp`); `FileList::GetShowColor`, `ReadSortGroups` (`filelist.cpp:7774`). Use the B23 hierarchical `Highlight/GroupN` store, and distinguish it from `SortGroups`.

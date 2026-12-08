@@ -1940,19 +1940,19 @@ Check it only after a Rust test locks that function's behavior.
 
 ## `old/far/dizlist.cpp`
 
-- [ ] `DizList::Reset`
-- [ ] `DizList::Read`
+- [x] `DizList::Reset`
+- [x] `DizList::Read`
 - [ ] `Insert`
-- [ ] `DizList::Get`
+- [x] `DizList::Get`
 - [ ] `DizList::Find`
-- [ ] `DizList::Insert`
+- [x] `DizList::Insert`
 - [ ] `emplace`
-- [ ] `DizList::Erase`
+- [x] `DizList::Erase`
 - [ ] `DizList::Flush`
 - [ ] `save_file_with_replace`
 - [ ] `msg`
-- [ ] `DizList::Set`
-- [ ] `DizList::CopyDiz`
+- [x] `DizList::Set`
+- [x] `DizList::CopyDiz`
 
 ## `old/far/dizlist.hpp`
 
@@ -3225,12 +3225,12 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `FileList::SelectSortMode`
 - [ ] `emplace_back`
 - [ ] `SetCustomSortMode`
-- [ ] `FileList::DeleteDiz`
+- [x] `FileList::DeleteDiz`
 - [ ] `FileList::FlushDiz`
 - [ ] `FileList::GetDizName`
-- [ ] `FileList::GetDescription`
-- [ ] `FileList::CopyDiz`
-- [ ] `FileList::DescribeFiles`
+- [x] `FileList::GetDescription`
+- [x] `FileList::CopyDiz`
+- [x] `FileList::DescribeFiles`
 - [ ] `FileList::SetReturnCurrentFile`
 - [ ] `FileList::ApplyCommand`
 - [ ] `FileList::CountDirSize`
