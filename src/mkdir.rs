@@ -76,7 +76,7 @@ pub fn open(app: &mut App) {
     app.modal.push(Modal::Dialog(dialog.build()));
 }
 
-fn names(text: &str, multi: bool) -> VecDeque<String> {
+pub(crate) fn names(text: &str, multi: bool) -> VecDeque<String> {
     if !multi || !text.contains([';', ',', '"']) {
         let single = text.replace('"', "");
         return if single.is_empty() {
@@ -155,7 +155,7 @@ pub fn submit(app: &mut App, result: DialogResult) {
 }
 
 /// DIF_EDITEXPAND substitutes named environment variables, leaving unknown names intact.
-fn expand(input: &str) -> String {
+pub(crate) fn expand(input: &str) -> String {
     let mut rest = input;
     let mut text = String::new();
     while let Some((head, tail)) = rest.split_once('%') {

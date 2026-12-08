@@ -32,3 +32,13 @@ The original UI ignored checkbox clicks and still constructed Dialog settings as
 - Extend mouse coverage to the remaining controls, notifications and close vetoes. Extend builder bindings, flag dependencies, separators with text, columns and layout.
 - Migrate the other Phase B dialogs with their existing settings and tests. Port attribute, link and mkdir behavior from `setattr.cpp`, `flink.cpp` and `mkdir.cpp`.
 - Review `Dialog::ProcessKey`, `Dialog::ProcessMouse`, focus methods, `DialogBuilder::LinkFlags` and the remaining ledger rows when their additional item types and notification paths are exercised.
+
+## E4 filesystem link dialog
+
+Files → Create link and Alt+F6 enter the item-based ShellCopy link dialog. The reference is `config.cpp:3123`, `filelist.cpp:5563`, `copy.cpp:653–975,1086–1107,1549–1563,2493–2506` and `flink.cpp:508–526,675–758` at `9d4608d`.
+
+A file selection defaults to a hard link. Directory-only selections default to a directory junction. The destination starts at the visible passive directory, or at the single source name when both panels show the same directory or the passive panel is hidden. Multi-destination mode accepts comma and semicolon separators outside quotes. The dialog stores accepted destinations in the Far Copy history and saves the System / MultiCopy option. Use filter evaluates the configured Copy-area predicates.
+
+The Linux backend creates hard-linked file entries and absolute symbolic links. Hard linking a directory builds directories containing hard links to the source files. A symbolic directory in this traversal remains a link. Linux represents automatic, file and directory symbolic links with the same link type. Junctions report the unavailable reparse-point operation before creating parent paths. Existing destinations, including dangling symlinks, remain intact. A failure stops the batch, keeps completed objects, and leaves unfinished source rows marked. Each real directory created on the way updates open and persisted folder trees, including changes made before a later failure.
+
+Run `cargo test --offline --test e4_links` for the menu command, Alt+F6, source selection, panel defaults, link kinds, multiple destinations, filters, partial completion and destination checks. The full ShellCopy, MkHardLink and MkSymLink rows remain open. Reparse-point and volume-mount operations, interactive overwrite/retry, tree and filter buttons inside the link dialog, and background progress for folder operations require further work.

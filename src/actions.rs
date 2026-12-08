@@ -201,7 +201,7 @@ mod mode_live_tests {
 pub fn run_menu(app: &mut App, id: &str) {
     // Tree file operations need their own source adapter before starting host jobs.
     if app.active_side().view == PanelView::Tree && matches!(id,
-        "copy" | "move" | "delete" | "wipe" | "link" | "add" | "extract" |
+        "copy" | "move" | "delete" | "wipe" | "add" | "extract" |
         "attr" | "apply" | "describe"
     ) {
         return;
@@ -219,7 +219,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "edit" => edit(app, false),
         "copy" => transfer_dialog(app, false),
         "move" => transfer_dialog(app, true),
-        "link" => link_dialog(app),
+        "link" => crate::links::open(app),
         "mkdir" => crate::mkdir::open(app),
         "delete" => delete_dialog(app, false),
         "wipe" => delete_dialog(app, true),
@@ -577,42 +577,6 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
         buttons: vec![
             Button {
                 label: if moving { "&Move" } else { "&Copy" }.into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
-}
-
-fn link_dialog(app: &mut App) {
-    if app.left.files.is_provider() || app.right.files.is_provider() {
-        return;
-    }
-    let Some(entry) = current_file(app) else {
-        return;
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "link".into(),
-        title: "Create link".into(),
-        warn: false,
-        width: 60,
-        fields: vec![
-            Field::Label(format!("Link to {}", entry.info.name)),
-            edit_field(platform::path::display(
-                &app.other_dir().join(&entry.info.name),
-            )),
-            Field::Check {
-                label: "&Symbolic link".into(),
-                value: true,
-                disabled: false,
-            },
-        ],
-        buttons: vec![
-            Button {
-                label: "&Create".into(),
             },
             Button {
                 label: "&Cancel".into(),
@@ -1367,6 +1331,7 @@ fn finish_quit(app: &mut App) {
 
 pub fn on_done(app: &mut App, done: Done) {
     match done {
+        Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
         Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
         Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),
         Done::Menu { id } => {
@@ -1805,25 +1770,6 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 warn(app, "Attributes", &err.to_string());
             }
             app.active_side_mut().files.reload(None);
-        }
-        "link" => {
-            let Some(entry) = current_file(app) else {
-                return;
-            };
-            let dest = texts
-                .first()
-                .map(|s| platform::path::parse_user(&app.work_dir(), s))
-                .unwrap_or_default();
-            let symbolic = checks.first().copied().unwrap_or(true);
-            let result = if symbolic {
-                fs::symlink(&entry.info.path, &dest, entry.info.is_dir)
-            } else {
-                fs::hard_link(&entry.info.path, &dest)
-            };
-            if let Err(err) = result {
-                warn(app, "Link", &err.to_string());
-            }
-            app.refresh_both();
         }
         "zipadd" => {
             let dest = texts

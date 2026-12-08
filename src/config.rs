@@ -118,6 +118,10 @@ pub struct Config {
     #[serde(default)]
     pub multi_make_dir: bool,
     #[serde(default)]
+    pub multi_copy: bool,
+    #[serde(skip)]
+    pub(crate) pending_copy_history: Option<String>,
+    #[serde(default)]
     pub new_folder_history: [String; 2],
     #[serde(skip)]
     pub(crate) new_folder_history_dirty: [bool; 2],
@@ -2013,6 +2017,8 @@ impl Default for Config {
             associations: Vec::new(),
             user_menu: default_user_menu(),
             multi_make_dir: false,
+            multi_copy: false,
+            pending_copy_history: None,
             new_folder_history: Default::default(),
             new_folder_history_dirty: [false; 2],
             live_history_db: None,
@@ -2077,6 +2083,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     if let Some(db) = db {
         cfg.read_system(db);
         cfg.read_mkdir(db);
+        cfg.multi_copy = db.get_bool("System", "MultiCopy", false);
         cfg.read_panel(db);
         if let Some(value) = db.get_optional_i64("Layout", "WidthDecrement") {
             cfg.width_decrement = Some(value.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
@@ -2177,6 +2184,10 @@ fn save_with(
         )
         .map_err(|err| err.to_string())?;
         cfg.write_system(db).map_err(|err| err.to_string())?;
+        db.set_bool("System", "MultiCopy", cfg.multi_copy).map_err(|err|err.to_string())?;
+        if let Some(name) = cfg.pending_copy_history.as_ref().filter(|_|cfg.dialog.edit_history) {
+            db.save_dialog_history("Copy",name).map_err(|err|err.to_string())?;
+        }
         cfg.write_mkdir(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
         if let Some(decrement) = cfg.width_decrement {
