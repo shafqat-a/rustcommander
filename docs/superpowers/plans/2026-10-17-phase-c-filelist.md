@@ -160,3 +160,16 @@ The `FileList::GetItem` ledger row covers indexed access, both current-position 
 - [ ] Run `cargo test --offline` and `cargo build --release --offline`; perform a Linux headless render of a temp directory for Full, Brief, Medium, descriptions, filter and provider items. Keep a release launch smoke check if the terminal is available.
 - [ ] Inspect `src/` for the old single-mask Ctrl+I form, first-match highlight painter, three-rule shortcut, and duplicate selection paths. Resolve any remaining Phase C owned behavior. Record later-phase rows and B-phase minors as deferred without checking them.
 - [ ] Stop after the Phase C review. Do not begin Phase D screen shell, Phase F file jobs, Phase G editor internals, or Phase H plugin loading in this plan.
+
+#### C10 review evidence
+
+The archived B24 review approved the options work. B25 recorded 73 passing offline library tests and a warning-free release build. The following C1–C4 regressions were recorded during implementation. Source paths refer to the pinned Far checkout and implementation paths are relative to `src/`. C5–C9 have individual review entries above.
+
+| Task | Source and evidence | Implementation files | Coverage rows added (prefix FileList unless indicated) |
+| --- | --- | --- | --- |
+| C1 | filelist.cpp:6926,7796,7361. A dot file disappeared with dot-name treatment off. The independent show-hidden and dot-name test passed after fixing listing. Refresh no longer selected both duplicate rows. | actions.rs, config.rs, filelist.rs, platform/fs.rs, state.rs | ShouldHideFilesFromView, FillParentPoint |
+| C2 | filelist.cpp:168,725,807,3539–3608. Selected-first reordering and missing description-sort menu failed before the corresponding fixes. A shrinking reload panicked from an index into the old view. | actions.rs, config.rs, draw.rs, filefilterparams.rs, filelist.rs, input.rs, menus.rs, platform/chrono.rs, platform/fs.rs, state.rs | default_sort_layers, SortFileList, SetSortMode, ApplySortMode, ChangeDirectoriesFirst, SetSelectedFirstMode, ChangeSortOrder, ReadSortGroups, SelectSortMode |
+| C3 | config.cpp:966–1117 and filelist.cpp:7890–9303. The owners layout lacked Size. Mode switches initially scrolled the current item out of view. Buffer, viewport and titles tests exercise these repairs. | actions.rs, config.rs, draw.rs, filelist.rs, input.rs, state.rs | PrepareStripes, IsColumnDisplayed, GetColumnsCount |
+| C4 | filelist.cpp:2635,4114,4649–4687. Shift+plus initially selected one of four rows; Shift+Down marked zero. The bracketed-basename test caught a wildcard false match. | actions.rs, filelist.rs, filemasks.rs, input.rs, keys.rs, state.rs | Select, GetRealSelCount, ClearSelection, SaveSelection, RestoreSelection |
+
+C10 also exercised the three remaining consumers of marked disk paths. Before the change, adding marked files to the temporary panel included a hidden row. The command expansion and ZIP tests now check the same sorted, visible list used by copy and delete.
