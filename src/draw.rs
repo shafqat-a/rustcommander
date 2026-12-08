@@ -22,11 +22,11 @@ pub struct Regions {
 }
 
 pub fn layout(app: &App, area: Rect) -> Regions {
-    let key_h = if app.config.show_keybar && area.height > 3 {
-        1
-    } else {
-        0
+    let show_keybar = match app.modal.last() {
+        Some(Modal::Folder(picker)) => !picker.fullscreen,
+        _ => app.config.show_keybar,
     };
+    let key_h = u16::from(show_keybar && area.height > 3);
     let cmd_y = area.height.saturating_sub(key_h + 1);
     let max_gap = area.height.saturating_sub(8);
     let [left_h, right_h] = app.config.height_decrements.map(|gap| cmd_y.saturating_sub(gap.min(max_gap)));

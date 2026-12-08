@@ -121,3 +121,28 @@ fn twelve_wide_buttons_cover_the_painted_surface_and_modals_capture_mouse() {
         assert!(app.screens.is_empty());
     });
 }
+
+#[test]
+fn folder_picker_owns_its_visible_keybar_and_hides_it_when_zoomed() {
+    with_panel(|app| {
+        app.config.tree.turn_off_completely = false;
+        app.config.show_keybar = false;
+        on_input(app, Input::Resize(120, 30));
+        on_input(app, Input::Key(Key { base: BaseKey::F(10), ctrl: false, alt: true, shift: false }));
+        assert!(matches!(app.modal.last(), Some(Modal::Folder(_))));
+        on_input(app, Input::Key(Key::plain(BaseKey::ModifierReleasedAlt)));
+        let area = Rect::new(0, 0, 120, 30);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        draw::render(app, area, &mut buffer);
+        let row: String = (0..120).map(|x| buffer[(x, 29)].symbol()).collect();
+        assert!(row.contains("2Rescan"), "{row}");
+        let zoom = crate::keys::keybar::cells(120)[4].start;
+        mouse(app, zoom, MouseKind::Down(MouseButton::Left));
+        mouse(app, zoom, MouseKind::Up(MouseButton::Left));
+        assert!(matches!(app.modal.last(), Some(Modal::Folder(picker)) if picker.fullscreen));
+        let quit = crate::keys::keybar::cells(120)[9].start;
+        mouse(app, quit, MouseKind::Down(MouseButton::Left));
+        mouse(app, quit, MouseKind::Up(MouseButton::Left));
+        assert!(matches!(app.modal.last(), Some(Modal::Folder(picker)) if picker.fullscreen));
+    });
+}
