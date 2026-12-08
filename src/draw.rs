@@ -450,7 +450,7 @@ fn draw_quick(app: &App, id: SideId, rect: Rect, buf: &mut Buffer, pal: &Palette
     let Some(entry) = app.side(id.other()).files.current() else {
         return;
     };
-    if entry.is_up || entry.info.is_dir || entry.inner.is_some() {
+    if !entry.is_file_target() || entry.info.is_dir || entry.inner.is_some() {
         paint_lines(&["(no preview)".into()], rect, 0, buf, pal.panel);
         return;
     }

@@ -153,7 +153,7 @@ impl Transfer {
         for ((depth, _), entry) in self
             .root_boundaries
             .iter()
-            .zip(entries.iter().rev().filter(|e| !e.is_up))
+            .zip(entries.iter().rev().filter(|e| e.is_file_target()))
         {
             if let Node::File { dst, .. } | Node::Dir { dst, .. } = &self.stack[*depth] {
                 updates.plan(entry, Some(dst));
@@ -192,7 +192,7 @@ pub fn plan_transfer(
     let mut stack = Vec::new();
     let mut root_boundaries = Vec::new();
     for ent in entries.iter().rev() {
-        if ent.is_up {
+        if !ent.is_file_target() {
             continue;
         }
         root_boundaries.push((stack.len(), ent.selection_item()));
@@ -272,7 +272,7 @@ fn place_of(ent: &Entry) -> Place {
 pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
     let mut stack = Vec::new();
     for ent in entries.iter().rev() {
-        if ent.is_up || ent.inner.is_some() {
+        if !ent.is_file_target() || ent.inner.is_some() {
             continue;
         }
         stack.push(Node::AddZip {
@@ -304,7 +304,7 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
 pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
     let mut stack = Vec::new();
     for ent in entries.iter().rev() {
-        if ent.is_up || ent.inner.is_some() {
+        if !ent.is_file_target() || ent.inner.is_some() {
             continue;
         }
         stack.push((ent.info.path.clone(), ent.selection_item()));

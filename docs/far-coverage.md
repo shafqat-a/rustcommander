@@ -3248,7 +3248,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::PluginPanelHelp`
 - [ ] `FileList::GetPluginPrefix`
 - [ ] `FileList::GoHome`
-- [ ] `FileList::GetItem`
+- [x] `FileList::GetItem`
 - [ ] `FileList::ClearAllItem`
 - [ ] `FileList::PushPlugin`
 - [ ] `FileList::PopPlugin`

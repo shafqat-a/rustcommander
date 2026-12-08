@@ -1,6 +1,10 @@
 //! File panel model. Mirrors Far's `filelist`: directory, archive, or temporary listing,
 //! with sort, filter, selection, and view mode. Drawing lives elsewhere.
 
+pub mod provider;
+
+use provider::{PanelProvider, ProviderData};
+use std::sync::Arc;
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -20,6 +24,7 @@ pub enum Place {
     Dir(PathBuf),
     Archive { path: PathBuf, prefix: String },
     Temp { title: String, items: Vec<PathBuf> },
+    Provider(Arc<dyn PanelProvider>),
 }
 
 impl Place {
@@ -38,6 +43,7 @@ impl Place {
                 }
             }
             Self::Temp { title, .. } => title.clone(),
+            Self::Provider(provider) => provider.title().to_owned(),
         }
     }
 
@@ -491,14 +497,33 @@ pub struct Entry {
     pub is_up: bool,
     /// Path inside an archive, when this row comes from one.
     pub inner: Option<String>,
-    /// The provider of this item; a future plugin provider can use the same panel model.
+    /// The source controls which file operations can consume this item.
     pub source: ItemSource,
+    /// Stable identity and optional opaque metadata supplied by a virtual provider.
+    pub provider: Option<ProviderData>,
     /// Position in the provider's enumeration, before panel sorting.
     pub original_position: usize,
     pub sort_group: i32,
 }
 
+#[derive(Hash, PartialEq, Eq)]
+enum RefreshKey {
+    Provided(u64),
+    File(ItemSource, PathBuf, Option<String>, String),
+}
+
 impl Entry {
+    fn refresh_key(&self) -> RefreshKey {
+        if let Some(data) = &self.provider {
+            return RefreshKey::Provided(data.key);
+        }
+        RefreshKey::File(self.source, self.info.path.clone(), self.inner.clone(), self.info.name.clone())
+    }
+
+    pub fn is_file_target(&self) -> bool {
+        !self.is_up && self.source != ItemSource::Plugin
+    }
+
     pub(crate) fn selection_item(&self) -> SelectionItem {
         SelectionItem {
             id: self.id,
@@ -578,6 +603,7 @@ pub struct FileList {
     pub error: Option<String>,
     pub description_error: Option<String>,
     pub diz: DizList,
+    previous_panel: Option<Box<FileList>>,
     shift_selection: Option<bool>,
     selection_order: std::vec::IntoIter<usize>,
     selection_start: Option<bool>,
@@ -698,6 +724,7 @@ impl FileList {
             mode,
             opt,
             error: None,
+            previous_panel: None,
             shift_selection: None,
             selection_order: Default::default(),
             selection_start: None,
@@ -709,6 +736,34 @@ impl FileList {
         list
     }
 
+    /// Push a virtual panel and retain the previous cursor, marks, and display options.
+    pub fn set_provider(&mut self, provider: Arc<dyn PanelProvider>) {
+        let next = Self::open(Place::Provider(provider), self.opt.clone(), self.mode);
+        let previous = std::mem::replace(self, next);
+        self.previous_panel = Some(Box::new(previous));
+    }
+
+    pub fn leave_provider(&mut self) {
+        if let Some(mut previous) = self.previous_panel.take() {
+            previous.opt.filters = self.opt.filters.clone();
+            previous.opt.filter_area = self.opt.filter_area;
+            previous.rebuild_view();
+            *self = *previous;
+        }
+    }
+
+    pub(crate) fn startup_panel(&self) -> &Self {
+        let mut panel = self;
+        while let Some(previous) = panel.previous_panel.as_deref() {
+            panel = previous;
+        }
+        panel
+    }
+
+    pub fn is_provider(&self) -> bool {
+        matches!(self.place, Place::Provider(_))
+    }
+
     pub fn reload(&mut self, keep_name: Option<&str>) {
         self.selection_order = Default::default();
         self.selection_start = None;
@@ -716,15 +771,11 @@ impl FileList {
         let mut previous: HashMap<_, VecDeque<_>> = HashMap::new();
         for entry in self.entries.iter().filter(|e| !e.is_up) {
             previous
-                .entry((
-                    entry.info.name.clone(),
-                    entry.source,
-                    entry.info.path.clone(),
-                    entry.inner.clone(),
-                ))
+                .entry(entry.refresh_key())
                 .or_default()
                 .push_back((entry.selected, entry.prev_selected, entry.id));
         }
+        let current_key = self.current().and_then(|e| e.provider.as_ref()).map(|data| data.key);
         let current = keep_name
             .map(|s| s.to_string())
             .or_else(|| self.current().map(|e| e.info.name.clone()));
@@ -737,6 +788,10 @@ impl FileList {
             }
             Err(err) => {
                 self.error = Some(err);
+                if self.is_provider() {
+                    // The last complete listing remains usable until a later refresh succeeds.
+                    return;
+                }
                 self.entries = parent_for(&self.place, &self.opt).into_iter().collect();
             }
         }
@@ -744,12 +799,7 @@ impl FileList {
         self.description_error = description_error;
         for ent in &mut self.entries {
             if let Some((selected, prev_selected, id)) = previous
-                .get_mut(&(
-                    ent.info.name.clone(),
-                    ent.source,
-                    ent.info.path.clone(),
-                    ent.inner.clone(),
-                ))
+                .get_mut(&ent.refresh_key())
                 .and_then(VecDeque::pop_front)
             {
                 ent.selected = selected;
@@ -760,15 +810,14 @@ impl FileList {
         // The old view indexes the old entries; rebuild from an empty view after reload.
         self.view.clear();
         self.rebuild_view();
-        if let Some(name) = current {
-            if let Some(pos) = self
-                .view
-                .iter()
-                .position(|&i| self.entries[i].info.name == name)
-            {
-                self.cursor = pos;
-            }
+        if let Some(key) = current_key.filter(|_| keep_name.is_none()) {
+            if let Some(position) = self.view.iter().position(|&i| {
+                self.entries[i].provider.as_ref().is_some_and(|data| data.key == key)
+            }) { self.cursor = position; }
+        } else if let Some(name) = current {
+            self.position_on(&name);
         }
+        self.notify_provider_selection();
         self.clamp_cursor();
     }
 
@@ -790,7 +839,7 @@ impl FileList {
     }
 
     pub fn rebuild_view_at(&mut self, now: SystemTime) {
-        let current = self.current().map(|e| (e.source, e.info.path.clone(), e.inner.clone(), e.original_position));
+        let current = self.current().map(|e| e.id);
         if self.opt.group_sort {
             for entry in &mut self.entries {
                 entry.sort_group = if entry.is_up { DEFAULT_SORT_GROUP } else {
@@ -835,7 +884,7 @@ impl FileList {
         if let Some(identity) = current {
             if let Some(position) = self.view.iter().position(|&i| {
                 let e = &self.entries[i];
-                (e.source, e.info.path.clone(), e.inner.clone(), e.original_position) == identity
+                e.id == identity
             }) { self.cursor = position; }
         }
         self.clamp_cursor();
@@ -878,7 +927,16 @@ impl FileList {
     }
 
     pub fn current(&self) -> Option<&Entry> {
-        self.view.get(self.cursor).map(|&i| &self.entries[i])
+        self.get_item(-1)
+    }
+
+    /// Far accepts either -1 or -2 for the current item. Other indices address visible rows.
+    pub fn get_item(&self, index: isize) -> Option<&Entry> {
+        let position = match index {
+            -1 | -2 => self.cursor,
+            _ => usize::try_from(index).ok()?,
+        };
+        self.entries.get(*self.view.get(position)?)
     }
 
     pub fn file_info_at(&self, position: usize) -> Option<&FileInfo> {
@@ -936,6 +994,27 @@ impl FileList {
         self.move_selection_range(delta, 1, false);
     }
 
+    fn notify_provider_selection(&self) {
+        if let Place::Provider(provider) = &self.place {
+            let keys: Vec<_> = self.entries.iter().filter(|e| e.selected)
+                .filter_map(|e| e.provider.as_ref().map(|data| data.key)).collect();
+            provider.selection_changed(&keys);
+        }
+    }
+
+    fn selection_changed(&mut self) {
+        if self.opt.selected_first { self.rebuild_view(); }
+        self.notify_provider_selection();
+    }
+
+    pub(crate) fn select_visible_by(&mut self, mut select: impl FnMut(&Entry) -> bool) {
+        for &i in &self.view {
+            let entry = &mut self.entries[i];
+            if !entry.is_up { entry.selected = select(entry); }
+        }
+        self.selection_changed();
+    }
+
     pub fn move_selection_range(&mut self, delta: isize, steps: usize, include_final: bool) {
         let Some(&index) = self.view.get(self.cursor) else { return; };
         if self.shift_selection.is_none() {
@@ -955,7 +1034,7 @@ impl FileList {
                 if !self.entries[index].is_up { self.entries[index].selected = value; }
             }
         }
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
     }
 
     pub fn ensure_visible(&mut self, rows: usize) {
@@ -982,7 +1061,7 @@ impl FileList {
             return false;
         }
         ent.selected = !ent.selected;
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
         true
     }
 
@@ -1006,7 +1085,7 @@ impl FileList {
             let ent = &mut self.entries[index];
             if !ent.is_up && (!ent.info.is_dir || select_folders) { ent.selected = true; }
         }
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
     }
 
     pub fn select_current_extension(&mut self, select: bool, select_folders: bool) {
@@ -1035,12 +1114,12 @@ impl FileList {
         for ent in &mut self.entries {
             if !ent.is_up { std::mem::swap(&mut ent.selected, &mut ent.prev_selected); }
         }
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
     }
 
     pub fn clear_selection(&mut self) {
         for ent in &mut self.entries { ent.selected = false; }
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
     }
 
     pub fn real_selected_count(&self) -> usize {
@@ -1079,7 +1158,7 @@ impl FileList {
                 ent.selected = select;
             }
         }
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
     }
 
     pub fn invert_selection(&mut self, select_folders: bool) {
@@ -1095,7 +1174,7 @@ impl FileList {
             }
             ent.selected = !ent.selected;
         }
-        if self.opt.selected_first { self.rebuild_view(); }
+        self.selection_changed();
     }
 
     pub fn selected_snapshot(&self) -> Vec<String> {
@@ -1139,7 +1218,7 @@ impl FileList {
     fn clear_selected_index(&mut self, i: usize) {
         if self.entries[i].selected {
             self.entries[i].selected = false;
-            if self.opt.selected_first { self.rebuild_view(); }
+            self.selection_changed();
         }
     }
 
@@ -1160,7 +1239,7 @@ impl FileList {
         self.reset_selection(false);
         let mut targets = Vec::new();
         while let Some(entry) = self.next_selected() {
-            if !entry.is_up {
+            if entry.is_file_target() {
                 targets.push(entry.clone());
             }
         }
@@ -1168,6 +1247,9 @@ impl FileList {
     }
 
     pub fn targets(&self) -> Vec<Entry> {
+        if self.is_provider() {
+            return Vec::new();
+        }
         let selected: Vec<Entry> = self
             .entries
             .iter()
@@ -1421,6 +1503,7 @@ fn load_entries(
 ) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
     match place {
+        Place::Provider(panel) => return provider::entries(panel.as_ref()),
         Place::Dir(path) => {
             let listed = fs::read_directory(path).map_err(|e| e.to_string())?;
             if let Err(err) = diz.read(path, None, &opt.diz, opt.read_descriptions) {
@@ -1451,6 +1534,7 @@ fn load_entries(
                     is_up: false,
                     inner: None,
                     source: ItemSource::Disk,
+                    provider: None,
                     original_position: position,
                     sort_group: DEFAULT_SORT_GROUP,
                 });
@@ -1483,6 +1567,7 @@ fn load_entries(
                         is_up: false,
                         inner: None,
                         source: ItemSource::Temporary,
+                        provider: None,
                         original_position: position,
                         sort_group: DEFAULT_SORT_GROUP,
                     }),
@@ -1560,6 +1645,7 @@ fn synthetic(name: &str, size: u64, is_dir: bool, inner: Option<String>, path: &
         is_up: false,
         inner,
         source: ItemSource::Temporary,
+        provider: None,
         original_position: 0,
         sort_group: DEFAULT_SORT_GROUP,
     }
@@ -1594,6 +1680,7 @@ fn up_entry() -> Entry {
         is_up: true,
         inner: None,
         source: ItemSource::Parent,
+        provider: None,
         original_position: 0,
         sort_group: DEFAULT_SORT_GROUP,
     }
@@ -2853,3 +2940,6 @@ mod tests {
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod provider_tests;

@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use super::security::Attributes;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct FileInfo {
     pub name: String,
     pub alt_name: String,

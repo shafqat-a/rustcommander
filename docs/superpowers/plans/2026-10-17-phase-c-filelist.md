@@ -147,6 +147,12 @@ The ledger records the tested panel editing, predicate evaluation, extension tra
 
 **Ledger:** Check `FileList::GetItem`, `FileList::UpdatePlugin`, `FileList::SetPluginMode`, and selection-query rows **only if** the Rust provider actually matches their Far behavior and tests cover it. Most `Plugin*`, `OpenFilePlugin`, host transfer and event rows require Phase H/I and stay unchecked; the C9 item-provider tests alone do not close them.
 
+**C9 Linux review (2026-12-09).** `App::set_panel_provider` pushes an owned provider listing into either file panel. `MemoryPanel` and the `PanelProvider` trait live in `src/filelist/provider.rs`. Providers supply stable item keys, metadata, descriptions, and optional virtual paths and user data. Panel selection updates report the marked keys to the provider. Duplicate keys or a failed listing produce a panel error and retain the last complete listing. Parent navigation restores the previous panel and its cursor, marks, and display settings.
+
+The real input and render tests in `src/filelist/provider_tests.rs` cover duplicate names, changed names and order, marks, cursor identity, failures, Far's current-position sentinels, and display of descriptions and highlight marks. Host file jobs exclude provider items. Quick View shows an unavailable preview for virtual content. Compare reads visible rows and sends its completed selection change through the panel model. A startup settings regression initially lost the disk directory when saving with a provider open. The saved setup now uses the underlying panel. Combined C8/C9 tests exercise size and mask rules against virtual metadata, visible-only Compare and selection, and a Ctrl+I filter edit that remains active after returning from a provider to disk.
+
+The `FileList::GetItem` ledger row covers indexed access, both current-position sentinels, and bounds. The native plugin ABI, discovery, callbacks, virtual-find-data merging into disk listings, and transfer of plugin-owned content belong to later phases.
+
 ### Task C10: Phase C integration gate
 
 - [ ] Confirm B24 is review-approved and B25's no-warning `cargo test --offline` and `cargo build --release --offline` gates completed before Phase C implementation.

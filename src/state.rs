@@ -278,6 +278,16 @@ impl App {
             SideId::Right => &mut self.right,
         }
     }
+    pub fn set_panel_provider(
+        &mut self,
+        side: SideId,
+        provider: std::sync::Arc<dyn filelist::provider::PanelProvider>,
+    ) {
+        let panel = self.side_mut(side);
+        panel.files.set_provider(provider);
+        panel.view = PanelView::Files;
+    }
+
     pub fn active_side(&self) -> &Side {
         self.side(self.active)
     }
@@ -291,23 +301,25 @@ impl App {
     }
 
     pub fn sync_config_from_panels(&mut self) {
-        self.config.left_path = fs_dir(&self.left.files);
-        self.config.right_path = fs_dir(&self.right.files);
-        self.config.left_mode = self.left.files.mode;
-        self.config.right_mode = self.right.files.mode;
-        self.config.left_sort = self.left.files.opt.sort;
-        self.config.right_sort = self.right.files.opt.sort;
-        self.config.left_reverse = self.left.files.opt.reverse;
-        self.config.right_reverse = self.right.files.opt.reverse;
-        self.config.left_hidden = self.left.files.opt.show_hidden;
-        self.config.right_hidden = self.right.files.opt.show_hidden;
+        let left = self.left.files.startup_panel();
+        let right = self.right.files.startup_panel();
+        self.config.left_path = fs_dir(left);
+        self.config.right_path = fs_dir(right);
+        self.config.left_mode = left.mode;
+        self.config.right_mode = right.mode;
+        self.config.left_sort = left.opt.sort;
+        self.config.right_sort = right.opt.sort;
+        self.config.left_reverse = left.opt.reverse;
+        self.config.right_reverse = right.opt.reverse;
+        self.config.left_hidden = left.opt.show_hidden;
+        self.config.right_hidden = right.opt.show_hidden;
         self.config.panel.show_hidden = self.config.left_hidden;
         self.config.split = self.split;
-        self.config.dirs_first = self.left.files.opt.dirs_first;
-        self.config.select_on_top = self.left.files.opt.selected_first;
-        self.config.sort_groups = self.left.files.opt.group_sort;
-        self.config.left_sort_flags = (self.left.files.opt.dirs_first, self.left.files.opt.selected_first, self.left.files.opt.group_sort);
-        self.config.right_sort_flags = (self.right.files.opt.dirs_first, self.right.files.opt.selected_first, self.right.files.opt.group_sort);
+        self.config.dirs_first = left.opt.dirs_first;
+        self.config.select_on_top = left.opt.selected_first;
+        self.config.sort_groups = left.opt.group_sort;
+        self.config.left_sort_flags = (left.opt.dirs_first, left.opt.selected_first, left.opt.group_sort);
+        self.config.right_sort_flags = (right.opt.dirs_first, right.opt.selected_first, right.opt.group_sort);
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -393,6 +405,7 @@ impl App {
                     Activate::RunFile(entry)
                 }
             }
+            Place::Provider(_) => Activate::None,
             Place::Temp { .. } => {
                 if entry.info.is_dir && fs::exists(&entry.info.path) {
                     self.enter_dir(entry.info.path.clone());
@@ -460,6 +473,7 @@ impl App {
                     side.files.position_on(&leaf);
                 }
             }
+            Place::Provider(_) => self.active_side_mut().files.leave_provider(),
             Place::Temp { .. } => {
                 self.restore_dir_from_history();
             }
@@ -515,7 +529,7 @@ pub fn fs_dir(list: &FileList) -> Option<PathBuf> {
     match &list.place {
         Place::Dir(p) => Some(p.clone()),
         Place::Archive { path, .. } => path.parent().map(|p| p.to_path_buf()),
-        Place::Temp { .. } => None,
+        Place::Temp { .. } | Place::Provider(_) => None,
     }
 }
 

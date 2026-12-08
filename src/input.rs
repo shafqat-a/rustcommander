@@ -777,7 +777,12 @@ fn insert_name(app: &mut App, full: bool) {
         return;
     }
     let text = if full {
-        entry.info.path.to_string_lossy().to_string()
+        if let Some(data) = &entry.provider {
+            let Some(path) = &data.virtual_path else { return };
+            path.clone()
+        } else {
+            entry.info.path.to_string_lossy().to_string()
+        }
     } else {
         entry.info.name.clone()
     };

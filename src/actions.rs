@@ -298,7 +298,7 @@ pub fn view(app: &mut App) {
     let Some(entry) = app.active_side().files.current().cloned() else {
         return;
     };
-    if entry.is_up {
+    if !entry.is_file_target() {
         return;
     }
     if entry.info.is_dir && entry.inner.is_none() {
@@ -325,6 +325,9 @@ fn open_viewer(app: &mut App, path: &Path) {
 }
 
 pub fn edit(app: &mut App, create: bool) {
+    if app.active_side().files.is_provider() {
+        return;
+    }
     if create {
         app.modal.push(Modal::Form(text_form(
             "newfile",
@@ -379,6 +382,9 @@ fn materialize(entry: &Entry) -> Option<PathBuf> {
 }
 
 pub fn transfer_dialog(app: &mut App, moving: bool) {
+    if app.left.files.is_provider() || app.right.files.is_provider() {
+        return;
+    }
     let targets = app.active_side_mut().files.job_targets();
     if targets.is_empty() {
         return;
@@ -427,6 +433,9 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
 }
 
 fn link_dialog(app: &mut App) {
+    if app.left.files.is_provider() || app.right.files.is_provider() {
+        return;
+    }
     let Some(entry) = current_file(app) else {
         return;
     };
@@ -460,6 +469,9 @@ fn link_dialog(app: &mut App) {
 }
 
 fn mkdir_dialog(app: &mut App) {
+    if app.active_side().files.is_provider() {
+        return;
+    }
     app.modal.push(Modal::Form(text_form(
         "mkdir",
         "Make folder",
@@ -517,6 +529,9 @@ fn select_dialog(app: &mut App, select: bool) {
 }
 
 fn find_dialog(app: &mut App) {
+    if app.active_side().files.is_provider() {
+        return;
+    }
     let dir = platform::path::display(&app.work_dir());
     app.modal.push(Modal::Form(Form {
         id: "find".into(),
@@ -550,6 +565,9 @@ fn find_dialog(app: &mut App) {
 }
 
 fn apply_dialog(app: &mut App) {
+    if app.active_side().files.is_provider() {
+        return;
+    }
     app.modal.push(Modal::Form(text_form(
         "apply",
         "Apply command",
@@ -699,6 +717,9 @@ fn attr_dialog(app: &mut App) {
 }
 
 fn add_archive_dialog(app: &mut App) {
+    if app.left.files.is_provider() || app.right.files.is_provider() {
+        return;
+    }
     let name = "archive.zip".to_string();
     let dest = platform::path::display(&app.other_dir().join(name));
     app.modal.push(Modal::Form(text_form(
@@ -1520,6 +1541,11 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
 }
 
 fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &[i64]) {
+    if app.active_side().files.is_provider()
+        && matches!(id, "copy" | "move" | "mkdir" | "newfile" | "zipadd" | "link" | "apply" | "attr" | "find")
+    {
+        return;
+    }
     if let Some(name) = id.strip_prefix("colors.edit:") {
         apply_color_edit(app, name, texts);
         return;
@@ -1926,6 +1952,9 @@ fn remove_from_temp(app: &mut App, targets: Vec<Entry>) {
 }
 
 pub fn extract_selected(app: &mut App) {
+    if app.left.files.is_provider() || app.right.files.is_provider() {
+        return;
+    }
     let targets = app.active_side_mut().files.job_targets();
     if targets.is_empty() {
         return;
@@ -1987,8 +2016,8 @@ pub fn compare(app: &mut App, contents: bool) {
 }
 
 fn snapshot(list: &FileList) -> Vec<(String, u64, u64, bool)> {
-    list.entries
-        .iter()
+    list.view.iter()
+        .map(|&i| &list.entries[i])
         .filter(|e| !e.is_up)
         .map(|e| {
             (
@@ -2002,21 +2031,17 @@ fn snapshot(list: &FileList) -> Vec<(String, u64, u64, bool)> {
 }
 
 fn mark_diff(list: &mut FileList, other: &[(String, u64, u64, bool)], contents: bool) {
-    for ent in &mut list.entries {
-        if ent.is_up {
-            continue;
-        }
+    list.select_visible_by(|ent| {
         let name = ent.info.name.to_ascii_lowercase();
-        let same = other.iter().any(|(n, size, time, dir)| {
+        !other.iter().any(|(n, size, time, dir)| {
             n == &name
                 && *dir == ent.info.is_dir
                 && (*dir
                     || (*size == ent.info.size
                         && *time == platform::chrono::epoch_secs(ent.info.written)
                         && !contents))
-        });
-        ent.selected = !same;
-    }
+        })
+    });
 }
 
 fn edit_user_menu(app: &mut App) {
@@ -2309,7 +2334,7 @@ fn current_file(app: &App) -> Option<Entry> {
     app.active_side()
         .files
         .current()
-        .filter(|e| !e.is_up)
+        .filter(|e| e.is_file_target())
         .cloned()
 }
 
@@ -3475,7 +3500,7 @@ pub fn adjacent_file(app: &mut App, next: bool) -> Option<PathBuf> {
     }
     let idx = files.view[cur as usize];
     let ent = &files.entries[idx];
-    if ent.is_up || ent.info.is_dir {
+    if !ent.is_file_target() || ent.info.is_dir {
         return None;
     }
     Some(ent.info.path.clone())
@@ -3695,5 +3720,26 @@ mod description_tests {
         assert!(app.pending_description.is_none());
         assert!(fs::read_bytes(&diz).unwrap().ends_with(b"updated\r\n"));
         assert!(fs::get_file_attributes(&diz).unwrap().read_only);
+    }
+}
+
+#[cfg(test)]
+mod compare_selection_tests {
+    use super::*;
+
+    #[test]
+    fn compare_updates_selected_first_order_and_preserves_cursor() {
+        let left = fs::TestScratchDir::new();
+        let right = fs::TestScratchDir::new();
+        fs::create_dir(&left.file("same")).unwrap();
+        fs::create_dir(&right.file("same")).unwrap();
+        fs::create_dir(&left.file("unique")).unwrap();
+        let mut app = App::fresh(left.0.clone(), right.0.clone());
+        app.left.files.set_selected_first_mode(true);
+        app.left.files.position_on("same");
+        run_menu(&mut app, "compare");
+        let files = &app.left.files;
+        assert_eq!(files.entries[files.view[1]].info.name, "unique");
+        assert_eq!(files.current().unwrap().info.name, "same");
     }
 }
