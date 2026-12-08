@@ -545,6 +545,9 @@ fn panel_key(app: &mut App, key: Key) {
                 app.active_side_mut().view = PanelView::Files;
             }
         }
+        (false, false, false, BaseKey::Enter) if !app.cmdline.is_empty() => {
+            actions::execute_cmdline(app);
+        }
         (false, false, false, BaseKey::Enter) => {
             if app.active_side().view == PanelView::Tree {
                 if let Some(row) = app.active_side().tree.current().cloned() {
@@ -574,6 +577,9 @@ fn panel_key(app: &mut App, key: Key) {
             } else {
                 actions::execute_cmdline(app);
             }
+        }
+        (false, false, false, BaseKey::Up | BaseKey::Down) if !app.left.visible && !app.right.visible => {
+            history_step(app, key.base == BaseKey::Up);
         }
         (false, false, false, BaseKey::Up) => move_panel(app, -1, page),
         (false, false, false, BaseKey::Down) => move_panel(app, 1, page),
@@ -747,26 +753,7 @@ fn jump_ends(app: &mut App, home: bool) {
 }
 
 fn history_step(app: &mut App, older: bool) {
-    let len = app.config.history_cmd.len();
-    if len == 0 {
-        return;
-    }
-    let pos = match app.cmdline.history_pos {
-        None => {
-            if older {
-                0
-            } else {
-                return;
-            }
-        }
-        Some(p) if older => (p + 1).min(len - 1),
-        Some(p) => p.saturating_sub(1),
-    };
-    if let Some(line) = app.config.history_cmd.get(pos) {
-        app.cmdline.text = line.clone();
-        app.cmdline.cursor = app.cmdline.text.chars().count();
-        app.cmdline.history_pos = Some(pos);
-    }
+    app.cmdline.step_history(&app.config.history_cmd, older);
 }
 
 fn insert_name(app: &mut App, full: bool) {
@@ -856,6 +843,9 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
     };
     let regions = draw::layout(app, area);
     match mouse.kind {
+        MouseKind::ScrollUp | MouseKind::ScrollDown if !app.left.visible && !app.right.visible => {
+            history_step(app, mouse.kind == MouseKind::ScrollUp);
+        }
         MouseKind::ScrollUp => move_panel(app, -3, panel_page(app)),
         MouseKind::ScrollDown => move_panel(app, 3, panel_page(app)),
         MouseKind::Down(MouseButton::Left) => {
@@ -1245,5 +1235,47 @@ fn cancel_job(app: &mut App) {
             Job::Find(f) => f.cancel = true,
             Job::Count(c) => c.cancel = true,
         }
+    }
+}
+
+#[cfg(test)]
+mod command_history_tests {
+    use super::*;
+    use crate::platform::fs::TestScratchDir;
+
+    #[test]
+    fn history_and_hidden_panel_keys_restore_typed_draft() {
+        let scratch = TestScratchDir::new();
+        let dir = &scratch.0;
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.config.history_cmd = vec!["newest".into(), "oldest".into()];
+        app.cmdline.insert("ébauche");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Up)));
+        assert_eq!(app.cmdline.text, "ébauche");
+        app.left.visible = false;
+        app.right.visible = false;
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Up)));
+        assert_eq!(app.cmdline.text, "newest");
+        on_input(&mut app, Input::Mouse(Mouse { x: 0, y: 0, kind: MouseKind::ScrollUp }));
+        assert_eq!(app.cmdline.text, "oldest");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Down)));
+        let newer = Key { base: BaseKey::Char('x'), ctrl: true, alt: false, shift: false };
+        on_input(&mut app, Input::Key(newer));
+        assert_eq!(app.cmdline.text, "ébauche");
+        assert_eq!(app.cmdline.cursor, 7);
+    }
+
+    #[test]
+    fn typed_command_takes_precedence_on_tree_panel() {
+        let scratch = TestScratchDir::new();
+        let dir = &scratch.0;
+        let mut app = App::fresh(dir.clone(), dir.clone());
+        app.active_side_mut().view = PanelView::Tree;
+        app.cmdline.insert("pwd");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
+        let shell = app.shell.as_ref().expect("typed command should reach the user screen");
+        assert_eq!(shell.line, "pwd");
+        assert_eq!(&shell.cwd, dir);
+        assert_eq!(app.active_side().view, PanelView::Tree);
     }
 }

@@ -129,7 +129,8 @@ impl Screen {
 pub struct CmdLine {
     pub text: String,
     pub cursor: usize,
-    pub history_pos: Option<usize>,
+    history_pos: Option<usize>,
+    history_draft: String,
 }
 
 impl CmdLine {
@@ -138,12 +139,34 @@ impl CmdLine {
             text: String::new(),
             cursor: 0,
             history_pos: None,
+            history_draft: String::new(),
         }
     }
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
         self.history_pos = None;
+        self.history_draft.clear();
+    }
+    pub fn step_history(&mut self, entries: &[String], older: bool) {
+        if entries.is_empty() {
+            return;
+        }
+        self.history_pos = match (self.history_pos, older) {
+            (None, true) => {
+                self.history_draft.clone_from(&self.text);
+                Some(0)
+            }
+            (None, false) => return,
+            (Some(pos), true) => Some((pos + 1).min(entries.len() - 1)),
+            (Some(pos), false) => pos.checked_sub(1),
+        };
+        if let Some(line) = self.history_pos.and_then(|pos| entries.get(pos)) {
+            self.text.clone_from(line);
+        } else {
+            self.text = std::mem::take(&mut self.history_draft);
+        }
+        self.cursor = self.text.chars().count();
     }
     pub fn insert(&mut self, s: &str) {
         let i = byte_at(&self.text, self.cursor);
