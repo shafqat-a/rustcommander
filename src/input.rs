@@ -509,6 +509,11 @@ fn panel_key(app: &mut App, key: Key) {
             app.active_side_mut().view = PanelView::Files;
             ensure_active_file_visible(app);
         }
+        (true, false, false, BaseKey::Left | BaseKey::Right)
+            if !app.cmdline.is_empty() || (!app.left.visible && !app.right.visible) =>
+        {
+            app.cmdline.move_word(key.base == BaseKey::Right, &app.config.cmdline.word_dividers);
+        }
         (true, false, false, BaseKey::Left) if app.cmdline.is_empty() => {
             app.split = app.split.saturating_sub(5).max(15);
         }
@@ -1263,6 +1268,34 @@ mod command_history_tests {
         on_input(&mut app, Input::Key(newer));
         assert_eq!(app.cmdline.text, "ébauche");
         assert_eq!(app.cmdline.cursor, 7);
+    }
+
+    #[test]
+    fn command_word_keys_respect_unicode_and_configured_dividers() {
+        let scratch = TestScratchDir::new();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        let key = |base| Input::Key(Key { base, ctrl: true, alt: false, shift: false });
+        app.cmdline.insert("é/aβ c");
+        let split = app.split;
+        on_input(&mut app, key(BaseKey::Left));
+        assert_eq!(app.cmdline.cursor, 5);
+        on_input(&mut app, key(BaseKey::Left));
+        assert_eq!(app.cmdline.cursor, 2);
+        on_input(&mut app, key(BaseKey::Left));
+        assert_eq!(app.cmdline.cursor, 0);
+        on_input(&mut app, key(BaseKey::Right));
+        assert_eq!(app.cmdline.cursor, 1);
+        let db = crate::configdb::ConfigDb::open_at(&scratch.file("words.db")).unwrap();
+        db.set_string("System", "WordDiv", "|").unwrap();
+        app.config.cmdline = crate::config::CmdlineSettings::load(&db);
+        app.cmdline.cursor = 0;
+        on_input(&mut app, key(BaseKey::Right));
+        assert_eq!(app.cmdline.cursor, 5);
+        app.left.visible = false;
+        app.right.visible = false;
+        app.cmdline.clear();
+        on_input(&mut app, key(BaseKey::Left));
+        assert_eq!(app.split, split);
     }
 
     #[test]

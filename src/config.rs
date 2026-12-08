@@ -1161,6 +1161,7 @@ impl VMenuSettings {
 /// Storing it does not change the process working directory.
 #[derive(Clone, Debug)]
 pub struct CmdlineSettings {
+    pub word_dividers: String,
     pub edit_block: bool,
     pub del_removes_blocks: bool,
     pub auto_complete: bool,
@@ -1170,9 +1171,12 @@ pub struct CmdlineSettings {
     pub home_dir: String,
 }
 
+const DEFAULT_WORD_DIVIDERS: &str = r#"~!%^&*()+|{}:"<>?`-=\[];',./"#;
+
 impl Default for CmdlineSettings {
     fn default() -> Self {
         Self {
+            word_dividers: DEFAULT_WORD_DIVIDERS.into(),
             edit_block: false,
             del_removes_blocks: true,
             auto_complete: true,
@@ -1187,6 +1191,10 @@ impl Default for CmdlineSettings {
 impl CmdlineSettings {
     pub fn load(db: &crate::configdb::ConfigDb) -> Self {
         Self {
+            word_dividers: db.get_string("System", "WordDiv")
+                .or_else(|| db.get_string("Editor", "WordDiv"))
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| DEFAULT_WORD_DIVIDERS.into()),
             edit_block: db.get_bool(CMDLINE_KEY, "EditBlock", false),
             del_removes_blocks: db.get_bool(CMDLINE_KEY, "DelRemovesBlocks", true),
             auto_complete: db.get_bool(CMDLINE_KEY, "AutoComplete", true),

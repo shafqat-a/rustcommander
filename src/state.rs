@@ -191,6 +191,29 @@ impl CmdLine {
         let e = byte_at(&self.text, self.cursor + 1);
         self.text.replace_range(s..e, "");
     }
+    /// Far Edit uses punctuation boundaries and the transition out of a blank run.
+    pub fn move_word(&mut self, forward: bool, dividers: &str) {
+        let chars: Vec<_> = self.text.chars().collect();
+        let divides = |c| c == '\0' || dividers.contains(c);
+        let at_boundary = |i: usize| {
+            let prev = chars[i - 1];
+            let next = chars[i];
+            if !next.is_whitespace() && prev.is_whitespace() {
+                return true;
+            }
+            if forward {
+                divides(next) && !divides(prev)
+            } else {
+                !next.is_whitespace() && !divides(next) && divides(prev)
+            }
+        };
+        self.cursor = if forward {
+            (self.cursor.saturating_add(1)..chars.len()).find(|&i| at_boundary(i))
+                .unwrap_or(chars.len())
+        } else {
+            (1..self.cursor.min(chars.len())).rev().find(|&i| at_boundary(i)).unwrap_or(0)
+        };
+    }
     pub fn left(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
     }
