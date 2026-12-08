@@ -197,7 +197,10 @@ fn get_sel_name_reads_current_at_next_and_skips_filtered_marks() {
     list.position_on("show");
     assert_eq!(list.next_selected().unwrap().info.name, "show");
     list.select_mask("hide", true, false);
-    list.opt.filter = "show".into();
+    let mut rule = crate::filefilterparams::FileFilterParams::default();
+    rule.set_mask(true, "show");
+    rule.set_flags(list.opt.filter_area, crate::filefilterparams::FFF_INCLUDE);
+    std::sync::Arc::make_mut(&mut list.opt.filters).rules.push(rule);
     list.rebuild_view();
     assert!(list.job_targets().is_empty());
 }
@@ -256,4 +259,49 @@ fn get_sel_name_temp_panel_delete_uses_yielded_path_for_duplicate_names() {
     press(&mut app, BaseKey::F(8));
     assert_eq!(app.temp_items, [kept.clone()]);
     assert!(fs::exists(&kept) && fs::exists(&removed));
+}
+
+#[test]
+fn edit_filter_bulk_selection_preserves_marks_outside_visible_rows() {
+    let src = Scratch::new("c8-marks");
+    for name in ["keep","unmarked","visible.log"] { fs::write_bytes(&src.0.join(name), b"x").unwrap(); }
+    let mut list = FileList::open(Place::Dir(src.0.clone()), ListOpt::default(), 3);
+    list.select_mask("keep", true, false);
+    let mut rule = crate::filefilterparams::FileFilterParams::default();
+    rule.set_flags(list.opt.filter_area, crate::filefilterparams::FFF_INCLUDE);
+    rule.set_mask(true, "*.log");
+    std::sync::Arc::make_mut(&mut list.opt.filters).rules.push(rule);
+    list.rebuild_view();
+    assert_eq!(list.selected_snapshot(), ["keep"]);
+    list.select_all(false);
+    assert_eq!(list.real_selected_count(), 2);
+    list.invert_selection(false);
+    assert_eq!(list.selected_snapshot(), ["keep"]);
+    list.select_mask("*", false, false);
+    assert_eq!(list.selected_snapshot(), ["keep"]);
+}
+
+#[test]
+fn file_in_filter_at_rechecks_panel_time_and_bounds() {
+    use crate::filefilterparams::{DateType, FileFilterParams, FilterDates, FFF_INCLUDE};
+    let scratch = Scratch::new("filter-clock");
+    fs::write_bytes(&scratch.0.join("age.log"), b"time").unwrap();
+    let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+    let index = list.entries.iter().position(|e| e.info.name == "age.log").unwrap();
+    let start = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(500);
+    list.entries[index].info.written = Some(start);
+    let later = start + std::time::Duration::from_secs(5);
+    assert!(list.file_in_filter_at(index, later));
+    assert!(!list.file_in_filter_at(usize::MAX, later));
+    let mut rule = FileFilterParams::default();
+    rule.set_date(true, DateType::Modified, FilterDates::Relative {
+        after: Some(std::time::Duration::from_secs(4)), before: None,
+    });
+    rule.set_flags(list.opt.filter_area, FFF_INCLUDE);
+    std::sync::Arc::make_mut(&mut list.opt.filters).rules.push(rule);
+    list.rebuild_view_at(start);
+    assert!(list.file_in_filter_at(index, start) && list.view.contains(&index));
+    list.rebuild_view_at(later);
+    assert!(!list.file_in_filter_at(index, later) && !list.view.contains(&index));
+    assert!(list.filtered_extensions.contains(".log"));
 }

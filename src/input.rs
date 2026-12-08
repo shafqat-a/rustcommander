@@ -86,12 +86,17 @@ fn on_key(app: &mut App, key: Key) {
                 }
             }
             WidgetOut::Done(done) => {
+                if let Some(error) = crate::filtermenu::validation_error(&done) {
+                    actions::warn(app,"File filters",&error);
+                    return;
+                }
                 // Mask-group, panel-mode, and highlight keys keep the menu.
                 if matches!(
                     done,
                     crate::widgets::Done::Mask { .. }
                         | crate::widgets::Done::Mode { .. }
                         | crate::widgets::Done::Highlight { .. }
+                        | crate::widgets::Done::Filter(_)
                 ) {
                     actions::on_done(app, done);
                     return;

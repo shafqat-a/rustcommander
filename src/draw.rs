@@ -862,20 +862,30 @@ fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
             + 6;
         width = width.max(w as u16);
     }
-    width = width.clamp(20, area.width.saturating_sub(2));
-    let height = (shown.len() as u16 + 2).clamp(3, area.height.saturating_sub(2));
+    let filter_help = menu.filter_editor.as_ref().map(|_| "+ include  - exclude  I/X strong  Ins add  F4 edit  Del remove");
+    if let Some(help) = filter_help { width = width.max(help.len() as u16 + 4); }
+    width = width.max(20).min(area.width.saturating_sub(2));
+    let height = (shown.len() as u16 + 2 + u16::from(filter_help.is_some()))
+        .max(3).min(area.height.saturating_sub(2));
+    if width < 4 || height < 3 { return; }
     let rect = interf::center(area, width, height);
     interf::fill(buf, rect, pal.hmenu);
     interf::box_single(buf, rect, pal.menu_box);
     interf::title_on_top(buf, rect, &menu.title, pal.menu_title);
-    let rows = rect.height.saturating_sub(2) as usize;
+    let rows = rect.height.saturating_sub(2 + u16::from(filter_help.is_some())) as usize;
+    if let Some(help) = filter_help {
+        interf::put_clip(buf, rect.x + 1, rect.y + rect.height - 2, rect.width - 2, help, pal.menu_title);
+    }
     let visible_cursor = menu
         .items
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.hidden)
         .position(|(index, _)| index == menu.cursor);
-    for (i, item) in shown.iter().skip(menu.scroll).take(rows).enumerate() {
+    let scroll = if filter_help.is_some() {
+        visible_cursor.unwrap_or(0).saturating_add(1).saturating_sub(rows)
+    } else { menu.scroll };
+    for (i, item) in shown.iter().skip(scroll).take(rows).enumerate() {
         let y = rect.y + 1 + i as u16;
         if item.separator {
             interf::hline_single(
@@ -887,7 +897,7 @@ fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
             );
             continue;
         }
-        let selected = visible_cursor == Some(menu.scroll + i);
+        let selected = visible_cursor == Some(scroll + i);
         let style = if item.disabled {
             pal.dialog_disabled
         } else if selected {

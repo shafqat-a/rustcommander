@@ -61,6 +61,7 @@ pub struct VMenu {
     pub modes_insert: bool,
     /// `opt.highlight` Ins. The edit form id stays `opt.highlight.edit` either way.
     pub highlight_insert: bool,
+    pub(crate) filter_editor: Option<Box<crate::filtermenu::FilterEditor>>,
 }
 
 impl VMenu {
@@ -74,12 +75,18 @@ impl VMenu {
             filtered: false,
             modes_insert: false,
             highlight_insert: false,
+            filter_editor: None,
         };
         menu.skip_to_enabled(1);
         menu
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        if self.filter_editor.is_some() {
+            if let Some(cmd) = crate::filtermenu::from_key(key) {
+                return WidgetOut::Done(Done::Filter(cmd));
+            }
+        }
         if self.id == "opt.masks" {
             if let Some(out) = self.mask_groups_key(key) {
                 return out;
@@ -164,7 +171,7 @@ impl VMenu {
         })
     }
 
-    fn move_cursor(&mut self, dir: isize) {
+    pub(crate) fn move_cursor(&mut self, dir: isize) {
         if self.items.is_empty() {
             return;
         }
@@ -977,6 +984,7 @@ pub enum HighlightCmd {
 
 #[derive(Clone, Debug)]
 pub enum Done {
+    Filter(crate::filtermenu::Command),
     Pick {
         menu: String,
         item: String,

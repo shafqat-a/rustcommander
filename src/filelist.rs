@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::archive;
 use crate::config::{DizSettings, SortBy, SortLayer, SortOrder, default_sort_layers};
 use crate::filefilterparams::{DEFAULT_SORT_GROUP, FileFilterParams, FilterFile};
-use crate::filemasks::{FileMasks, Mask};
+use crate::filemasks::FileMasks;
 use crate::dizlist::{self, DizList, FlushOutcome};
 use crate::platform::fs::{self, FileInfo};
 use crate::platform::security;
@@ -531,7 +531,8 @@ pub struct ListOpt {
     pub treat_dot_files_as_hidden: bool,
     pub show_dots_in_root: bool,
     pub short_names: bool,
-    pub filter: String,
+    pub filters: std::sync::Arc<crate::filefilter::PanelFilters>,
+    pub filter_area: crate::filefilterparams::FilterArea,
     pub read_descriptions: bool,
     pub diz: DizSettings,
     /// Stored replacements for Far's ten predefined view modes.
@@ -554,7 +555,8 @@ impl Default for ListOpt {
             treat_dot_files_as_hidden: false,
             show_dots_in_root: false,
             short_names: false,
-            filter: String::new(),
+            filters: Default::default(),
+            filter_area: crate::filefilterparams::FilterArea::PanelLeft,
             read_descriptions: true,
             diz: DizSettings::default(),
             panel_modes: Vec::new(),
@@ -572,6 +574,7 @@ pub struct FileList {
     pub column_scroll: usize,
     pub mode: u8,
     pub opt: ListOpt,
+    pub filtered_extensions: std::collections::BTreeSet<String>,
     pub error: Option<String>,
     pub description_error: Option<String>,
     pub diz: DizList,
@@ -687,6 +690,7 @@ impl FileList {
         let mut list = Self {
             place,
             entries: Vec::new(),
+            filtered_extensions: Default::default(),
             view: Vec::new(),
             cursor: 0,
             scroll: 0,
@@ -768,22 +772,40 @@ impl FileList {
         self.clamp_cursor();
     }
 
+    pub fn filter_is_enabled(&self) -> bool {
+        self.opt.filters.is_enabled_on_panel(self.opt.filter_area)
+    }
+
+    /// Evaluate the stored row at a particular instant, independently of its display position.
+    pub fn file_in_filter_at(&self, index: usize, now: SystemTime) -> bool {
+        self.entries.get(index).is_some_and(|entry| {
+            self.opt.filters.file_in_filter(
+                &FilterFile::from_file_info(&entry.info), self.opt.filter_area, now
+            )
+        })
+    }
+
     pub fn rebuild_view(&mut self) {
+        self.rebuild_view_at(crate::platform::chrono::now());
+    }
+
+    pub fn rebuild_view_at(&mut self, now: SystemTime) {
         let current = self.current().map(|e| (e.source, e.info.path.clone(), e.inner.clone(), e.original_position));
         if self.opt.group_sort {
-            let now = crate::platform::chrono::now();
             for entry in &mut self.entries {
                 entry.sort_group = if entry.is_up { DEFAULT_SORT_GROUP } else {
                     crate::hilight::get_group(&FilterFile::from_file_info(&entry.info), &self.opt.sort_group_rules, now)
                 };
             }
         }
-        let mask = Mask::new(&self.opt.filter);
+        let filtering = self.filter_is_enabled();
+        let mut rejected_extensions = std::mem::take(&mut self.filtered_extensions);
+        rejected_extensions.clear();
         let mut idxs: Vec<usize> = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| {
+            .filter(|(index, e)| {
                 if e.is_up {
                     return true;
                 }
@@ -795,10 +817,17 @@ impl FileList {
                 ) {
                     return false;
                 }
-                mask.matches(&e.info.name, e.info.is_dir)
+                if filtering && !self.file_in_filter_at(*index, now) {
+                    if !e.info.is_dir {
+                        rejected_extensions.insert(crate::filefilter::extension(&e.info.name).to_owned());
+                    }
+                    return false;
+                }
+                true
             })
             .map(|(i, _)| i)
             .collect();
+        self.filtered_extensions = rejected_extensions;
         let opt = self.opt.clone();
         let entries = &self.entries;
         idxs.sort_by(|&a, &b| compare_entries(&entries[a], &entries[b], &opt));
@@ -973,7 +1002,8 @@ impl FileList {
 
     pub fn select_all(&mut self, select_folders: bool) {
         self.save_selection();
-        for ent in &mut self.entries {
+        for &index in &self.view {
+            let ent = &mut self.entries[index];
             if !ent.is_up && (!ent.info.is_dir || select_folders) { ent.selected = true; }
         }
         if self.opt.selected_first { self.rebuild_view(); }
@@ -1037,7 +1067,8 @@ impl FileList {
 
     fn apply_selection(&mut self, select: bool, select_folders: bool, matches: impl Fn(&Entry) -> bool) {
         self.save_selection();
-        for ent in &mut self.entries {
+        for &index in &self.view {
+            let ent = &mut self.entries[index];
             if ent.is_up {
                 continue;
             }
@@ -1057,7 +1088,8 @@ impl FileList {
 
     pub fn invert_selection_mode(&mut self, select_folders: bool, all_dirs: bool) {
         self.save_selection();
-        for ent in &mut self.entries {
+        for &index in &self.view {
+            let ent = &mut self.entries[index];
             if ent.is_up || (ent.info.is_dir && !select_folders && !all_dirs && !ent.selected) {
                 continue;
             }
@@ -1354,7 +1386,7 @@ fn case_is_mixed(name: &str) -> bool {
     name.chars().any(char::is_uppercase) && name.chars().any(char::is_lowercase)
 }
 
-fn valid_selection_mask(spec: &str) -> bool {
+pub(crate) fn valid_selection_mask(spec: &str) -> bool {
     if spec.trim().is_empty() { return false; }
     let mut bracket = false;
     let mut quote = false;

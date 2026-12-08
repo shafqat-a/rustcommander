@@ -98,6 +98,8 @@ pub struct Config {
     /// Stored panel mode overrides loaded from far.db.
     #[serde(skip)]
     pub panel_modes: Vec<PanelMode>,
+    #[serde(skip)]
+    pub panel_filters: std::sync::Arc<crate::filefilter::PanelFilters>,
     pub highlights: Vec<HighlightRule>,
     /// Upper/lower sort groups, then last highlight groups. The GroupN editor
     /// only owns the preceding list; these rows retain their original store.
@@ -1951,6 +1953,7 @@ impl Default for Config {
             viewer: ViewerSettings::default(),
             editor: EditorSettings::default(),
             panel_modes: Vec::new(),
+            panel_filters: Default::default(),
             highlights: default_highlights(),
             trailing_highlights: Vec::new(),
             associations: Vec::new(),
@@ -2016,6 +2019,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     if let Some(db) = db {
         cfg.read_system(db);
         cfg.read_panel(db);
+        cfg.panel_filters = crate::filefilter::PanelFilters::load(db).unwrap_or_default().into();
         cfg.read_sort_layers(db);
         cfg.read_panel_sort_state(db);
         cfg.sort_group_rules = crate::filelist::read_sort_group_rules(db);
@@ -2121,6 +2125,7 @@ fn save_with(
         cfg.write_diz(db).map_err(|err| err.to_string())?;
         cfg.write_viewer(db).map_err(|err| err.to_string())?;
         cfg.write_editor(db).map_err(|err| err.to_string())?;
+        if cfg.panel_filters.dirty { cfg.panel_filters.save(db).map_err(|err| err.to_string())?; }
         save_highlights(db, &cfg.highlights).map_err(|err| err.to_string())?;
         cfg.write_colors(db).map_err(|err| err.to_string())?;
         if imported {

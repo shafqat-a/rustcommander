@@ -182,24 +182,31 @@ impl FileFilterParams {
     /// Read the common `filters::LoadFilter` values from one hierarchical key.
     pub fn load_from_config(db: &crate::configdb::ConfigDb, key: i64) -> Self {
         use crate::configdb::StoredValue;
-        let int = |name| match db.get_value(key, name) {
-            Some(StoredValue::Integer(value)) => value, _ => 0,
+        let integer = |name| match db.get_value(key, name) {
+            Some(StoredValue::Integer(value)) => Some(value), _ => None,
         };
+        let int = |name| integer(name).unwrap_or(0);
+        let ticks = |name, old_name| integer(name).map(|n| n.max(0) as u64).or_else(|| {
+            let blob = db.get_blob(key, old_name)?;
+            Some(u64::from_le_bytes(blob.try_into().ok()?))
+        }).unwrap_or(0);
         let text = |name| match db.get_value(key, name) {
             Some(StoredValue::Text(value)) => value, _ => String::new(),
         };
         let mut rule = Self::default();
         rule.title = text("Title");
-        let use_mask = db.get_value(key, "UseMask").map_or(true, |_| int("UseMask") != 0);
+        let use_mask = integer("UseMask").map_or_else(|| int("IgnoreMask") == 0, |v| v != 0);
         rule.set_mask(use_mask, &text("Mask"));
         rule.set_size(int("UseSize") != 0, &text("SizeAboveS"), &text("SizeBelowS"));
         rule.set_hard_links(int("UseHardLinks") != 0, int("HardLinksAbove") as u32, int("HardLinksBelow") as u32);
-        rule.set_attr(int("UseAttr") != 0, int("AttrSet") as u32, int("AttrClear") as u32);
+        let set = integer("AttrSet").unwrap_or_else(|| int("IncludeAttributes")) as u32;
+        let clear = integer("AttrClear").unwrap_or_else(|| int("ExcludeAttributes")) as u32;
+        rule.set_attr(integer("UseAttr").map_or(set != 0 || clear != 0, |v| v != 0), set, clear);
         let kind = match int("DateType") { 1 => DateType::Created, 2 => DateType::Opened,
             3 => DateType::Changed, _ => DateType::Modified };
-        let after = int("DateTimeAfter").max(0) as u64;
-        let before = int("DateTimeBefore").max(0) as u64;
-        let dates = if int("DateRelative") != 0 {
+        let after = ticks("DateTimeAfter", "DateAfter");
+        let before = ticks("DateTimeBefore", "DateBefore");
+        let dates = if integer("DateRelative").unwrap_or_else(|| int("RelativeDate")) != 0 {
             FilterDates::Relative { after: Some(ticks_duration(after)), before: Some(ticks_duration(before)) }
         } else {
             FilterDates::Absolute { after: ticks_time(after), before: ticks_time(before) }
@@ -377,6 +384,13 @@ fn attribute_bits(attributes: &Attributes) -> u32 {
         bits |= attribute::ARCHIVE;
     }
     bits
+}
+
+pub fn valid_size(text: &str) -> bool {
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let suffix = &text[digits.len()..];
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        && (suffix.is_empty() || (suffix.len() == 1 && "BbKkMmGgTtPpEe".contains(suffix)))
 }
 
 /// Far's size notation: uppercase suffixes use powers of 1024; lowercase use 1000.

@@ -125,6 +125,14 @@ impl ConfigDb {
         Ok(())
     }
 
+    /// Commit all steps together, rolling back on error.
+    pub(crate) fn atomic<T>(&self, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let transaction = self.conn.unchecked_transaction().map_err(io_err)?;
+        let result = write()?;
+        transaction.commit().map_err(io_err)?;
+        Ok(result)
+    }
+
     /// Child of `parent` named `name`. `parent` 0 is the root row.
     /// Pass `create` to insert the row when it is missing. Never returns id 0.
     pub fn child_key(&self, parent: i64, name: &str, create: bool) -> io::Result<Option<i64>> {

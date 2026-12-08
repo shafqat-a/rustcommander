@@ -188,6 +188,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         ))),
         "swap" => {
             std::mem::swap(&mut app.left, &mut app.right);
+            crate::filtermenu::swap_panels(app);
         }
         "togglepanels" => {
             let hide = app.left.visible || app.right.visible;
@@ -198,7 +199,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         "usermenu" => edit_user_menu(app),
         "assoc" => assoc_menu(app),
         "shortcuts" => shortcut_menu(app),
-        "filter" => filter_dialog(app),
+        "filter" => crate::filtermenu::open(app),
         "plugins" => app.modal.push(Modal::List(menus::plugin_menu(app))),
         "screens" => app.modal.push(Modal::List(menus::screen_menu(app))),
         "procs" => open_procs(app, app.active),
@@ -546,18 +547,6 @@ fn find_dialog(app: &mut App) {
         focus: 0,
         button: 0,
     }));
-}
-
-fn filter_dialog(app: &mut App) {
-    let current = app.active_side().files.opt.filter.clone();
-    app.modal.push(Modal::Form(text_form(
-        "filter",
-        "File filter",
-        "Mask (empty shows all)",
-        &current,
-        "&Set",
-        "&Cancel",
-    )));
 }
 
 fn apply_dialog(app: &mut App) {
@@ -1214,6 +1203,7 @@ pub fn on_done(app: &mut App, done: Done) {
         Done::Ask { id, button } => on_ask(app, &id, button),
         Done::Mask { cmd } => mask_group_command(app, cmd),
         Done::Mode { cmd } => panel_mode_command(app, cmd),
+        Done::Filter(cmd) => crate::filtermenu::command(app, cmd),
         Done::Highlight { cmd } => highlight_command(app, cmd),
         Done::Form {
             id,
@@ -1455,6 +1445,7 @@ fn plugin_pick(app: &mut App, item: &str) {
 
 fn on_ask(app: &mut App, id: &str, button: usize) {
     match id {
+        "panel.filter.delete" if button == 0 => crate::filtermenu::delete(app),
         "job.diz.readonly" => {
             if let Some((updates, path)) = app.pending_job_descriptions.take() {
                 if button == 0 {
@@ -1591,12 +1582,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             app.screens.push(Screen::Find(session));
             app.job = Some(Job::Find(jobs::plan_find(query)));
         }
-        "filter" => {
-            let mask = texts.first().cloned().unwrap_or_default();
-            let files = &mut app.active_side_mut().files;
-            files.opt.filter = mask;
-            files.rebuild_view();
-        }
+        "panel.filter.new" | "panel.filter.edit" => crate::filtermenu::submit(app, id, texts, checks, combos),
         "apply" => {
             let tmpl = texts.first().cloned().unwrap_or_default();
             let targets = app.active_side().files.targets();
@@ -3451,7 +3437,7 @@ fn text_form(id: &str, title: &str, label: &str, value: &str, ok: &str, cancel: 
     }
 }
 
-fn ask(app: &mut App, id: &str, title: &str, lines: Vec<String>, buttons: &[&str], warn_box: bool) {
+pub(crate) fn ask(app: &mut App, id: &str, title: &str, lines: Vec<String>, buttons: &[&str], warn_box: bool) {
     app.modal.push(Modal::Ask(Message {
         id: id.into(),
         title: title.into(),
@@ -3467,7 +3453,7 @@ fn info(app: &mut App, title: &str, text: &str) {
     ask(app, "info", title, lines, &["&Ok"], false);
 }
 
-fn warn(app: &mut App, title: &str, text: &str) {
+pub(crate) fn warn(app: &mut App, title: &str, text: &str) {
     let lines = text.lines().map(|s| s.to_string()).collect();
     ask(app, "warn", title, lines, &["&Ok"], true);
 }

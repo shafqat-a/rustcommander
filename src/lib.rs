@@ -10,6 +10,8 @@ pub mod draw;
 pub mod dizlist;
 pub mod editor;
 pub mod filelist;
+pub mod filefilter;
+mod filtermenu;
 pub mod filefilterparams;
 pub mod filemasks;
 pub mod findfile;

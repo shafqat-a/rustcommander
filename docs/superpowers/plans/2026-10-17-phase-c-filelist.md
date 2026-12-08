@@ -131,6 +131,12 @@ The ledger checks the six tested filter methods plus `GetGroup` and `GetHiColor`
 
 **Ledger:** `filters::EditFilters`, `multifilter::UpdateCurrentTime`, `FileInFilterEx`, `FileInFilter`, `IsEnabledOnPanel`, `filters::LoadFilter`, `SaveFilter`; `FileFilterConfig`; `FileList::EditFilter`, `FilterIsEnabled`, `FileInFilter`, `GetFilteredExtensions` after matching tests. Leave unrelated find/copy filter area rows until their phases.
 
+**C8 Linux review (2026-12-09).** At the pinned `old` revision `9d4608d`, `filefilter.cpp` processes user rules, the folders rule, and extension rules in that order. The Linux implementation in `src/filefilter.rs` reads the Far hierarchy and legacy flags and applies each panel's flags to C7 predicates. The Ctrl+I list and condition form in `src/filtermenu.rs` use the normal input, widget, and action dispatch. Accepting changes refreshes both panels with their own flags. The database write is transactional. Cancelling discards the draft. Bulk selection changes only visible rows.
+
+The original Ctrl+I entry opened a mask form. Bulk selection marked a filtered-out row. The first accepted-edit implementation missed a file created while the list was open, and the first form implementation accepted an invalid enabled size. Input tests now cover all four cases. Indexed panel tests advance a supplied clock across a relative-date boundary. Matcher tests cover strong precedence, directories, inclusive size/date bounds, and case-insensitive automatic extensions. A temporary database test checks legacy import, modern save, and reopen. A release pseudo-terminal test applies an extension include, restarts, cancels an exclusion and checks both area flags in SQLite.
+
+The ledger records the tested panel editing, predicate evaluation, extension tracking and persistence. The broader `FileFilterConfig` dialog remains open for Far's full control layout, date shortcuts and highlighting-specific controls. Non-panel filter workflows and native plugin metadata are outside C8.
+
 ### Task C9: Plugin supplied panel items, without loading plugins
 
 **Far:** `FileList::UpdatePlugin`, `SetPluginMode`, `GetItem`, `PluginGetPanelItem`, `PluginGetSelectedPanelItem`, `PluginBeginSelection`, `PluginSetSelection`, `PluginClearSelection`, `PluginEndSelection` (`filelist.cpp:7460 area, 6649–6812`); plugin item structure in `filelist.hpp` and `PluginA.hpp`. Also inspect `FileList::ReadFileNames` virtual-find-data merge, without invoking a plugin host.

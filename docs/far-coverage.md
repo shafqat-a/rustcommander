@@ -3016,27 +3016,27 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `convert_type`
 - [ ] `ParseAndAddMasks`
 - [ ] `GetCheck`
-- [ ] `filters::EditFilters`
+- [x] `filters::EditFilters`
 - [ ] `msg`
 - [ ] `SetPosition`
 - [ ] `AddItem`
 - [ ] `RunEx`
 - [ ] `SetTitle`
 - [ ] `ProcessSelection`
-- [ ] `multifilter::UpdateCurrentTime`
-- [ ] `multifilter::FileInFilterEx`
+- [x] `multifilter::UpdateCurrentTime`
+- [x] `multifilter::FileInFilterEx`
 - [ ] `bool`
-- [ ] `multifilter::should_include_folders_by_default`
-- [ ] `multifilter::FileInFilter`
-- [ ] `multifilter::IsEnabledOnPanel`
+- [x] `multifilter::should_include_folders_by_default`
+- [x] `multifilter::FileInFilter`
+- [x] `multifilter::IsEnabledOnPanel`
 - [ ] `multifilter::area`
 - [ ] `multifilter::panel`
-- [ ] `filters::LoadFilter`
+- [x] `filters::LoadFilter`
 - [ ] `SaveFlags`
 - [ ] `LoadAreaFlags`
 - [ ] `LoadLegacyAreaFlags`
 - [ ] `filters::InitFilters`
-- [ ] `filters::SaveFilter`
+- [x] `filters::SaveFilter`
 - [ ] `visit`
 - [ ] `filters::Save`
 - [ ] `SwapPanelFlags`
@@ -3184,8 +3184,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::FindFirst`
 - [ ] `FileList::FindNext`
 - [ ] `FileList::IsSelected`
-- [ ] `FileList::FilterIsEnabled`
-- [ ] `FileList::FileInFilter`
+- [x] `FileList::FilterIsEnabled`
+- [x] `FileList::FileInFilter`
 - [ ] `FileList::FindPartName`
 - [ ] `folder_size_display_type`
 - [ ] `FileList::GetPlainString`
@@ -3213,9 +3213,9 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `FileList::SaveSelection`
 - [x] `FileList::RestoreSelection`
 - [x] `FileList::GetFileName`
-- [ ] `FileList::GetFilteredExtensions`
+- [x] `FileList::GetFilteredExtensions`
 - [ ] `FileList::GetCurrentPos`
-- [ ] `FileList::EditFilter`
+- [x] `FileList::EditFilter`
 - [ ] `select_sort_layer`
 - [ ] `VMenu2::create`
 - [ ] `edit_sort_layers`
