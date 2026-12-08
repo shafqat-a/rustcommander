@@ -357,37 +357,26 @@ fn provider_duplicate_rows_expose_only_supplied_metadata() {
 
 #[test]
 fn info_and_quick_follow_opposite_tree_cursor() {
-    use rustcommander::{auxpanel, state::PanelView, tree::TreePanel};
+    use BaseKey::*;
     let f = Fixture::new();
-    let right = f.0.join("right");
-    fs::create_dir(&right.join("one")).unwrap();
-    fs::create_dir(&right.join("two")).unwrap();
-    f.write("right/one/DirInfo", b"First subtree");
-    f.write("right/two/DirInfo", b"Second subtree");
+    let left = f.0.join("left");
+    fs::create_dir(&left.join("one")).unwrap();
+    fs::create_dir(&left.join("two")).unwrap();
+    f.write("left/one/DirInfo", b"First subtree");
+    f.write("left/two/DirInfo", b"Second subtree");
     let mut app = f.app();
-    app.right.tree = TreePanel::from_root(&right);
-    app.right.view = PanelView::Tree;
-    app.right.tree.cursor = app
-        .right
-        .tree
-        .rows
-        .iter()
-        .position(|r| r.path == right.join("one"))
-        .unwrap();
-    open_left(&mut app, 'q');
-    while auxpanel::advance(&mut app) {}
+    app.config.tree.turn_off_completely = false;
+    key(&mut app, Char('t'), true);
+    key(&mut app, Tab, false);
+    key(&mut app, Down, false);
+    assert_eq!(app.right.tree.current().unwrap().path, left.join("one"));
+    key(&mut app, Char('q'), true);
+    while rustcommander::auxpanel::advance(&mut app) {}
     assert!(panel(&app).contains("Files: 1"));
-    app.left.view = PanelView::Info;
-    auxpanel::refresh(&mut app);
+    key(&mut app, Char('l'), true);
     assert!(panel(&app).contains("First subtree"));
-    app.right.tree.cursor = app
-        .right
-        .tree
-        .rows
-        .iter()
-        .position(|r| r.path == right.join("two"))
-        .unwrap();
-    auxpanel::refresh(&mut app);
+    key(&mut app, Down, false);
+    assert_eq!(app.right.tree.current().unwrap().path, left.join("two"));
     assert!(panel(&app).contains("Second subtree"));
 }
 
