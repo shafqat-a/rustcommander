@@ -156,3 +156,131 @@ fn move_keeps_completed_items_when_a_later_source_disappears() {
     assert!(!fs::exists(&root.file("first")));
     assert!(!fs::exists(&dest.join("second")));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn moved_files_and_directories_keep_linux_metadata_across_devices() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let source = TestScratchDir::new();
+    let shm = Path::new("/dev/shm");
+    let Ok(meta) = std::fs::metadata(shm) else {
+        return;
+    };
+    if meta.dev() == source.0.metadata().unwrap().dev() {
+        return;
+    }
+    let dest = shm.join(source.0.file_name().unwrap());
+    std::fs::create_dir(&dest).unwrap();
+    let dest = TestScratchDir(dest);
+    let src = source.file("private");
+    fs::create_dir(&src).unwrap();
+    let leaf = src.join("leaf");
+    fs::write_bytes(&leaf, b"data").unwrap();
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(7654321);
+    for p in [&leaf, &src] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let file = std::fs::File::open(p).unwrap();
+        assert_eq!(
+            unsafe {
+                libc::fsetxattr(
+                    file.as_raw_fd(),
+                    c"user.rc_test".as_ptr(),
+                    b"x".as_ptr().cast(),
+                    1,
+                    0,
+                )
+            },
+            0
+        );
+        file.set_modified(time).unwrap();
+    }
+    finish(&mut plan(&src, &dest.0, false).unwrap()).unwrap();
+    for p in [dest.file("private"), dest.file("private/leaf")] {
+        let file = std::fs::File::open(&p).unwrap();
+        let meta = file.metadata().unwrap();
+        assert_eq!(meta.mode() & 0o7777, 0o750);
+        assert_eq!(meta.modified().unwrap(), time);
+        assert_eq!(
+            (meta.uid(), meta.gid()),
+            (
+                source.0.metadata().unwrap().uid(),
+                source.0.metadata().unwrap().gid()
+            )
+        );
+        let mut v = 0u8;
+        assert_eq!(
+            unsafe {
+                libc::fgetxattr(
+                    file.as_raw_fd(),
+                    c"user.rc_test".as_ptr(),
+                    (&mut v as *mut u8).cast(),
+                    1,
+                )
+            },
+            1
+        );
+        assert_eq!(v, b'x');
+    }
+}
+
+#[test]
+fn directory_move_rejects_a_mount_or_its_parent_before_moving_children() {
+    let root = TestScratchDir::new();
+    let src = root.file("work");
+    let mount = src.join("mounted");
+    fs::create_dir(&mount).unwrap();
+    fs::write_bytes(&mount.join("original"), b"safe").unwrap();
+    for path in [&src, &mount] {
+        let dest = root.file("destination");
+        fs::create_dir(&dest.join(path.file_name().unwrap())).unwrap();
+        let mut t = plan(path, &dest, false).unwrap();
+        t.mounts = Some(vec![mount.clone()]);
+        assert!(finish(&mut t).is_err());
+        assert_eq!(fs::read_bytes(&mount.join("original")).unwrap(), b"safe");
+        assert!(fs::read_directory(&dest.join(path.file_name().unwrap()))
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[test]
+fn merging_directory_move_refuses_a_replaced_source_parent() {
+    let root = TestScratchDir::new();
+    let src = root.file("work");
+    let dest = root.file("dst");
+    fs::create_dir(&src).unwrap();
+    fs::write_bytes(&src.join("leaf"), b"planned").unwrap();
+    fs::create_dir(&dest.join("work")).unwrap();
+    let mut t = plan(&src, &dest, false).unwrap();
+    assert!(!step_transfer(&mut t));
+    std::fs::rename(&src, root.file("original work")).unwrap();
+    fs::create_dir(&src).unwrap();
+    fs::write_bytes(&src.join("leaf"), b"replacement").unwrap();
+    assert!(finish(&mut t).is_err());
+    assert_eq!(fs::read_bytes(&src.join("leaf")).unwrap(), b"replacement");
+    assert!(!fs::exists(&dest.join("work/leaf")));
+}
+
+#[test]
+fn merge_cannot_write_through_destination_link_or_new_source_link() {
+    let roots = TestScratchDir::new();
+    let src = roots.file("folder");
+    let dest = roots.file("to");
+    let external = roots.file("external");
+    for dir in [&src, &dest, &external] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write_bytes(&src.join("inside"), b"source").unwrap();
+    fs::symlink(&external, &dest.join("folder"), true).unwrap();
+    assert!(finish(&mut plan(&src, &dest, false).unwrap()).is_err());
+    assert!(fs::exists(&src.join("inside")));
+    assert!(fs::read_directory(&external).unwrap().is_empty());
+
+    let mut t = plan(&src, &roots.file("renamed"), false).unwrap();
+    std::fs::rename(&src, roots.file("before")).unwrap();
+    fs::symlink(&external, &src, true).unwrap();
+    assert!(finish(&mut t).is_err());
+    assert!(fs::metadata(&src).unwrap().is_symlink);
+    assert!(!fs::exists(&roots.file("renamed")));
+}

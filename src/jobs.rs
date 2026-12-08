@@ -79,6 +79,8 @@ enum Node {
     FinishDir {
         src: PathBuf,
         identity: PathBuf,
+        source: fs_move::Source,
+        metadata: Option<(PathBuf, std::fs::Metadata)>,
         moving: bool,
         symlink: bool,
         skipped: u64,
@@ -111,6 +113,7 @@ pub struct Transfer {
     root_boundaries: Vec<(usize, SelectionItem)>,
     skipped_in_item: bool,
     skip_count: u64,
+    mounts: Option<Vec<PathBuf>>,
     pub policy: Policy,
     pub follow_links: bool,
     pub current: String,
@@ -237,6 +240,7 @@ pub fn plan_transfer(
         root_boundaries,
         skipped_in_item: false,
         skip_count: 0,
+        mounts: None,
     })
 }
 
@@ -319,6 +323,7 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         root_boundaries: Vec::new(),
         skipped_in_item: false,
         skip_count: 0,
+        mounts: None,
     }
 }
 
@@ -384,6 +389,9 @@ pub fn step(app: &mut App) -> bool {
     let mut completed = None;
     let done = match job {
         Job::Transfer(t) => {
+            if t.mounts.is_none() {
+                t.mounts = app.tree_mount_roots.clone();
+            }
             let done = step_transfer(t);
             if !done {
                 completed = complete_transfer_item(t);
@@ -463,6 +471,15 @@ fn step_transfer(t: &mut Transfer) -> bool {
     let Some(node) = t.stack.pop() else {
         return true;
     };
+    if t.moving {
+        for ancestor in &t.stack {
+            if let Node::FinishDir { source, .. } = ancestor {
+                if let Err(e) = source.check(false) {
+                    return fail_transfer(t, Err(e));
+                }
+            }
+        }
+    }
     match node {
         Node::Dir { src, dst, moving } => {
             t.current = src.display().to_string();
@@ -477,19 +494,46 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 if t.stack.iter().any(|node| matches!(node, Node::FinishDir { identity: ancestor, .. } if ancestor == &identity)) {
                     return Err(std::io::Error::other("symbolic link loop"));
                 }
+                if t.moving
+                    && t.mounts
+                        .get_or_insert_with(fs::tree_mount_roots)
+                        .iter()
+                        .any(|mount| mount.starts_with(&identity))
+                {
+                    return Err(std::io::Error::other("source contains a mounted directory"));
+                }
+                let source = fs_move::Source::capture(&src)?;
                 let symlink = fs::metadata(&src)?.is_symlink;
+                if symlink && !t.follow_links {
+                    return Err(std::io::Error::other(
+                        "source directory is now a symbolic link",
+                    ));
+                }
+                if fs::metadata(&dst).is_ok_and(|m| m.is_symlink) {
+                    return Err(std::io::Error::other(
+                        "destination directory is a symbolic link",
+                    ));
+                }
+                let exists = fs::exists(&dst);
                 if moving
                     && !symlink
-                    && !fs::exists(&dst)
+                    && !exists
                     && fs_move::rename_new(&src, &dst)? == RenameOutcome::Moved
                 {
                     return Ok(());
                 }
+                let metadata = if !exists && t.moving {
+                    Some((dst.clone(), fs_move::followed_metadata(&src)?))
+                } else {
+                    None
+                };
                 fs::create_dir(&dst)?;
                 if moving || t.follow_links {
                     t.stack.push(Node::FinishDir {
                         src: src.clone(),
                         identity,
+                        source,
+                        metadata,
                         moving,
                         symlink,
                         skipped: t.skip_count,
@@ -521,8 +565,18 @@ fn step_transfer(t: &mut Transfer) -> bool {
             moving,
             symlink,
             skipped,
+            source,
+            metadata,
             ..
         } => {
+            if let Err(e) = source.check(symlink) {
+                return fail_transfer(t, Err(e));
+            }
+            if let Some((dst, meta)) = metadata {
+                if let Err(e) = fs_move::preserve_metadata(&src, &dst, &meta) {
+                    return fail_transfer(t, Err(e));
+                }
+            }
             if !moving || skipped != t.skip_count {
                 return false;
             }
@@ -534,6 +588,12 @@ fn step_transfer(t: &mut Transfer) -> bool {
             fail_transfer(t, result)
         }
         Node::File { src, dst, moving } => {
+            if fs::metadata(&src).is_ok_and(|m| m.is_dir && (!m.is_symlink || t.follow_links)) {
+                return fail_transfer(
+                    t,
+                    Err(std::io::Error::other("source file is now a directory")),
+                );
+            }
             t.current = src.display().to_string();
             let exists = fs::exists(&dst);
             if exists && moving && fs_move::same_transfer_entry(&src, &dst) {
@@ -558,8 +618,8 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 t.skip_count += 1;
                 return false;
             }
-            let result = if moving {
-                fs_move::move_file_entry(&src, &dst, t.follow_links, exists)
+            let result = if t.moving {
+                fs_move::transfer_file_entry(&src, &dst, t.follow_links, exists, moving)
             } else {
                 copy_one(&src, &dst)
                     .map(|_| fs::file_len(&dst).unwrap_or(0))

@@ -561,7 +561,7 @@ fn replace_description_linux(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn copy_description_metadata(source: &File, target: &File) -> io::Result<()> {
+pub(crate) fn copy_description_metadata(source: &File, target: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let src = source.metadata()?;

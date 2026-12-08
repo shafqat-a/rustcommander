@@ -72,14 +72,16 @@ pub(crate) fn rename_new(src: &Path, dst: &Path) -> io::Result<RenameOutcome> {
     }
 }
 
-pub(crate) fn move_file_entry(
+pub(crate) fn transfer_file_entry(
     src: &Path,
     dst: &Path,
     follow: bool,
     overwrite: bool,
+    remove_source: bool,
 ) -> io::Result<u64> {
-    let link = std::fs::symlink_metadata(src)?.is_symlink();
-    if !(link && follow) {
+    let source = Source::capture(src)?;
+    let link = source.original.is_symlink();
+    if remove_source && !(link && follow) {
         let result = if overwrite {
             fs::rename(src, dst)?
         } else {
@@ -114,21 +116,216 @@ pub(crate) fn move_file_entry(
         let bytes = if link && !follow {
             let target = std::fs::read_link(src)?;
             fs::symlink(&target, &temp, fs::is_dir(src))?;
+            #[cfg(target_os = "linux")]
+            preserve_link_metadata(src, &temp, &source.original)?;
             0
         } else {
+            let before = std::fs::metadata(src)?;
             let bytes = fs::copy_file(src, &temp, fs::CopyFlag::FailIfExists, None)?;
-            std::fs::set_permissions(&temp, std::fs::metadata(src)?.permissions())?;
+            preserve_metadata(src, &temp, &before)?;
             bytes
         };
+        source.check(true)?;
         if overwrite {
             std::fs::rename(&temp, dst)?;
         } else {
             rename_new(&temp, dst)?;
         }
-        std::fs::remove_file(src)?;
+        if remove_source {
+            source.remove_file()?;
+        }
         Ok(bytes)
     })();
     let _ = std::fs::remove_file(&temp);
     let _ = std::fs::remove_dir(&stage);
     copied
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
+    path: PathBuf,
+    original: std::fs::Metadata,
+}
+impl Source {
+    fn remove_file(&self) -> io::Result<()> {
+        self.check(true)?;
+        std::fs::remove_file(&self.path)
+    }
+
+    pub(crate) fn capture(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            path: path.into(),
+            original: std::fs::symlink_metadata(path)?,
+        })
+    }
+    pub(crate) fn check(&self, contents: bool) -> io::Result<()> {
+        let now = std::fs::symlink_metadata(&self.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let old = &self.original;
+            if (old.dev(), old.ino(), old.mode(), old.uid(), old.gid())
+                != (now.dev(), now.ino(), now.mode(), now.uid(), now.gid())
+                || contents
+                    && (
+                        old.size(),
+                        old.mtime(),
+                        old.mtime_nsec(),
+                        old.ctime(),
+                        old.ctime_nsec(),
+                    ) != (
+                        now.size(),
+                        now.mtime(),
+                        now.mtime_nsec(),
+                        now.ctime(),
+                        now.ctime_nsec(),
+                    )
+            {
+                return Err(io::Error::other(format!(
+                    "source changed during move: {}",
+                    self.path.display()
+                )));
+            }
+        }
+        #[cfg(not(unix))]
+        if self.original.file_type() != now.file_type()
+            || contents && self.original.modified()? != now.modified()?
+        {
+            return Err(io::Error::other("source changed during move"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn preserve_metadata(
+    src: &Path,
+    dst: &Path,
+    meta: &std::fs::Metadata,
+) -> io::Result<()> {
+    let target = std::fs::File::open(dst)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let source = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(src)?;
+        fs::copy_description_metadata(&source, &target)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    target.set_permissions(meta.permissions())?;
+    target.set_times(
+        std::fs::FileTimes::new()
+            .set_accessed(meta.accessed()?)
+            .set_modified(meta.modified()?),
+    )?;
+    target.sync_all()
+}
+
+pub(crate) fn followed_metadata(path: &Path) -> io::Result<std::fs::Metadata> {
+    std::fs::metadata(path)
+}
+
+#[cfg(target_os = "linux")]
+fn preserve_link_metadata(src: &Path, dst: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let source = CString::new(src.as_os_str().as_bytes())?;
+    let target = CString::new(dst.as_os_str().as_bytes())?;
+    let destination = std::fs::symlink_metadata(dst)?;
+    if (meta.uid(), meta.gid()) != (destination.uid(), destination.gid())
+        && unsafe { libc::lchown(target.as_ptr(), meta.uid(), meta.gid()) } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let size = unsafe { libc::llistxattr(source.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut names = vec![0u8; size as usize];
+    if size > 0 {
+        let read =
+            unsafe { libc::llistxattr(source.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+        if read < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        names.truncate(read as usize);
+    }
+    for name in names.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        let name = CString::new(name)?;
+        let size =
+            unsafe { libc::lgetxattr(source.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut value = vec![0u8; size as usize];
+        let n = unsafe {
+            libc::lgetxattr(
+                source.as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if n < 0 || n as usize > value.len() {
+            return Err(io::Error::other(
+                "symbolic link attributes changed during move",
+            ));
+        }
+        if unsafe {
+            libc::lsetxattr(
+                target.as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                n as usize,
+                0,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let times = [
+        libc::timespec {
+            tv_sec: meta.atime(),
+            tv_nsec: meta.atime_nsec(),
+        },
+        libc::timespec {
+            tv_sec: meta.mtime(),
+            tv_nsec: meta.mtime_nsec(),
+        },
+    ];
+    if unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_file_changed_or_replaced_before_unlink_survives() {
+        let fixture = fs::TestScratchDir::new();
+        let path = fixture.file("source");
+        std::fs::write(&path, b"first").unwrap();
+        let source = Source::capture(&path).unwrap();
+        std::fs::write(&path, b"modified").unwrap();
+        assert!(source.remove_file().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"modified");
+        let source = Source::capture(&path).unwrap();
+        std::fs::rename(&path, fixture.file("old")).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        assert!(source.remove_file().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+    }
 }
