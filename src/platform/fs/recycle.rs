@@ -1,4 +1,5 @@
 //! Linux recycle operations keep existing trash entries, including dangling links.
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder, File};
 use std::io;
@@ -50,11 +51,18 @@ fn move_unique(source: &Path, trash: &Path, name: &OsStr) -> io::Result<PathBuf>
 
 fn move_across_devices(source: &Path, trash: &Path, name: &OsStr) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
-    if metadata.is_dir() && fs::canonicalize(trash)?.starts_with(fs::canonicalize(source)?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recycle folder is inside source",
-        ));
+    if metadata.is_dir() {
+        let root = fs::canonicalize(source)?;
+        if fs::canonicalize(trash)?.starts_with(&root)
+            || super::tree_mount_roots()
+                .iter()
+                .any(|mount| mount.starts_with(&root))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source contains a mount or recycle folder",
+            ));
+        }
     }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let staging = loop {
@@ -68,8 +76,14 @@ fn move_across_devices(source: &Path, trash: &Path, name: &OsStr) -> io::Result<
     };
     let payload = staging.join("item");
     let mut copied = Vec::new();
-    let copy = copy_entry(source, &payload, metadata.dev(), &mut copied)
-        .and_then(|_| move_unique(&payload, trash, name));
+    let copy = copy_entry(
+        source,
+        &payload,
+        metadata.dev(),
+        &mut copied,
+        &mut HashMap::new(),
+    )
+    .and_then(|_| move_unique(&payload, trash, name));
     let cleanup = fs::remove_dir_all(&staging);
     let saved = copy?;
     cleanup?;
@@ -91,6 +105,9 @@ impl Copied {
         let now = fs::symlink_metadata(&self.path)?;
         let old = &self.before;
         if (old.dev(), old.ino()) != (now.dev(), now.ino())
+            || !old.is_dir()
+                && (old.size(), old.mtime(), old.mtime_nsec(), old.mode())
+                    != (now.size(), now.mtime(), now.mtime_nsec(), now.mode())
             || contents && (old.ctime(), old.ctime_nsec()) != (now.ctime(), now.ctime_nsec())
         {
             return Err(io::Error::other(format!(
@@ -106,10 +123,13 @@ fn remove_copied(copied: &[Copied]) -> io::Result<()> {
     for entry in copied {
         entry.check(true)?;
     }
+    let mut unlinked = HashSet::new();
     // Children precede their parents. A newly arrived child keeps its directory nonempty.
     for entry in copied {
         let is_dir = entry.before.is_dir();
-        entry.check(!is_dir)?;
+        // Unlinking a sibling hard link updates ctime on the same inode.
+        let first_link = entry.before.nlink() == 1 || unlinked.insert(entry.before.ino());
+        entry.check(!is_dir && first_link)?;
         if is_dir {
             fs::remove_dir(&entry.path)?;
         } else {
@@ -119,7 +139,13 @@ fn remove_copied(copied: &[Copied]) -> io::Result<()> {
     Ok(())
 }
 
-fn copy_entry(source: &Path, dest: &Path, device: u64, copied: &mut Vec<Copied>) -> io::Result<()> {
+fn copy_entry(
+    source: &Path,
+    dest: &Path,
+    device: u64,
+    copied: &mut Vec<Copied>,
+    links: &mut HashMap<u64, PathBuf>,
+) -> io::Result<()> {
     let meta = fs::symlink_metadata(source)?;
     if meta.dev() != device {
         return Err(io::Error::new(
@@ -127,13 +153,26 @@ fn copy_entry(source: &Path, dest: &Path, device: u64, copied: &mut Vec<Copied>)
             "cannot recycle a nested mount",
         ));
     }
-    if meta.is_symlink() {
+    let previous = if !meta.is_dir() && meta.nlink() > 1 {
+        links.insert(meta.ino(), dest.to_owned())
+    } else {
+        None
+    };
+    if let Some(first) = &previous {
+        fs::hard_link(first, dest)?;
+    } else if meta.is_symlink() {
         symlink(fs::read_link(source)?, dest)?;
     } else if meta.is_dir() {
         fs::create_dir(dest)?;
         for child in fs::read_dir(source)? {
             let child = child?;
-            copy_entry(&child.path(), &dest.join(child.file_name()), device, copied)?;
+            copy_entry(
+                &child.path(),
+                &dest.join(child.file_name()),
+                device,
+                copied,
+                links,
+            )?;
         }
     } else if meta.is_file() {
         super::copy_file(source, dest, super::CopyFlag::FailIfExists, None)?;
@@ -143,7 +182,7 @@ fn copy_entry(source: &Path, dest: &Path, device: u64, copied: &mut Vec<Copied>)
             "cannot recycle special file across devices",
         ));
     }
-    if !meta.is_symlink() {
+    if !meta.is_symlink() && previous.is_none() {
         let output = File::open(dest)?;
         super::copy_description_metadata(&File::open(source)?, &output)?;
         output.set_times(
@@ -178,6 +217,7 @@ mod tests {
             &dir.file("saved"),
             source.metadata().unwrap().dev(),
             &mut copied,
+            &mut HashMap::new(),
         )
         .unwrap();
         fs::write(source.join("second"), b"new").unwrap();

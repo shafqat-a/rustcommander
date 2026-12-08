@@ -2162,10 +2162,13 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let raw = std::ffi::OsStr::from_bytes(b"raw-\xff");
         std::fs::write(dir.join(raw), b"contents").unwrap();
+        std::fs::hard_link(dir.join(raw), dir.join("same-inode")).unwrap();
         std::os::unix::fs::symlink(raw, dir.join("link")).unwrap();
         move_to_trash_in(&dir, &trash.0).unwrap();
         assert!(!dir.exists());
         assert_eq!(std::fs::read(trash.file("folder").join(raw)).unwrap(), b"contents");
+        assert_eq!(trash.file("folder").join(raw).metadata().unwrap().ino(),
+                   trash.file("folder/same-inode").metadata().unwrap().ino());
         assert_eq!(std::fs::read_link(trash.file("folder/link")).unwrap(), Path::new(raw));
         let blocked = source.file("with-socket");
         std::fs::create_dir(&blocked).unwrap();
