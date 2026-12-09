@@ -30,6 +30,8 @@ pub enum Control {
     Label,
     Separator,
     Checkbox(bool),
+    /// None represents Far's indeterminate state.
+    ThreeStateCheckbox(Option<bool>),
     Button(ButtonRole),
 }
 
@@ -61,6 +63,7 @@ pub struct DialogResult {
     pub id: String,
     pub control: ItemId,
     pub checks: Vec<bool>,
+    pub three_state_checks: Vec<Option<bool>>,
     pub texts: Vec<String>,
     pub combos: Vec<usize>,
 }
@@ -121,6 +124,9 @@ impl DialogBuilder {
     pub fn checkbox(&mut self, label: &str, value: bool) -> ItemId {
         self.push(label, Control::Checkbox(value))
     }
+    pub fn three_state_checkbox(&mut self, label: &str, value: Option<bool>) -> ItemId {
+        self.push(label, Control::ThreeStateCheckbox(value))
+    }
     pub fn button(&mut self, label: &str, role: ButtonRole) -> ItemId {
         self.push(label, Control::Button(role))
     }
@@ -142,7 +148,7 @@ impl DialogBuilder {
         assert!(
             matches!(
                 self.dialog.items[parent.0].control,
-                Control::Checkbox(_) | Control::Combo(_)
+                Control::Checkbox(_) | Control::ThreeStateCheckbox(_) | Control::Combo(_)
             ) && parent != target
         );
         self.dialog.items[target.0].enabled_by = Some(parent);
@@ -182,6 +188,7 @@ impl Dialog {
                 .enabled_by
                 .is_none_or(|p| match &self.items[p.0].control {
                     Control::Checkbox(v) => *v,
+                    Control::ThreeStateCheckbox(v) => *v != Some(false),
                     Control::Combo(c) => c.selected != 0,
                     _ => false,
                 })
@@ -195,7 +202,11 @@ impl Dialog {
         self.enabled(id)
             && matches!(
                 self.items[id.0].control,
-                Control::Button(_) | Control::Checkbox(_) | Control::Edit(_) | Control::Combo(_)
+                Control::Button(_)
+                    | Control::Checkbox(_)
+                    | Control::ThreeStateCheckbox(_)
+                    | Control::Edit(_)
+                    | Control::Combo(_)
             )
     }
     pub fn checks(&self) -> Vec<bool> {
@@ -238,6 +249,14 @@ impl Dialog {
                 id: self.id.clone(),
                 control: id,
                 checks: self.checks(),
+                three_state_checks: self
+                    .items
+                    .iter()
+                    .filter_map(|i| match i.control {
+                        Control::ThreeStateCheckbox(state) => Some(state),
+                        _ => None,
+                    })
+                    .collect(),
                 texts: self
                     .items
                     .iter()
@@ -265,6 +284,14 @@ impl Dialog {
         match &mut self.items[id.0].control {
             Control::Checkbox(value) => {
                 *value = !*value;
+                WidgetOut::Stay
+            }
+            Control::ThreeStateCheckbox(state) => {
+                *state = match *state {
+                    Some(false) => Some(true),
+                    Some(true) => None,
+                    None => Some(false),
+                };
                 WidgetOut::Stay
             }
             Control::Button(_) => self.close(id),
@@ -320,6 +347,23 @@ impl Dialog {
                 }
             }
             (false, _, _, Char(c)) => {
+                if !key.alt && matches!(c, '+' | '-' | '*') {
+                    if let Some(id) = self.focused.filter(|&id| self.enabled(id)) {
+                        match &mut self.items[id.0].control {
+                            Control::ThreeStateCheckbox(state) => {
+                                *state = (c != '*').then_some(c == '+');
+                                return WidgetOut::Stay;
+                            }
+                            Control::Checkbox(value) => {
+                                if c != '*' {
+                                    *value = c == '+';
+                                }
+                                return WidgetOut::Stay;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 let hot = self.items().find_map(|(id, item)| {
                     if !interf::hotkey_char(&item.label).is_some_and(|k| k.eq_ignore_ascii_case(&c))
                     {
@@ -393,8 +437,9 @@ impl DialogLayout {
             let indent = item.indent.min(frame.width - 5);
             let y = frame.y + 1 + row as u16;
             let prefix = match item.control {
-                Control::Checkbox(true) => "[x] ",
-                Control::Checkbox(false) => "[ ] ",
+                Control::Checkbox(true) | Control::ThreeStateCheckbox(Some(true)) => "[x] ",
+                Control::Checkbox(false) | Control::ThreeStateCheckbox(Some(false)) => "[ ] ",
+                Control::ThreeStateCheckbox(None) => "[?] ",
                 _ => "",
             };
             let label = format!("{prefix}{}", item.label);

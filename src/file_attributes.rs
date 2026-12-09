@@ -12,7 +12,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 #[derive(Clone, Debug)]
 pub(crate) struct Pending {
     targets: Vec<Snapshot>,
-    readonly: usize,
+    readonly: Option<bool>,
     initial: [String; 3],
 }
 
@@ -61,12 +61,7 @@ pub(crate) fn open(app: &mut App) {
             }
         }
     }
-    let writable = common(targets.iter().map(|t| t.mode & 0o222 != 0));
-    let readonly = match writable {
-        Some(false) => 1,
-        Some(true) => 2,
-        None => 0,
-    };
+    let readonly = common(targets.iter().map(|t| t.mode & 0o222 == 0));
     let mode = common(targets.iter().map(|t| t.mode & 0o777))
         .map(|m| format!("{m:03o}"))
         .unwrap_or_default();
@@ -83,19 +78,10 @@ pub(crate) fn open(app: &mut App) {
     } else {
         dialog.label(&format!("{} selected items", targets.len()));
     }
-    let read_only = dialog.combo(
-        "Write access",
-        vec![
-            if writable.is_none() {
-                "Mixed / unchanged".into()
-            } else {
-                "Unchanged".into()
-            },
-            "Read only".into(),
-            "Writable".into(),
-        ],
-        readonly,
-    );
+    let read_only = match readonly {
+        Some(value) => dialog.checkbox("&Read only", value),
+        None => dialog.three_state_checkbox("&Read only", None),
+    };
     let permissions = dialog.edit("Permissions (octal)", &initial[0]);
     if targets.iter().all(|t| t.symlink) {
         dialog.set_disabled(read_only, true);
@@ -145,9 +131,12 @@ impl Pending {
                 })
                 .transpose()
         };
-        let requested = result.combos[0];
+        let requested = match self.readonly {
+            Some(_) => Some(result.checks[0]),
+            None => result.three_state_checks[0],
+        };
         Ok(Changes {
-            read_only: (requested != 0 && requested != self.readonly).then_some(requested == 1),
+            read_only: requested.filter(|&value| Some(value) != self.readonly),
             permissions: perm,
             accessed: time(1, "Accessed")?,
             modified: time(2, "Modified")?,

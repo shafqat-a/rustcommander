@@ -70,7 +70,7 @@ fn ctrl_a_on_marked_files_applies_read_only_without_losing_distinct_special_bits
         matches!(app.modal.last(), Some(Modal::Dialog(_))),
         "Ctrl+A opens the shared attribute dialog"
     );
-    key(&mut app, BaseKey::Right);
+    key(&mut app, BaseKey::Char('+'));
     key(&mut app, BaseKey::Tab);
     key(&mut app, BaseKey::Enter);
     assert_eq!(mode(&a), 0o4440);
@@ -166,7 +166,7 @@ fn batch_reports_replaced_file_and_still_applies_to_later_items() {
     open(&mut app);
     fs::rename(&replaced, f.0.join("original")).unwrap();
     symlink(&victim, &replaced).unwrap();
-    key(&mut app, BaseKey::Left); // Writable -> Read only
+    key(&mut app, BaseKey::Char(' ')); // Writable -> Read only
     key(&mut app, BaseKey::Tab);
     key(&mut app, BaseKey::Enter);
     assert!(
@@ -186,7 +186,7 @@ fn parent_and_archive_rows_are_ineligible_and_escape_discards_the_draft() {
     assert!(app.modal.is_empty());
     app.left.files.position_on("one");
     open(&mut app);
-    key(&mut app, BaseKey::Left);
+    key(&mut app, BaseKey::Char(' '));
     key(&mut app, BaseKey::Esc);
     assert!(app.modal.is_empty());
     assert_eq!(mode(&path), 0o640);
@@ -210,7 +210,7 @@ fn mixed_symlink_and_regular_batch_reports_unsupported_permission_but_sets_both_
     let mut app = f.app();
     app.left.files.select_mask("file,link", true, false);
     open(&mut app);
-    key(&mut app, BaseKey::Left);
+    key(&mut app, BaseKey::Char(' '));
     for _ in 0..3 {
         key(&mut app, BaseKey::Tab);
     }
@@ -284,4 +284,25 @@ fn tree_attributes_apply_to_the_highlighted_directory_from_each_entry_point() {
         assert_eq!(mode(&dir), u32::from_str_radix(permissions, 8).unwrap());
         assert_eq!(mode(&marked), 0o640);
     }
+}
+
+#[test]
+fn mixed_read_only_can_preserve_each_mode_or_make_all_files_writable() {
+    let f = Fixture::new();
+    let writable = f.file("w", 0o620);
+    let readonly = f.file("r", 0o440);
+    let mut app = f.app();
+    app.left.files.select_mask("r,w", true, false);
+    open(&mut app);
+    for shortcut in ['+', '*'] {
+        key(&mut app, BaseKey::Char(shortcut));
+    }
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(mode(&writable), 0o620);
+    assert_eq!(mode(&readonly), 0o440);
+    open(&mut app);
+    key(&mut app, BaseKey::Char(' '));
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(mode(&readonly), 0o640);
+    assert_eq!(mode(&writable), 0o620);
 }

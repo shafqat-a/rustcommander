@@ -259,3 +259,24 @@ fn popup_rejects_mismatched_release_and_outside_click_leaves_draft_open() {
         .unwrap();
     assert_eq!(d.focus(), Some(choice));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn mixed_read_only_checkbox_draws_and_cycles_all_states_by_mouse() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    for (name, mode) in [("a", 0o640), ("b", 0o440)] {
+        let p = f.0.join(name);
+        std::fs::write(&p, b"").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let mut app = f.app();
+    app.left.files.select_mask("a,b", true, false);
+    actions::run_menu(&mut app, "attr");
+    for label in ["[?] Read only", "[ ] Read only", "[x] Read only"] {
+        let pos = hit(&app, label);
+        event(&mut app, MouseKind::Down(Button::Left), pos);
+        event(&mut app, MouseKind::Up(Button::Left), pos);
+    }
+    hit(&app, "[?] Read only");
+}

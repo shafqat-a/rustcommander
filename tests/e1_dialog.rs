@@ -177,3 +177,27 @@ fn page_down_stays_in_an_open_choice_list_until_it_is_dismissed() {
     d.on_key(Key::plain(BaseKey::PageDown));
     assert_ne!(d.focus(), Some(choice));
 }
+
+#[test]
+fn direct_checkbox_keys_preserve_three_states_and_binary_result_order() {
+    use rustcommander::dialog::DialogBuilder;
+    use rustcommander::widgets::Done;
+
+    let mut builder = DialogBuilder::new("flags", "Flags", 40);
+    let parent = builder.three_state_checkbox("Parent", Some(true));
+    let child = builder.checkbox("Dependent", true);
+    builder.link_disable(parent, child);
+    builder.three_state_checkbox("Second", Some(false));
+    builder.ok_cancel();
+    let mut dialog = builder.build();
+    for (key, expected) in [('-', Some(false)), ('*', None), ('+', Some(true))] {
+        dialog.on_key(Key::char(key));
+        assert_eq!(dialog.enabled(child), expected != Some(false));
+        let WidgetOut::Done(Done::Dialog(result)) = dialog.on_key(Key::plain(BaseKey::Enter))
+        else {
+            panic!("Enter must accept the draft");
+        };
+        assert_eq!(result.three_state_checks, [expected, Some(false)]);
+        assert_eq!(result.checks, [true]);
+    }
+}

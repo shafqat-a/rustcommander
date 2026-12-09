@@ -78,3 +78,7 @@ The E4 regression tests cover repeated retry before repair, retry after repair i
 ## Keyboard focus on the default button
 
 End and PageDown move focus to the enabled default button without submitting the dialog. In an edit field, End still moves the caret to the end of the text. An open combo list retains keyboard focus. The shared-dialog regressions in `tests/e1_dialog.rs` exercise these cases against the behavior in `old/far/dialog.cpp`.
+
+## Three-state checkboxes
+
+File attributes shows a three-state Read only checkbox for a selection with mixed write permissions. Accepting the indeterminate state preserves each item's permissions. Space and mouse clicks cycle through the three states. Plus, minus, and asterisk choose checked, unchecked, and indeterminate directly. Uniform selections use a two-state checkbox. The E1, E3, and E5 tests cover the builder, rendering, input, and changes to actual files.
