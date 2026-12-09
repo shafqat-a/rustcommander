@@ -987,3 +987,97 @@ fn nested_picker_retains_tree_source_until_outer_keyboard_or_mouse_cancel() {
         key(&mut app, BaseKey::Esc);
     }
 }
+
+#[test]
+fn tree_delete_keeps_backing_marks_and_moves_autochange_to_surviving_directory() {
+    let (left, right, mut app) = scratch();
+    fs::write_bytes(&left.0.join("marked"), b"keep").unwrap();
+    app.refresh_both();
+    app.left.files.select_mask("marked", true, false);
+    app.config.use_trash = false;
+    app.config.tree.auto_change_folder = true;
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::Down);
+    assert_eq!(fs_dir(&app.right.files), Some(right.0.join("alpha")));
+    key(&mut app, BaseKey::F(8));
+    assert!(matches!(app.modal.last(),Some(Modal::Ask(ask)) if ask.id=="delete"));
+    key(&mut app, BaseKey::Esc);
+    assert!(fs::exists(&right.0.join("alpha/nested")));
+    key(&mut app, BaseKey::F(8));
+    key(&mut app, BaseKey::Enter);
+    drain_jobs(&mut app);
+    wait(&mut app);
+    assert!(!fs::exists(&right.0.join("alpha")));
+    assert_eq!(app.left.files.selected_snapshot(), ["marked"]);
+    assert_eq!(fs::read_bytes(&left.0.join("marked")).unwrap(), b"keep");
+    assert_eq!(fs_dir(&app.right.files), Some(right.0.clone()));
+}
+
+#[test]
+fn tree_delete_refuses_nested_mount_and_source_replacement() {
+    let (_left, right, mut app) = scratch();
+    let src = right.0.join("alpha");
+    let mount = src.join("nested");
+    app.tree_mount_roots.as_mut().unwrap().push(mount.clone());
+    app.config.use_trash = false;
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::F(8));
+    key(&mut app, BaseKey::Enter);
+    drain_jobs(&mut app);
+    assert!(fs::exists(&mount));
+    assert!(!app.modal.is_empty());
+    key(&mut app, BaseKey::Esc);
+    app.tree_mount_roots
+        .as_mut()
+        .unwrap()
+        .retain(|v| v != &mount);
+    key(&mut app, BaseKey::F(8));
+    key(&mut app, BaseKey::Enter);
+    fs::rename(&src, &right.0.join("original")).unwrap();
+    fs::create_dir(&src.join("replacement")).unwrap();
+    drain_jobs(&mut app);
+    assert!(fs::exists(&src.join("replacement")));
+    assert!(!app.modal.is_empty());
+}
+
+#[test]
+fn tree_delete_mode_keys_preserve_config_and_use_native_jobs() {
+    for (base, shift, alt, wipe, trash) in [
+        (BaseKey::F(8), false, false, false, true),
+        (BaseKey::F(8), true, false, false, true),
+        (BaseKey::Delete, true, false, false, false),
+        (BaseKey::Delete, false, true, true, false),
+    ] {
+        let (_left, right, mut app) = scratch();
+        app.config.use_trash = true;
+        actions::run_menu(&mut app, "left.tree");
+        wait(&mut app);
+        key(&mut app, BaseKey::Down);
+        input::on_input(
+            &mut app,
+            Input::Key(Key {
+                base,
+                ctrl: false,
+                alt,
+                shift,
+            }),
+        );
+        key(&mut app, BaseKey::Enter);
+        let Some(crate::jobs::Job::Delete(d)) = &app.job else {
+            panic!("missing native deletion job")
+        };
+        assert_eq!((d.wipe, d.trash), (wipe, trash));
+        assert!(app.config.use_trash);
+        if trash {
+            key(&mut app, BaseKey::Esc);
+            drain_jobs(&mut app);
+            assert!(fs::exists(&right.0.join("alpha")));
+        } else {
+            drain_jobs(&mut app);
+            assert!(!fs::exists(&right.0.join("alpha")));
+        }
+    }
+}

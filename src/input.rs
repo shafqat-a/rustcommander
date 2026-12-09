@@ -46,9 +46,12 @@ pub fn on_input(app: &mut App, input: Input) {
 }
 
 fn pop_cancelled_modal(app: &mut App) {
-    if matches!(app.modal.pop(),Some(Modal::Dialog(d)) if matches!(d.id.as_str(), "copy" | "move")) {
-        app.pending_tree_target = None;
-    }
+    let source_prompt = match app.modal.pop() {
+        Some(Modal::Dialog(d)) => matches!(d.id.as_str(), "copy" | "move"),
+        Some(Modal::Ask(ask)) => matches!(ask.id.as_str(), "delete" | "wipe" | "tree.delete.permanent"),
+        _ => false,
+    };
+    if source_prompt { app.pending_tree_target = None; }
 }
 
 fn on_key(app: &mut App, key: Key) {
@@ -407,6 +410,9 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, false, BaseKey::F(8)) | (false, false, true, BaseKey::F(8)) => {
             actions::run_menu(app, "delete")
         }
+        (false, false, true, BaseKey::Delete) if app.active_side().view == PanelView::Tree => {
+            actions::run_menu(app, "tree.delete.permanent")
+        }
         (false, true, false, BaseKey::Delete) => actions::run_menu(app, "wipe"),
         (false, false, false, BaseKey::F(9)) => actions::menu_bar(app),
         (false, false, true, BaseKey::F(9)) => actions::run_menu(app, "save"),
@@ -678,7 +684,7 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, false, BaseKey::Delete) if app.cmdline.is_empty() => {
             if app.active_side().view == PanelView::Procs {
                 actions::kill_proc_ask(app);
-            } else {
+            } else if app.active_side().view != PanelView::Tree {
                 actions::run_menu(app, "delete");
             }
         }

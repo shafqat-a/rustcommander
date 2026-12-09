@@ -132,6 +132,7 @@ pub struct Transfer {
 
 #[derive(Clone, Debug)]
 pub struct DeleteJob {
+    pub(crate) tree_target: Option<crate::tree::OperationTarget>,
     pub(crate) descriptions: Option<DescriptionUpdates>,
     stack: Vec<(PathBuf, SelectionItem)>,
     pub wipe: bool,
@@ -345,6 +346,7 @@ pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
         stack.push((ent.info.path.clone(), ent.selection_item()));
     }
     DeleteJob {
+        tree_target: None,
         descriptions: None,
         stack,
         wipe,
@@ -397,6 +399,7 @@ pub fn step(app: &mut App) -> bool {
     };
     let mut completed = None;
     let mut tree_change = None;
+    let mut tree_delete_side = None;
     let done = match job {
         Job::Transfer(t) => {
             if t.mounts.is_none() {
@@ -409,7 +412,22 @@ pub fn step(app: &mut App) -> bool {
             }
             done
         }
-        Job::Delete(d) => step_delete(d, &mut completed, &mut tree_change),
+        Job::Delete(d) => {
+            if let Some(target) = d.tree_target.take() {
+                if !d.cancel {
+                    let mounts = app
+                        .tree_mount_roots
+                        .clone()
+                        .unwrap_or_else(fs::tree_mount_roots);
+                    if let Err(e) = target.validate(&mounts, true) {
+                        d.error = Some(e.to_string());
+                        return true;
+                    }
+                    tree_delete_side = Some(target.side);
+                }
+            }
+            step_delete(d, &mut completed, &mut tree_change)
+        }
         Job::Find(_) => true,
         Job::Count(c) => step_count(c),
     };
@@ -429,6 +447,9 @@ pub fn step(app: &mut App) -> bool {
     }
     if let Some(change) = tree_change {
         crate::tree::record(app, change);
+        if let Some(side) = tree_delete_side {
+            crate::tree::after_delete(app, side);
+        }
     }
     done
 }

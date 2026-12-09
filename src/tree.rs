@@ -347,6 +347,7 @@ impl TreePanel {
 /// A Tree command acts on one directory. Keep its identity while the dialog or picker is open.
 #[derive(Clone, Debug)]
 pub(crate) struct OperationTarget {
+    pub(crate) side: SideId,
     pub(crate) entry: crate::filelist::Entry,
     root: PathBuf,
     source: crate::platform::fs_move::Source,
@@ -365,6 +366,7 @@ impl OperationTarget {
             return Err(std::io::Error::other("selected directory no longer exists"));
         }
         Ok(Some(Self {
+            side: app.active,
             entry: crate::filelist::Entry::disk(fs::metadata(&row.path)?, 0, String::new()),
             root: tree.root.clone(),
             source: crate::platform::fs_move::Source::capture(&row.path)?,
@@ -453,6 +455,28 @@ fn activate(app: &mut App, height: usize) {
     }
     if let Some(path) = app.active_side_mut().tree.chosen(height) {
         crate::actions::open_on_side(app, other, path);
+    }
+}
+
+pub(crate) fn after_delete(app: &mut App, side: SideId) {
+    let peer = side.other();
+    if app.side(side).view != PanelView::Tree || app.side(peer).view != PanelView::Files {
+        return;
+    }
+    let Some(previous) = panel_dir(app, peer) else {
+        return;
+    };
+    let destination = if app.config.tree.auto_change_folder {
+        let height = app.rows.saturating_sub(5) as usize;
+        app.side_mut(side).tree.chosen(height)
+    } else {
+        previous
+            .ancestors()
+            .find(|p| fs::is_dir(p))
+            .map(Path::to_owned)
+    };
+    if let Some(dir) = destination.filter(|p| *p != previous) {
+        crate::actions::open_on_side(app, peer, dir);
     }
 }
 

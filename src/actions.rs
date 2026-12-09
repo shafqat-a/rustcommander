@@ -201,7 +201,7 @@ mod mode_live_tests {
 pub fn run_menu(app: &mut App, id: &str) {
     // These commands still require a file-list source.
     if app.active_side().view == PanelView::Tree && matches!(id,
-        "delete" | "wipe" | "add" | "extract" |
+        "add" | "extract" |
         "attr" | "apply" | "describe"
     ) {
         return;
@@ -221,8 +221,9 @@ pub fn run_menu(app: &mut App, id: &str) {
         "move" => transfer_dialog(app, true),
         "link" => crate::links::open(app),
         "mkdir" => crate::mkdir::open(app),
-        "delete" => delete_dialog(app, false),
-        "wipe" => delete_dialog(app, true),
+        "delete" => delete_dialog(app, DeleteMode::Configured),
+        "tree.delete.permanent" if app.active_side().view == PanelView::Tree => delete_dialog(app, DeleteMode::Permanent),
+        "wipe" => delete_dialog(app, DeleteMode::Wipe),
         "add" => add_archive_dialog(app),
         "extract" => extract_selected(app),
         "arc" => app.modal.push(Modal::List(archive_menu())),
@@ -604,38 +605,56 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
     app.modal.push(Modal::Dialog(dialog.build()));
 }
 
-fn delete_dialog(app: &mut App, wipe: bool) {
-    let targets = app.active_side_mut().files.job_targets();
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum DeleteMode {
+    Configured,
+    Permanent,
+    Wipe,
+}
+
+fn delete_dialog(app: &mut App, mode: DeleteMode) {
+    let wipe = mode == DeleteMode::Wipe;
+    let targets = operation_targets(app, true);
     if targets.is_empty() {
         return;
     }
-    if app.active_side().files.place.is_temp() {
+    if app.active_side().view != PanelView::Tree && app.active_side().files.place.is_temp() {
         remove_from_temp(app, targets);
         return;
     }
     let names: Vec<String> = targets
         .iter()
         .take(8)
-        .map(|e| e.info.name.clone())
+        .map(|e| {
+            if app.active_side().view == PanelView::Tree {
+                platform::path::display(&e.info.path)
+            } else {
+                e.info.name.clone()
+            }
+        })
         .collect();
     let mut lines = vec![format!("Delete {} item(s)?", targets.len())];
     lines.extend(names);
     if wipe {
         lines.push("Wipe overwrites file data before removal.".into());
-    } else if app.config.use_trash {
+    } else if mode == DeleteMode::Configured && app.config.use_trash {
         lines.push("Items go to the trash folder.".into());
     }
     if app.config.confirm_delete {
         ask(
             app,
-            if wipe { "wipe" } else { "delete" },
+            match mode {
+                DeleteMode::Wipe => "wipe",
+                DeleteMode::Configured => "delete",
+                DeleteMode::Permanent => "tree.delete.permanent",
+            },
             if wipe { "Wipe" } else { "Delete" },
             lines,
             &["&Delete", "&Cancel"],
             true,
         );
     } else {
-        start_delete(app, wipe);
+        start_delete(app, mode);
     }
 }
 
@@ -1645,8 +1664,10 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
             }
         }
         "quit" if button == 0 => finish_quit(app),
-        "delete" if button == 0 => start_delete(app, false),
-        "wipe" if button == 0 => start_delete(app, true),
+        "delete" if button == 0 => start_delete(app, DeleteMode::Configured),
+        "wipe" if button == 0 => start_delete(app, DeleteMode::Wipe),
+        "tree.delete.permanent" if button == 0 => start_delete(app, DeleteMode::Permanent),
+        "delete" | "wipe" | "tree.delete.permanent" => app.pending_tree_target = None,
         "editor.view" if button <= 1 => switch_to_viewer(app, button == 0),
         "editor.view.recreate" if button == 0 => switch_to_viewer(app, true),
         "editor.save" | "quit.editor" => {
@@ -2066,11 +2087,20 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
     }
 }
 
-fn start_delete(app: &mut App, wipe: bool) {
-    let targets = app.active_side_mut().files.job_targets();
-    app.active_side_mut().files.save_selection();
-    let mut job = jobs::plan_delete(&targets, wipe, app.config.use_trash && !wipe);
-    job.track_descriptions(&app.active_side().files, &targets);
+fn start_delete(app: &mut App, mode: DeleteMode) {
+    let Some((targets, tree_target)) = confirmed_targets(app) else {
+        return;
+    };
+    let mut job = jobs::plan_delete(
+        &targets,
+        mode == DeleteMode::Wipe,
+        mode == DeleteMode::Configured && app.config.use_trash,
+    );
+    if tree_target.is_none() {
+        app.active_side_mut().files.save_selection();
+        job.track_descriptions(&app.active_side().files, &targets);
+    }
+    job.tree_target = tree_target;
     app.job = Some(Job::Delete(job));
 }
 
@@ -3709,7 +3739,7 @@ mod description_tests {
         assert_eq!(read.get("beta", "", 1), Some("prior"));
         assert_eq!(app.left.files.selected_snapshot(), ["beta"]);
         app.modal.clear();
-        start_delete(&mut app, false);
+        start_delete(&mut app, DeleteMode::Configured);
         finish(&mut app);
         read.read(&src.0, None, &app.config.diz, true).unwrap();
         assert!(read.get("beta", "", 1).is_none());
