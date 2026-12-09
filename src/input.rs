@@ -1519,6 +1519,38 @@ mod screen_switch_tests {
     }
 
     #[test]
+    fn window_menu_identifies_documents_with_the_same_name() {
+        let left = TestScratchDir::new();
+        let right = TestScratchDir::new();
+        let name = "same&name";
+        let editor = left.file(name);
+        let viewer = right.file(name);
+        fs::write_bytes(&editor, b"left").unwrap();
+        fs::write_bytes(&viewer, b"right").unwrap();
+        let mut app = App::fresh(left.0.clone(), right.0.clone());
+        app.left.files.position_on(name);
+        press(&mut app, BaseKey::F(4));
+        on_input(&mut app, Input::Paste("change ".into()));
+        switch(&mut app, BaseKey::Home);
+        press(&mut app, BaseKey::Tab);
+        app.right.files.position_on(name);
+        press(&mut app, BaseKey::F(3));
+        press(&mut app, BaseKey::F(12));
+        let Some(Modal::List(menu)) = app.modal.last() else { panic!("expected window menu") };
+        assert_eq!(menu.cursor, 2);
+        for (item, kind, path, dirty) in [
+            (&menu.items[0], "Panels", &viewer, false),
+            (&menu.items[1], "Edit", &editor, true),
+            (&menu.items[2], "View", &viewer, false),
+        ] {
+            let label = crate::interf::strip_hotkey(&item.label);
+            assert!(label.contains(kind), "{label}");
+            assert!(label.ends_with(path.to_str().unwrap()), "{label}");
+            assert_eq!(label.contains("* "), dirty);
+        }
+    }
+
+    #[test]
     fn window_menu_preserves_editor_buffer_when_panels_are_activated() {
         let root = TestScratchDir::new();
         let path = root.file("draft.txt");

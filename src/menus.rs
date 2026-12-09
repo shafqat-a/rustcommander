@@ -300,15 +300,51 @@ pub fn path_menu(id: &str, title: &str, rows: &[std::path::PathBuf]) -> VMenu {
     VMenu::new(id, title, items)
 }
 
-pub fn screen_menu(app: &App) -> VMenu {
-    let mut items = vec![VItem::item("panels", "&0  Panels", "")];
-    for (i, screen) in app.screens.iter().enumerate() {
-        let accelerator = char::from_digit((i + 1) as u32, 36)
-            .map(|c| format!("&{}  ", c.to_ascii_uppercase())).unwrap_or_default();
-        let title = screen.title().replace('&', "&&");
-        items.push(VItem::item(&format!("screen.{i}"), &format!("{accelerator}{title}"), ""));
+fn panel_screen_name(side: &Side) -> String {
+    use crate::filelist::Place;
+
+    match side.view {
+        PanelView::Files => {
+            let files = &side.files;
+            let Some(row) = files.current() else { return String::new() };
+            match &files.place {
+                Place::Dir(dir) => dir.join(&row.info.name).display().to_string(),
+                Place::Temp { .. } => row.info.path.display().to_string(),
+                Place::Provider(provider) => format!("{} / {}", provider.title(), row.info.name),
+                Place::Archive { path, .. } => {
+                    format!("{}:/{}", path.display(), row.inner.as_deref().unwrap_or(&row.info.name))
+                }
+            }
+        }
+        PanelView::Quick | PanelView::Info => side.auxiliary.screen_name(),
+        PanelView::Tree => side.tree.current().map(|row| row.path.display().to_string()).unwrap_or_default(),
+        PanelView::Procs => side.procs.current().map(|row| row.name.clone()).unwrap_or_default(),
     }
-    let mut menu = VMenu::new("screens", "Screens", items);
+}
+
+pub fn screen_menu(app: &App) -> VMenu {
+    use crate::lang::msg;
+    use crate::state::Screen;
+
+    let mut rows = vec![("panels".to_owned(), msg("MScreensPanels"), panel_screen_name(app.active_side()), false)];
+    for (i, screen) in app.screens.iter().enumerate() {
+        let (kind, name, dirty) = match screen {
+            Screen::Viewer(v) => (msg("MScreensView"), v.path.display().to_string(), false),
+            Screen::Editor(e) => (msg("MScreensEdit"), e.path.display().to_string(), e.dirty),
+            Screen::Help(h) => (msg("MHelpType"), h.current().title().into(), false),
+            Screen::Find(f) => ("Find".into(), format!("{} ({})", f.mask, f.hits.len()), false),
+        };
+        rows.push((format!("screen.{i}"), kind, name, dirty));
+    }
+    let width = rows.iter().map(|(_, kind, _, _)| kind.chars().count()).max().unwrap_or(0);
+    let items = rows.into_iter().enumerate().map(|(index, (id, kind, name, dirty))| {
+        let hotkey = u32::try_from(index).ok().and_then(|i| char::from_digit(i, 36))
+            .map_or_else(|| " ".into(), |c| format!("&{}", c.to_ascii_uppercase()));
+        let marker = if dirty { '*' } else { ' ' };
+        let name = name.replace('&', "&&");
+        VItem::item(&id, &format!("{hotkey}  {kind:<width$} {marker} {name}"), "")
+    }).collect();
+    let mut menu = VMenu::new("screens", &msg("MScreensTitle"), items);
     menu.cursor = app.screens.current_index().map_or(0, |i| i + 1);
     menu
 }

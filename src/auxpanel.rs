@@ -332,6 +332,22 @@ impl PanelContent {
             None
         }
     }
+    pub(crate) fn screen_name(&self) -> String {
+        if let Some(viewer) = self.viewer() {
+            return viewer.path.display().to_string();
+        }
+        let Some(source) = &self.source else { return String::new() };
+        if source.view == PanelView::Quick {
+            if let Some(path) = &source.path {
+                return path.display().to_string();
+            }
+            if let Some((name, _)) = &source.item {
+                return format!("{} / {name}", source.location);
+            }
+        }
+        source.location.clone()
+    }
+
     pub(crate) fn quick_title(&self) -> String {
         let name = self
             .source
