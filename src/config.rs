@@ -127,7 +127,10 @@ pub struct Config {
     pub(crate) new_folder_history_dirty: [bool; 2],
     #[serde(skip)]
     pub(crate) live_history_db: Option<PathBuf>,
+    #[serde(default, skip_serializing)]
     pub history_cmd: Vec<String>,
+    #[serde(skip)]
+    inactive_command_history: Vec<String>,
     pub history_folder: Vec<PathBuf>,
     pub history_view: Vec<PathBuf>,
     pub shortcuts: Vec<Option<PathBuf>>,
@@ -2009,6 +2012,7 @@ impl Default for Config {
             new_folder_history_dirty: [false; 2],
             live_history_db: None,
             history_cmd: Vec::new(),
+            inactive_command_history: Vec::new(),
             history_folder: Vec::new(),
             history_view: Vec::new(),
             shortcuts: vec![None; 10],
@@ -2068,6 +2072,14 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     cfg.right_sort_flags = cfg.left_sort_flags;
     if let Some(db) = db {
         cfg.read_system(db);
+        let migrated = db.migrate_command_history();
+        if !cfg.system.save_history {
+            cfg.history_cmd.clear();
+        } else if migrated.is_ok() {
+            if let Ok(names) = db.command_history() {
+                cfg.history_cmd = names;
+            }
+        }
         cfg.read_mkdir(db);
         cfg.multi_copy = db.get_bool("System", "MultiCopy", false);
         cfg.read_panel(db);
@@ -2142,14 +2154,31 @@ fn load_document(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config 
         }
     }
     if let Some((text, cfg)) = document_from_path(path) {
-        let _ = db.set_string(
-            crate::configdb::SCAFFOLD_KEY,
-            crate::configdb::DOCUMENT_NAME,
-            &text,
-        );
+        // Even an older, partial scaffold document may contain saved commands.
+        // Import it before the fallback document replaces that row.
+        if db.migrate_command_history().is_ok() {
+            let _ = db.set_string(
+                crate::configdb::SCAFFOLD_KEY, crate::configdb::DOCUMENT_NAME, &text,
+            );
+        }
         return cfg;
     }
     Config::default()
+}
+
+/// Keep unrelated keys from other scaffold versions. Command history in a
+/// standalone JSON backup can only come from that file, never the live list.
+fn setup_document(cfg: &Config, previous: Option<String>, keep_disk_history: bool) -> Result<String, String> {
+    let mut document = serde_json::to_value(cfg).map_err(|err| err.to_string())?;
+    if let Some(serde_json::Value::Object(old)) = previous.as_deref().and_then(|s| serde_json::from_str(s).ok()) {
+        let fields = document.as_object_mut().expect("config serializes as an object");
+        for (key, value) in old {
+            if key != "history_cmd" || keep_disk_history {
+                fields.entry(key).or_insert(value);
+            }
+        }
+    }
+    serde_json::to_string_pretty(&document).map_err(|err| err.to_string())
 }
 
 fn save_with(
@@ -2157,7 +2186,18 @@ fn save_with(
     path: &Path,
     cfg: &Config,
 ) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(cfg).map_err(|err| err.to_string())?;
+    let previous = if let Some(db) = db {
+        // Retry any failed migration before overwriting the legacy list.
+        db.migrate_command_history().map_err(|err| err.to_string())?;
+        db.get_string(crate::configdb::SCAFFOLD_KEY, crate::configdb::DOCUMENT_NAME)
+    } else {
+        match crate::platform::fs::read_bytes(path) {
+            Ok(bytes) => String::from_utf8(bytes).ok(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.to_string()),
+        }
+    };
+    let text = setup_document(cfg, previous, db.is_none())?;
     if let Some(db) = db {
         let imported = db
             .get_string(crate::configdb::IMPORT_KEY, crate::configdb::IMPORT_NAME)
@@ -2542,6 +2582,24 @@ impl Config {
         db.set_i64(VIEWER_KEY, "DefaultCodePage", self.viewer.default_code_page)?;
         db.set_i64(EDITOR_KEY, "DefaultCodePage", self.editor.default_code_page)?;
         Ok(())
+    }
+
+    pub(crate) fn remember_command(&mut self, line: &str, cwd: &Path) -> std::io::Result<()> {
+        if line.trim().is_empty() { return Ok(()); }
+        self.history_cmd.retain(|previous| !previous.eq_ignore_ascii_case(line));
+        self.history_cmd.insert(0, line.to_owned());
+        self.history_cmd.truncate(crate::configdb::command_history::LIMIT);
+        if self.system.save_history {
+            if let Some(path) = &self.live_history_db {
+                crate::configdb::ConfigDb::open_at(path)?.add_command(line, &crate::platform::path::display(cwd))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn switch_command_history(&mut self, persisted: Option<Vec<String>>) {
+        std::mem::swap(&mut self.history_cmd, &mut self.inactive_command_history);
+        if let Some(names) = persisted { self.history_cmd = names; }
     }
 
     pub fn push_history(list: &mut Vec<String>, value: String, cap: usize) {
@@ -3285,6 +3343,117 @@ mod tests {
         assert_eq!(loaded.color_scheme, Config::default().color_scheme);
         assert_eq!(db.get_string(IMPORT_KEY, IMPORT_NAME), None);
         assert_eq!(db.get_string(SCAFFOLD_KEY, DOCUMENT_NAME), None);
+    }
+
+    #[test]
+    fn legacy_command_history_migrates_once_atomically_and_preserves_backup_and_locks() {
+        let scratch = Scratch::new("command-migration");
+        let path = scratch.0.join("config.json");
+        let database = scratch.0.join("far.db");
+        let db = ConfigDb::open_at(&database).unwrap();
+        let inspect = rusqlite::Connection::open(&database).unwrap();
+        let mut doc = serde_json::to_value(Config::default()).unwrap();
+        doc["history_cmd"] = serde_json::json!(["Seed", "recent", "RECENT", "older"]);
+        doc["foreign"] = serde_json::json!({"preserve":true});
+        let original = doc.to_string();
+        std::fs::write(&path, &original).unwrap();
+        db.set_string(SCAFFOLD_KEY, DOCUMENT_NAME, &original).unwrap();
+        inspect.execute_batch("INSERT INTO history VALUES
+          (1,0,'',0,1,'seed',500,'','','/native'),
+          (2,3,'NewFolder',0,0,'older',501,'','',''),
+          (3,0,'different-key',0,0,'older',502,'','',''),
+          (4,0,'',1,1,'older',503,'guid','file','data');
+          CREATE TRIGGER injected BEFORE INSERT ON history WHEN NEW.name='older'
+          BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
+        assert!(db.migrate_command_history().is_err());
+        assert_eq!(db.command_history().unwrap(),["seed"]);
+        assert_eq!(db.get_string(SCAFFOLD_KEY,DOCUMENT_NAME).unwrap(), original);
+        inspect.execute_batch("DROP TRIGGER injected").unwrap();
+        let loaded = load_with(Some(&db), &path);
+        assert_eq!(loaded.history_cmd, ["seed","recent","older"]);
+        let migrated: serde_json::Value = serde_json::from_str(&db.get_string(SCAFFOLD_KEY,DOCUMENT_NAME).unwrap()).unwrap();
+        assert!(migrated.get("history_cmd").is_none());
+        assert_eq!(migrated["foreign"],doc["foreign"]);
+        save_with(Some(&db), &path, &loaded).unwrap();
+        let after_save: serde_json::Value = serde_json::from_str(&db.get_string(SCAFFOLD_KEY,DOCUMENT_NAME).unwrap()).unwrap();
+        assert_eq!(after_save["foreign"],doc["foreign"],"autosave must retain other scaffold fields");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        db.add_command("SEED","/updated").unwrap();
+        let (lock, data, ticks): (i64,String,i64) = inspect.query_row(
+            "SELECT lock,data,time FROM history WHERE name='SEED'",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!((lock,data),(1,"/updated".into()));
+        assert!(ticks>116_444_736_000_000_000);
+        assert_eq!(inspect.query_row("SELECT COUNT(*) FROM history WHERE id IN (2,3,4)",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        inspect.execute("DELETE FROM history WHERE kind=0 AND key='' AND type=0 AND name='older'",[]).unwrap();
+        db.set_string(SCAFFOLD_KEY,DOCUMENT_NAME,&original).unwrap();
+        db.migrate_command_history().unwrap();
+        assert_eq!(db.command_history().unwrap(),["SEED","recent"]);
+    }
+
+    #[test]
+    fn save_history_switches_isolated_lists_and_setup_never_serializes_private_commands() {
+        use crate::keys::{Input, Key, BaseKey};
+        let scratch=Scratch::new("command-toggle");
+        let file=scratch.0.join("far.db"); let path=scratch.0.join("config.json");
+        let db=ConfigDb::open_at(&file).unwrap();
+        db.add_command("saved","/original").unwrap();
+        let mut app=crate::App::fresh(scratch.0.clone(),scratch.0.clone());
+        app.config=load_with(Some(&db), &path);
+        app.config.live_history_db=Some(file);
+        fn toggle(app: &mut crate::App) {
+            crate::actions::run_menu(app,"opt.system");
+            for _ in 0..4 { crate::input::on_input(app, Input::Key(Key::plain(BaseKey::Tab))); }
+            for key in [BaseKey::Char(' '),BaseKey::Enter] { crate::input::on_input(app, Input::Key(Key::plain(key))); }
+        }
+        assert_eq!(app.config.history_cmd,["saved"]);
+        toggle(&mut app);
+        assert!(!app.config.system.save_history);
+        assert!(app.config.history_cmd.is_empty());
+        app.cmdline.text="private fixture".into(); crate::actions::execute_cmdline(&mut app);
+        assert_eq!(app.config.history_cmd,["private fixture"]);
+        assert_eq!(db.command_history().unwrap(),["saved"]);
+        save_with(Some(&db),&path,&app.config).unwrap();
+        assert!(!db.get_string(SCAFFOLD_KEY,DOCUMENT_NAME).unwrap().contains("private fixture"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("private fixture"));
+        assert!(load_with(Some(&db),&path).history_cmd.is_empty());
+        toggle(&mut app);
+        assert!(app.config.system.save_history);
+        assert_eq!(app.config.history_cmd,["saved"]);
+        toggle(&mut app); assert_eq!(app.config.history_cmd,["private fixture"]);
+        toggle(&mut app); assert_eq!(load_with(Some(&db), &path).history_cmd,["saved"]);
+    }
+
+    #[test]
+    fn standalone_setup_save_keeps_pre_migration_disk_history_and_excludes_session_commands() {
+        let scratch=Scratch::new("command-fallback");
+        let path=scratch.0.join("config.json");
+        let mut doc=serde_json::to_value(Config::default()).unwrap();
+        doc["history_cmd"]=serde_json::json!(["previously saved"]);
+        std::fs::write(&path,doc.to_string()).unwrap();
+        let mut cfg=load_with(None,&path);
+        cfg.system.save_history=false;
+        cfg.remember_command("private fixture",&scratch.0).unwrap();
+        save_with(None,&path,&cfg).unwrap();
+        let saved:serde_json::Value=serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["history_cmd"],doc["history_cmd"]);
+        assert!(!saved.to_string().contains("private fixture"));
+    }
+
+    #[test]
+    fn submitted_command_uses_far_history_even_without_setup_autosave() {
+        let scratch = Scratch::new("submitted-command");
+        let file = scratch.0.join("far.db");
+        let _ = ConfigDb::open_at(&file).unwrap();
+        let mut app = crate::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.live_history_db = Some(file.clone());
+        app.cmdline.text = "echo first".into();
+        crate::actions::execute_cmdline(&mut app);
+        let db = rusqlite::Connection::open(file).unwrap();
+        let row: Option<(String,String)> = rusqlite::OptionalExtension::optional(db.query_row(
+            "SELECT name,data FROM history WHERE kind=0 AND key='' AND type=0 AND guid='' AND file=''", [],
+            |r| Ok((r.get(0)?,r.get(1)?))
+        )).unwrap();
+        assert_eq!(row,Some(("echo first".into(),scratch.0.display().to_string())));
     }
 
     #[test]

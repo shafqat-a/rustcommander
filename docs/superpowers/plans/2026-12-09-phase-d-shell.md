@@ -23,3 +23,11 @@ At `705de6e`, 14 of the 468 Phase D rows are checked, including four TreeList me
 - F6 dirty-editor transitions landed in `8ccad13`. Ctrl+F10 locates the current file in its panel and keeps the editor accessible through the screen list at `8081aeb`.
 
 Tree mouse navigation, other Tree operations, remaining FilePanels input cases and shared menu behavior still require method-level review. The earlier table records the initial integration checkpoint.
+
+## Command history and System.SaveHistory
+
+Submitting a command records the line before the shell runs, independently of setup autosave. The Far row uses kind 0, an empty key, type 0, an empty plugin GUID and file, the command as `name`, and the execution directory as `data`. `time` is the submission time in 100-nanosecond ticks since 1601. The active list shows the newest 64 normal commands. Resubmitting a name uses SQLite NOCASE matching, preserves a locked entry, updates the spelling and directory, and places it first. Other history kinds, keys and plugin records remain independent.
+
+Disabling Save commands history switches to a session-only list. Re-enabling restores the persistent list and toggling off again restores that process's private list. Restarting clears private entries. Setup serialization never includes newly submitted commands. An existing standalone JSON history stays available for migration when SQLite is unavailable.
+
+The first migration inserts legacy scaffold commands behind native rows, removes the old field and records completion in one transaction. A pre-existing native match keeps its metadata. The imported config.json backup remains intact. Tests cover concurrent duplicate submissions, lock and directory handling, rollback, repeated import, setup saves, and mode changes through the System dialog. Far's third SaveHistory state, expiry and history-menu record management remain separate work.

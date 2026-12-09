@@ -1,0 +1,166 @@
+//! Far HISTORYTYPE_CMD records. The command's directory is the data field.
+use super::{io_err, ConfigDb, DOCUMENT_NAME, IMPORT_KEY, SCAFFOLD_KEY};
+use rusqlite::{params, Transaction, TransactionBehavior};
+use std::io;
+
+pub(crate) const LIMIT: usize = 64;
+const MIGRATED: &str = "ScaffoldCommandHistoryImported";
+// Far's command line adds HR_DEFAULT, with no plugin guid or plugin file.
+const COMMAND_SCOPE: &str = "kind=0 AND key='' AND type=0 AND guid='' AND file=''";
+const INSERT: &str = "INSERT INTO history(kind,key,type,lock,name,time,guid,file,data)
+                      VALUES(0,'',0,?1,?2,?3,'','',?4)";
+
+impl ConfigDb {
+    pub(crate) fn command_history(&self) -> io::Result<Vec<String>> {
+        let mut query = self
+            .conn
+            .prepare(&format!(
+            "SELECT name FROM history WHERE {COMMAND_SCOPE} ORDER BY time DESC,id DESC LIMIT ?1"
+        ))
+            .map_err(io_err)?;
+        let rows = query
+            .query_map([LIMIT as i64], |row| row.get(0))
+            .map_err(io_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io_err)
+    }
+
+    pub(crate) fn add_command(&self, name: &str, directory: &str) -> io::Result<()> {
+        if name.trim().is_empty() {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(io_err)?;
+        let same = format!("{COMMAND_SCOPE} AND name=?1 COLLATE NOCASE");
+        let lock: i64 = tx
+            .query_row(
+                &format!("SELECT COALESCE(MAX(lock),0) FROM history WHERE {same}"),
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(io_err)?;
+        let newest: Option<i64> = tx
+            .query_row(
+                &format!("SELECT MAX(time) FROM history WHERE {COMMAND_SCOPE}"),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(io_err)?;
+        let ticks = super::history_ticks().max(newest.unwrap_or(0).saturating_add(1));
+        tx.execute(&format!("DELETE FROM history WHERE {same}"), [name])
+            .map_err(io_err)?;
+        tx.execute(INSERT, params![lock, name, ticks, directory])
+            .map_err(io_err)?;
+        tx.commit().map_err(io_err)
+    }
+
+    pub(crate) fn migrate_command_history(&self) -> io::Result<()> {
+        // Re-read the authoritative document after taking the writer lock. Another
+        // process may already have imported it or inserted a more recent command.
+        let legacy_document = || -> io::Result<Option<serde_json::Value>> {
+            let stored = self
+                .raw_value(SCAFFOLD_KEY, DOCUMENT_NAME)
+                .map_err(io_err)?;
+            let Some(raw) = stored.and_then(super::string_value) else {
+                return Ok(None);
+            };
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+            Ok(parsed.filter(|doc| doc.get("history_cmd").is_some()))
+        };
+        if legacy_document()?.is_none() {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(io_err)?;
+        if let Some(mut doc) = legacy_document()? {
+            let value = doc.as_object_mut().unwrap().remove("history_cmd").unwrap();
+            let names: Vec<String> = serde_json::from_value(value)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let migrated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM general_config WHERE key=?1 AND name=?2 AND value='1')",
+                [IMPORT_KEY,MIGRATED],|row| row.get(0)).map_err(io_err)?;
+            if !migrated {
+                let oldest: Option<i64> = tx
+                    .query_row(
+                        &format!("SELECT MIN(time) FROM history WHERE {COMMAND_SCOPE}"),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(io_err)?;
+                let mut ticks = oldest.unwrap_or_else(super::history_ticks);
+                // The scaffold list is newest first. Existing native rows retain their lock,
+                // spelling, timestamp and directory, ahead of the imported records.
+                let mut insert = tx
+                    .prepare(&format!(
+                        "INSERT INTO history(kind,key,type,lock,name,time,guid,file,data)
+                    SELECT 0,'',0,0,?1,?2,'','','' WHERE NOT EXISTS(
+                        SELECT 1 FROM history WHERE {COMMAND_SCOPE} AND name=?1 COLLATE NOCASE)"
+                    ))
+                    .map_err(io_err)?;
+                for name in names {
+                    if !name.trim().is_empty() {
+                        ticks = ticks.saturating_sub(1);
+                        insert.execute(params![name, ticks]).map_err(io_err)?;
+                    }
+                }
+                self.set_string(IMPORT_KEY, MIGRATED, "1")?;
+            }
+            self.set_string(SCAFFOLD_KEY, DOCUMENT_NAME, &doc.to_string())?;
+        }
+        tx.commit().map_err(io_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn concurrent_command_submissions_keep_one_locked_record_with_its_writers_directory() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let file = crate::platform::env::temp_dir().join(format!(
+            "rc-concurrent-history-{}-{stamp}.db",
+            std::process::id()
+        ));
+        let db = ConfigDb::open_at(&file).unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO history VALUES
+            (1,0,'',0,1,'echo JOB',100,'','','/initial'),
+            (2,0,'',0,0,'Echo Job',101,'','','/duplicate')",
+            )
+            .unwrap();
+        let gate = Arc::new(Barrier::new(2));
+        std::thread::scope(|scope| {
+            for (cmd, dir) in [("echo job", "/one"), ("ECHO JOB", "/two")] {
+                let gate = gate.clone();
+                let file = &file;
+                scope.spawn(move || {
+                    let db = ConfigDb::open_at(file).unwrap();
+                    gate.wait();
+                    db.add_command(cmd, dir).unwrap();
+                });
+            }
+        });
+        let rows: i64 = db
+            .conn
+            .query_row("SELECT count(*) FROM history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let (name, dir, lock): (String, String, i64) = db
+            .conn
+            .query_row("SELECT name,data,lock FROM history", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert!(matches!(
+            (name.as_str(), dir.as_str(), lock),
+            ("echo job", "/one", 1) | ("ECHO JOB", "/two", 1)
+        ));
+        drop(db);
+        std::fs::remove_file(file).unwrap();
+    }
+}

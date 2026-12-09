@@ -22,9 +22,12 @@ impl CmdLine {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.reset_history_navigation();
+        self.clear_mark();
+    }
+    pub(crate) fn reset_history_navigation(&mut self) {
         self.history_pos = None;
         self.history_draft.clear();
-        self.clear_mark();
     }
     pub fn step_history(&mut self, entries: &[String], older: bool) {
         if entries.is_empty() {

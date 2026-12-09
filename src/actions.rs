@@ -2389,11 +2389,11 @@ pub fn execute_cmdline(app: &mut App) {
         run_current_or_insert(app);
         return;
     }
-    Config::push_history(&mut app.config.history_cmd, line.clone(), 64);
-    app.shell = Some(ShellCmd {
-        line,
-        cwd: app.work_dir(),
-    });
+    let cwd = app.work_dir();
+    if let Err(error) = app.config.remember_command(&line, &cwd) {
+        warn(app, "Command history", &error.to_string());
+    }
+    app.shell = Some(ShellCmd { line, cwd });
     app.cmdline.clear();
 }
 
@@ -2819,12 +2819,26 @@ fn system_settings(app: &mut App) {
 fn apply_system_settings(app: &mut App, result: crate::dialog::DialogResult) {
     let mut system = app.config.system.clone();
     system.apply_dialog(&result.checks, result.combos[0]);
-    let written = crate::configdb::ConfigDb::open().and_then(|db| {
-        db.atomic(|| system.save_dialog(&db))
-    });
-    if let Err(err) = written {
-        warn(app, &crate::lang::msg("MConfigSystemTitle"), &err.to_string());
-        return;
+    let switching = system.save_history != app.config.system.save_history;
+    let profile = app.config.live_history_db.as_deref();
+    let db = profile.map_or_else(crate::configdb::ConfigDb::open, crate::configdb::ConfigDb::open_at);
+    let written = db.and_then(|db| db.atomic(|| {
+        let history = if switching && system.save_history && profile.is_some() {
+            Some(db.command_history()?)
+        } else { None };
+        system.save_dialog(&db)?;
+        Ok(history)
+    }));
+    match written {
+        Err(err) => {
+            warn(app, &crate::lang::msg("MConfigSystemTitle"), &err.to_string());
+            return;
+        }
+        Ok(history) if switching => {
+            app.config.switch_command_history(history);
+            app.cmdline.reset_history_navigation();
+        }
+        Ok(_) => {}
     }
     let order = system.text_order();
     if order != app.config.system.text_order() {

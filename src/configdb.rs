@@ -1,5 +1,7 @@
 //! `far.db` tables used by the options dialogs. JSON is imported once.
 
+pub(crate) mod command_history;
+
 use std::io;
 use std::path::Path;
 
@@ -63,11 +65,7 @@ impl ConfigDb {
     }
 
     pub fn save_dialog_history(&self, key: &str, name: &str) -> io::Result<()> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        // Far history stores 100-nanosecond ticks since 1601.
-        let ticks = (now.as_nanos() / 100) as i64 + 116_444_736_000_000_000;
+        let ticks = history_ticks();
         let tx = self.conn.unchecked_transaction().map_err(io_err)?;
         let updated = tx
             .execute(
@@ -388,6 +386,12 @@ fn scaffold_text(value: &serde_json::Value) -> Option<String> {
         serde_json::Value::String(text) => Some(text.clone()),
         _ => None,
     }
+}
+
+// Far stores 100-nanosecond ticks since 1601.
+fn history_ticks() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now.as_nanos() / 100) as i64 + 116_444_736_000_000_000
 }
 
 fn io_err(err: rusqlite::Error) -> io::Error {
