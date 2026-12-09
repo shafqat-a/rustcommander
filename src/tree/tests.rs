@@ -87,14 +87,20 @@ fn folder_picker_changes_only_on_accept_and_writes_copy_destination() {
     let Some(Modal::Dialog(form)) = app.modal.last() else {
         panic!("missing copy dialog")
     };
-    assert_eq!(Path::new(form.first_edit_text().unwrap()), right.0.join("alpha"));
+    assert_eq!(
+        Path::new(form.first_edit_text().unwrap()),
+        right.0.join("alpha")
+    );
     f10(&mut app, false, true);
     key(&mut app, BaseKey::Down);
     key(&mut app, BaseKey::Enter);
     let Some(Modal::Dialog(form)) = app.modal.last() else {
         panic!("missing copy dialog")
     };
-    assert_eq!(Path::new(form.first_edit_text().unwrap()), right.0.join("alpha/nested"));
+    assert_eq!(
+        Path::new(form.first_edit_text().unwrap()),
+        right.0.join("alpha/nested")
+    );
     key(&mut app, BaseKey::Esc);
     f10(&mut app, true, false);
     key(&mut app, BaseKey::Down);
@@ -908,4 +914,76 @@ fn tree_copy_refuses_a_nested_mount_without_touching_the_destination() {
         b"mounted"
     );
     assert!(!app.modal.is_empty());
+}
+
+#[test]
+fn nested_picker_retains_tree_source_until_outer_keyboard_or_mouse_cancel() {
+    use crate::keys::{Mouse, MouseButton, MouseKind};
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let (left, right, mut app) = scratch();
+    app.config.use_mouse = true;
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::Down);
+    for method in ["escape", "button", "mouse"] {
+        key(&mut app, BaseKey::F(5));
+        assert!(matches!(app.modal.last(), Some(Modal::Dialog(_))));
+        key(&mut app, BaseKey::F(10));
+        assert!(
+            matches!(app.modal.last(),Some(Modal::Folder(p)) if p.tree.current().unwrap().path==right.0.join("alpha"))
+        );
+        key(&mut app, BaseKey::Esc);
+        assert_eq!(
+            app.pending_tree_target.as_ref().unwrap().entry.info.path,
+            right.0.join("alpha")
+        );
+        match method {
+            "escape" => key(&mut app, BaseKey::Esc),
+            "button" => {
+                key(&mut app, BaseKey::BackTab);
+                key(&mut app, BaseKey::Enter);
+            }
+            _ => {
+                let area = Rect::new(0, 0, app.cols, app.rows);
+                let mut buf = Buffer::empty(area);
+                crate::draw::render(&app, area, &mut buf);
+                let (x, y) = (0..app.rows)
+                    .find_map(|y| {
+                        let line = (0..app.cols)
+                            .map(|x| buf[(x, y)].symbol())
+                            .collect::<String>();
+                        let col = line.find("Cancel")?;
+                        Some((line[..col].chars().count() as u16, y))
+                    })
+                    .unwrap();
+                for kind in [
+                    MouseKind::Down(MouseButton::Left),
+                    MouseKind::Up(MouseButton::Left),
+                ] {
+                    input::on_input(
+                        &mut app,
+                        Input::Mouse(Mouse {
+                            x,
+                            y,
+                            kind,
+                            ctrl: false,
+                            alt: false,
+                            shift: false,
+                        }),
+                    );
+                }
+            }
+        }
+        assert!(app.modal.is_empty(), "{method}");
+        assert!(
+            app.pending_tree_target.is_none(),
+            "{method} left a stale transfer target"
+        );
+        assert!(app.job.is_none());
+        f10(&mut app, true, false);
+        assert!(
+            matches!(app.modal.last(),Some(Modal::Folder(p)) if p.tree.current().unwrap().path==left.0)
+        );
+        key(&mut app, BaseKey::Esc);
+    }
 }

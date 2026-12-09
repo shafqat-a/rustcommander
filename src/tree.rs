@@ -729,7 +729,11 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
                 let Some(first) = crate::mkdir::names(text, multi).pop_front() else {
                     return true;
                 };
-                let base = app.pending_tree_target.as_ref().map(|t| t.entry.info.path.clone()).unwrap_or_else(|| app.work_dir());
+                let base = app
+                    .pending_tree_target
+                    .as_ref()
+                    .map(|t| t.entry.info.path.clone())
+                    .unwrap_or_else(|| app.work_dir());
                 PickerRoot::Free(path::parse_user(&base, &first))
             } else if key.alt {
                 PickerRoot::Passive

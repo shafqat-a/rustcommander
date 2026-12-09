@@ -45,6 +45,12 @@ pub fn on_input(app: &mut App, input: Input) {
     crate::auxpanel::refresh(app);
 }
 
+fn pop_cancelled_modal(app: &mut App) {
+    if matches!(app.modal.pop(),Some(Modal::Dialog(d)) if matches!(d.id.as_str(), "copy" | "move")) {
+        app.pending_tree_target = None;
+    }
+}
+
 fn on_key(app: &mut App, key: Key) {
     if key.base == BaseKey::ModifierReleasedShift {
         app.left.files.end_shift_selection();
@@ -97,9 +103,6 @@ fn on_key(app: &mut App, key: Key) {
                 crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
             }
             WidgetOut::Cancel => {
-                if matches!(app.modal.last(),Some(Modal::Form(form)) if matches!(form.id.as_str(),"copy"|"move")) {
-                    app.pending_tree_target = None;
-                }
                 if matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "mkdir.error") {
                     app.modal.pop();
                     crate::mkdir::resume(app, 3);
@@ -115,7 +118,7 @@ fn on_key(app: &mut App, key: Key) {
                 }
                 let overwrite =
                     matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "overwrite");
-                app.modal.pop();
+                pop_cancelled_modal(app);
                 if overwrite {
                     if let Some(Job::Transfer(t)) = app.job.as_mut() {
                         jobs::resolve_conflict(t, jobs::OverwriteChoice::Cancel);
@@ -909,9 +912,7 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
             WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {
                 crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
             }
-            WidgetOut::Cancel => {
-                app.modal.pop();
-            }
+            WidgetOut::Cancel => pop_cancelled_modal(app),
             WidgetOut::Done(done) => {
                 app.modal.pop();
                 actions::on_done(app, done);
