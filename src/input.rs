@@ -1802,4 +1802,33 @@ mod history_activation_tests {
             assert!(app.screens.is_empty() && app.shell.is_none());
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_history_opens_raw_names_in_viewer_or_editor_and_passive_panel() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = crate::platform::fs::TestScratchDir::new();
+        let other = crate::platform::fs::TestScratchDir::new();
+        let folder = other.0.join(std::ffi::OsStr::from_bytes(b"raw-\xff"));
+        let file = folder.join("entry");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&file, b"remembered").unwrap();
+        let mut app = App::fresh(dir.0.clone(), other.0.clone());
+        app.config.history_folder.push(folder.clone());
+        app.config.history_view.push(file.clone());
+        key(&mut app, BaseKey::F(12), false, true);
+        on_input(&mut app, Input::Key(Key { base: BaseKey::Enter, ctrl: true, alt: false, shift: true }));
+        assert_eq!(app.active, SideId::Left);
+        assert!(matches!(&app.right.files.place, crate::filelist::Place::Dir(path) if path == &folder));
+        for shortcut in [BaseKey::F(3), BaseKey::F(4)] {
+            key(&mut app, BaseKey::F(11), false, true);
+            key(&mut app, shortcut, false, false);
+            match app.screens.last() {
+                Some(Screen::Viewer(v)) if shortcut == BaseKey::F(3) => assert_eq!(v.path, file),
+                Some(Screen::Editor(e)) if shortcut == BaseKey::F(4) => assert_eq!(e.path, file),
+                _ => panic!("history key did not open its document"),
+            };
+            key(&mut app, BaseKey::F(10), false, false);
+        }
+    }
 }

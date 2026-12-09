@@ -82,12 +82,24 @@ impl VMenu {
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        let path_action = match (self.id.as_str(), key.ctrl, key.shift, key.alt, key.base) {
+            ("history.folder", true, true, false, BaseKey::Enter) => Some(HistoryPathAction::PassiveFolder),
+            ("history.folder", false, true, false, BaseKey::Enter) => Some(HistoryPathAction::FolderWithoutHistory),
+            ("history.view", false, true, false, BaseKey::Enter) => Some(HistoryPathAction::ViewWithoutHistory),
+            ("history.view", false, false, false, BaseKey::F(3)) => Some(HistoryPathAction::View),
+            ("history.view", false, false, false, BaseKey::F(4)) => Some(HistoryPathAction::Edit),
+            _ => None,
+        };
+        if let Some(action) = path_action {
+            return self.items.get(self.cursor).and_then(|item| item.id.parse().ok())
+                .map_or(WidgetOut::Stay, |index| WidgetOut::Done(Done::HistoryPath(action, index)));
+        }
         if matches!(self.id.as_str(), "history.cmd" | "history.folder" | "history.view")
             && key.base == BaseKey::Enter && (key.ctrl || key.alt || key.shift)
         {
             if key.ctrl && !key.alt && !key.shift {
                 if let Some(item) = self.items.get(self.cursor).filter(|item| !item.disabled && !item.hidden) {
-                    return WidgetOut::Done(Done::HistoryDraft(item.id.clone()));
+                    return WidgetOut::Done(Done::HistoryDraft(strip_hotkey(&item.label)));
                 }
             }
             // Other Far modifiers select a different panel, window, or execution mode.
@@ -1106,8 +1118,14 @@ pub enum HighlightCmd {
     Down,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryPathAction {
+    Folder, PassiveFolder, FolderWithoutHistory, View, ViewWithoutHistory, Edit,
+}
+
 #[derive(Clone, Debug)]
 pub enum Done {
+    HistoryPath(HistoryPathAction, usize),
     HistoryDraft(String),
     Dialog(crate::dialog::DialogResult),
     Filter(crate::filtermenu::Command),

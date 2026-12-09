@@ -16,7 +16,7 @@ use crate::state::{App, PanelView, PendingDescription, Screen, ShellCmd, SideId}
 use crate::tree::TreePanel;
 use crate::viewer::Viewer;
 use crate::widgets::{
-    edit_field, Button, Done, Field, Form, HighlightCmd, Message, Modal, ModeCmd, VItem, VMenu,
+    edit_field, Button, Done, Field, Form, HighlightCmd, HistoryPathAction, Message, Modal, ModeCmd, VItem, VMenu,
 };
 
 pub fn menu_bar(app: &mut App) {
@@ -1379,6 +1379,7 @@ pub fn on_done(app: &mut App, done: Done) {
             app.last_menu = Some(id.clone());
             run_menu(app, &id);
         }
+        Done::HistoryPath(action, index) => open_history_path(app, action, index),
         Done::HistoryDraft(text) => {
             app.cmdline.clear();
             app.cmdline.insert(&text);
@@ -1418,6 +1419,31 @@ pub fn on_done(app: &mut App, done: Done) {
     }
 }
 
+
+fn open_history_path(app: &mut App, action: HistoryPathAction, index: usize) {
+    use HistoryPathAction::*;
+    let folder = matches!(action, Folder | PassiveFolder | FolderWithoutHistory);
+    let history = if folder { &app.config.history_folder } else { &app.config.history_view };
+    let Some(path) = history.get(index).cloned() else { return };
+    let available = if folder { fs::is_dir(&path) } else { fs::is_file(&path) };
+    if !available {
+        run_menu(app, if folder { "foldhs" } else { "viewhs" });
+        if let Some(Modal::List(menu)) = app.modal.last_mut() { menu.cursor = index; }
+        warn(app, "History", &format!("Cannot open {}", path.display()));
+        return;
+    }
+    match action {
+        Folder | FolderWithoutHistory => app.change_dir(path, action == Folder),
+        PassiveFolder => open_on_side(app, app.active.other(), path),
+        Edit => open_editor(app, &path),
+        View => open_viewer(app, &path),
+        ViewWithoutHistory => match configured_viewer(app, &path) {
+            Ok(viewer) => app.screens.push(Screen::Viewer(viewer)),
+            Err(error) => warn(app, "Viewer", &error),
+        },
+    }
+}
+
 fn on_pick(app: &mut App, menu: &str, item: &str) {
     match menu {
         "panel.info.sections" => {
@@ -1438,16 +1464,16 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             app.cmdline.insert(item);
             execute_cmdline(app);
         }
-        "history.folder" | "hotplug" => {
+        "history.folder" | "history.view" => {
+            if let Ok(index) = item.parse() {
+                let action = if menu == "history.folder" { HistoryPathAction::Folder } else { HistoryPathAction::View };
+                open_history_path(app, action, index);
+            }
+        }
+        "hotplug" => {
             let path = PathBuf::from(item);
             if fs::is_dir(&path) {
                 app.enter_dir(path);
-            }
-        }
-        "history.view" => {
-            let path = PathBuf::from(item);
-            if fs::exists(&path) {
-                open_viewer(app, &path);
             }
         }
         "screens" => screen_pick(app, item),

@@ -470,8 +470,12 @@ impl App {
     }
 
     pub fn enter_dir(&mut self, path: PathBuf) {
-        let path = if fs::is_dir(&path) { path } else { return };
-        self.push_folder_history(path.clone());
+        self.change_dir(path, true);
+    }
+
+    pub(crate) fn change_dir(&mut self, path: PathBuf, remember: bool) {
+        if !fs::is_dir(&path) { return; }
+        if remember { self.push_folder_history(path.clone()); }
         let side = self.active_side_mut();
         let opt = side.files.opt.clone();
         let mode = side.files.mode;

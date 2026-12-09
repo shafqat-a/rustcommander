@@ -282,7 +282,11 @@ pub fn history_menu(id: &str, title: &str, rows: &[String]) -> VMenu {
 
 pub fn path_menu(id: &str, title: &str, rows: &[std::path::PathBuf]) -> VMenu {
     let names: Vec<_> = rows.iter().map(|path| crate::platform::path::display(path)).collect();
-    history_menu(id, title, &names)
+    let mut menu = history_menu(id, title, &names);
+    for (index, item) in menu.items.iter_mut().filter(|item| !item.disabled).enumerate() {
+        item.id = index.to_string();
+    }
+    menu
 }
 
 fn panel_screen_name(side: &Side) -> String {
