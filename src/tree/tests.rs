@@ -1081,3 +1081,89 @@ fn tree_delete_mode_keys_preserve_config_and_use_native_jobs() {
         }
     }
 }
+
+fn pointer(app: &mut App, x: u16, y: u16, kind: crate::keys::MouseKind) {
+    input::on_input(
+        app,
+        Input::Mouse(crate::keys::Mouse {
+            x,
+            y,
+            kind,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }),
+    );
+}
+
+#[test]
+fn tree_right_and_double_left_activate_the_pointer_row() {
+    use crate::keys::{MouseButton::*, MouseKind::*};
+    for button in [Right, Left] {
+        let (_left, right, mut app) = scratch();
+        app.config.use_mouse = true;
+        actions::run_menu(&mut app, "left.tree");
+        wait(&mut app);
+        app.active = SideId::Right;
+        let r = crate::draw::layout(&app, ratatui::layout::Rect::new(0, 0, app.cols, app.rows))
+            .left
+            .unwrap();
+        let (x, y) = (r.x + 4, r.y + 2);
+        pointer(&mut app, x, y, Down(button));
+        if button == Left {
+            assert_eq!(fs_dir(&app.right.files), Some(right.0.clone()));
+            pointer(&mut app, x, y, Up(Left));
+            pointer(&mut app, x, y, Down(Left));
+        }
+        assert_eq!(app.active, SideId::Left);
+        assert_eq!(fs_dir(&app.right.files), Some(right.0.join("alpha")));
+        assert_eq!(app.left.view, PanelView::Tree);
+    }
+}
+
+#[test]
+fn folder_picker_mouse_accept_cancel_and_outside_mask_use_confirmed_row() {
+    use crate::keys::{MouseButton::*, MouseKind::*};
+    let (left, _right, mut app) = scratch();
+    fs::create_dir(&left.0.join("picked")).unwrap();
+    app.config.use_mouse = true;
+    for (mode, accept) in [
+        ("escape", false),
+        ("outside", true),
+        ("disabled", false),
+        ("double", true),
+    ] {
+        actions::open_on_side(&mut app, SideId::Left, left.0.clone());
+        f10(&mut app, true, false);
+        wait(&mut app);
+        let Some(Modal::Folder(p)) = app.modal.last() else {
+            unreachable!()
+        };
+        let r = p.rect(ratatui::layout::Rect::new(0, 0, app.cols, app.rows));
+        let (x, y) = (r.x + 4, r.y + 2);
+        pointer(&mut app, x, y, Down(Left));
+        pointer(&mut app, x, y, Up(Left));
+        match mode {
+            "double" => pointer(&mut app, x, y, Down(Left)),
+            "outside" => pointer(&mut app, 0, r.y, Down(Right)),
+            "escape" => pointer(&mut app, 0, r.y, Down(Left)),
+            _ => {
+                app.config.dialog.mouse_button = 0;
+                pointer(&mut app, 0, r.y, Down(Right));
+                assert!(matches!(app.modal.last(), Some(Modal::Folder(_))));
+                key(&mut app, BaseKey::Esc);
+                app.config.dialog.mouse_button = 3;
+            }
+        }
+        assert!(app.modal.is_empty(), "{mode}");
+        assert_eq!(
+            fs_dir(&app.left.files),
+            Some(if accept {
+                left.0.join("picked")
+            } else {
+                left.0.clone()
+            }),
+            "{mode}"
+        );
+    }
+}

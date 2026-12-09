@@ -16,7 +16,14 @@ use crate::widgets::{Modal, WidgetOut};
 
 pub fn on_input(app: &mut App, input: Input) {
     let editing = matches!(app.screens.last(),Some(Screen::Editor(_)));
-    if !matches!(input, Input::Mouse(_)) { app.pressed_keybar = None; }
+    if !matches!(input, Input::Mouse(_)) {
+        app.pressed_keybar = None;
+        app.left.tree.clear_click();
+        app.right.tree.clear_click();
+        if let Some(Modal::Folder(picker)) = app.modal.last_mut() {
+            picker.tree.clear_click();
+        }
+    }
     match input {
         Input::Resize(w, h) => {
             app.cols = w;
@@ -963,8 +970,8 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
                 if pressed == button && hit == key.f() {
                     on_key(app, key);
                 }
+                return;
             }
-            return;
         }
         MouseKind::Drag(_) if app.pressed_keybar.is_some() => return,
         _ => {}
@@ -1016,6 +1023,19 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         }
         return;
     }
+    for (side, bounds) in [(SideId::Left, regions.left), (SideId::Right, regions.right)] {
+        if app.side(side).view != PanelView::Tree {
+            continue;
+        }
+        if let Some(rect) = bounds.filter(|rect| in_rect(mouse, *rect)) {
+            if !matches!(mouse.kind, MouseKind::ScrollUp | MouseKind::ScrollDown) {
+                app.side_mut(side.other()).tree.clear_click();
+                crate::tree::panel_mouse(app, side, rect, mouse);
+                return;
+            }
+        }
+        app.side_mut(side).tree.clear_click();
+    }
     match mouse.kind {
         MouseKind::ScrollUp | MouseKind::ScrollDown if !app.left.visible && !app.right.visible => {
             history_step(app, mouse.kind == MouseKind::ScrollUp);
@@ -1042,12 +1062,6 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
 }
 
 fn click_panel(app: &mut App, rect: Rect, mouse: Mouse) {
-    if app.active_side().view == PanelView::Tree {
-        if mouse.x > rect.x && mouse.x < rect.right().saturating_sub(1) && mouse.y > rect.y && mouse.y < rect.bottom().saturating_sub(2) {
-            crate::tree::click_panel(app, (mouse.y - rect.y - 1) as usize, rect.height.saturating_sub(3) as usize);
-        }
-        return;
-    }
     if app.active_side().view != PanelView::Files {
         return;
     }

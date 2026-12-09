@@ -2,10 +2,10 @@
 
 mod cache;
 mod change;
-pub(crate) use change::{directory_created, record, Change, Writes};
+pub(crate) use change::{Change, Writes, directory_created, record};
 mod scan;
 use crate::filelist::Place;
-use crate::keys::{BaseKey, Key};
+use crate::keys::{BaseKey, Key, Mouse, MouseButton, MouseKind};
 use crate::platform::{fs, path};
 use crate::state::{App, PanelView, SideId};
 use crate::widgets::Modal;
@@ -36,6 +36,14 @@ impl Row {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Click {
+    time: std::time::Instant,
+    at: (u16, u16),
+    path: PathBuf,
+    released: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TreePanel {
     root: PathBuf,
@@ -48,6 +56,7 @@ pub struct TreePanel {
     min_count: usize,
     work: scan::Work,
     indexed: bool,
+    last_click: Option<Click>,
     pending_changes: Vec<Change>,
     persist_scan: bool,
     pub notice: Option<String>,
@@ -546,14 +555,77 @@ pub(crate) fn scroll_panel(app: &mut App, delta: isize, height: usize) {
         activate(app, height);
     }
 }
-pub(crate) fn click_panel(app: &mut App, row: usize, height: usize) {
-    let tree = &mut app.active_side_mut().tree;
-    tree.ensure(height);
-    let index = tree.scroll + row;
-    if index < tree.rows.len() {
-        let moved = tree.cursor != index;
-        tree.cursor = index;
-        if moved && app.config.tree.auto_change_folder && app.cmdline.is_empty() {
+impl TreePanel {
+    pub(crate) fn clear_click(&mut self) {
+        self.last_click = None;
+    }
+
+    /// Returns whether the pointer changed the row and completed a double-left click.
+    fn point(&mut self, row: usize, mouse: Mouse, height: usize) -> Option<(bool, bool)> {
+        self.ensure(height);
+        let last = self.rows.len().checked_sub(1)?;
+        let index = (self.scroll + row).min(last);
+        let at = (mouse.x, mouse.y);
+        let path = &self.rows[index].path;
+        match mouse.kind {
+            MouseKind::Up(MouseButton::Left) => {
+                if let Some(click) = &mut self.last_click {
+                    click.released = click.at == at && click.path == *path;
+                }
+                return None;
+            }
+            MouseKind::Down(MouseButton::Left | MouseButton::Right) => {}
+            MouseKind::Moved if self.last_click.as_ref().is_some_and(|c| c.at == at) => {
+                return None;
+            }
+            _ => {
+                self.clear_click();
+                return None;
+            }
+        }
+        let double = mouse.kind == MouseKind::Down(MouseButton::Left)
+            && self.last_click.take().is_some_and(|click| {
+                click.released
+                    && click.at == at
+                    && click.path == *path
+                    && click.time.elapsed() <= std::time::Duration::from_millis(500)
+            });
+        self.last_click =
+            (mouse.kind == MouseKind::Down(MouseButton::Left) && !double).then(|| Click {
+                time: std::time::Instant::now(),
+                at,
+                path: path.clone(),
+                released: false,
+            });
+        let changed = self.cursor != index;
+        self.cursor = index;
+        Some((changed, double))
+    }
+}
+
+pub(crate) fn panel_mouse(app: &mut App, side: SideId, rect: ratatui::layout::Rect, mouse: Mouse) {
+    let height = rect.height.saturating_sub(3) as usize;
+    let down = matches!(
+        mouse.kind,
+        MouseKind::Down(MouseButton::Left | MouseButton::Right)
+    );
+    if down {
+        app.active = side;
+    }
+    if mouse.x <= rect.x
+        || mouse.x >= rect.right().saturating_sub(1)
+        || mouse.y <= rect.y
+        || mouse.y >= rect.bottom().saturating_sub(2)
+    {
+        app.side_mut(side).tree.clear_click();
+        return;
+    }
+    let row = (mouse.y - rect.y - 1) as usize;
+    if let Some((changed, double)) = app.side_mut(side).tree.point(row, mouse, height) {
+        if double
+            || mouse.kind == MouseKind::Down(MouseButton::Right)
+            || (changed && app.config.tree.auto_change_folder && app.cmdline.is_empty())
+        {
             activate(app, height);
         }
     }
@@ -624,19 +696,39 @@ pub(crate) fn picker_mouse(app: &mut App, mouse: crate::keys::Mouse) -> bool {
     };
     let rect = picker.rect(ratatui::layout::Rect::new(0, 0, app.cols, app.rows));
     let height = picker.height(app.rows);
+    if !rect.contains((mouse.x, mouse.y).into()) {
+        let key = match mouse.kind {
+            MouseKind::Down(MouseButton::Left) if app.config.dialog.mouse_button & 1 != 0 => {
+                Some(BaseKey::Esc)
+            }
+            MouseKind::Down(MouseButton::Right) if app.config.dialog.mouse_button & 2 != 0 => {
+                Some(BaseKey::Enter)
+            }
+            _ => None,
+        };
+        picker.tree.clear_click();
+        if let Some(key) = key {
+            modal_key(app, Key::plain(key));
+        }
+        return true;
+    }
     if mouse.x <= rect.x
         || mouse.x >= rect.right().saturating_sub(1)
         || mouse.y <= rect.y
         || mouse.y >= rect.bottom().saturating_sub(2)
     {
+        picker.tree.clear_click();
         return true;
     }
     match mouse.kind {
-        MouseKind::Down(MouseButton::Left) => {
-            let index = picker.tree.scroll + (mouse.y - rect.y - 1) as usize;
-            if index < picker.tree.rows.len() {
-                picker.tree.cursor = index;
+        MouseKind::Down(_) | MouseKind::Up(_) | MouseKind::Moved | MouseKind::Drag(_) => {
+            let row = (mouse.y - rect.y - 1) as usize;
+            if let Some((_, double)) = picker.tree.point(row, mouse, height) {
                 picker.search.clear();
+                picker.pending_find = None;
+                if double {
+                    modal_key(app, Key::plain(BaseKey::Enter));
+                }
             }
         }
         MouseKind::ScrollDown | MouseKind::ScrollUp => {
@@ -648,7 +740,6 @@ pub(crate) fn picker_mouse(app: &mut App, mouse: crate::keys::Mouse) -> bool {
             picker.tree.ensure(height);
             picker.search.clear();
         }
-        _ => {}
     }
     true
 }
