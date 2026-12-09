@@ -162,7 +162,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
                 interf::fill(buf, rect, pal.dialog);
                 interf::box_single(buf, rect, pal.menu_box);
                 interf::title_on_top(buf, rect, "Find folder", pal.menu_title);
-                draw_tree_rows(&picker.tree, rect, buf, &pal);
+                draw_tree_rows(&picker.tree, rect, buf, &pal, app.config.panel.scrollbar);
                 if rect.height >= 3 && picker.tree.status().is_none() {
                     interf::put_clip(buf, rect.x+1, rect.bottom()-2, rect.width.saturating_sub(2), &picker.search, pal.dialog);
                 }
@@ -213,7 +213,7 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
             pal,
         ),
         PanelView::Info | PanelView::Quick => draw_auxiliary(side, rect, buf, pal, app.config.panel.show_bytes),
-        PanelView::Tree => draw_tree(side, rect, buf, pal),
+        PanelView::Tree => draw_tree_rows(&side.tree, rect, buf, pal, app.config.panel.scrollbar),
         PanelView::Procs => draw_procs(side, rect, buf, pal),
     }
 }
@@ -429,11 +429,27 @@ fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette, show
     paint_lines(&lines, rect, 0, buf, pal.panel);
 }
 
-fn draw_tree(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
-    draw_tree_rows(&side.tree, rect, buf, pal);
-}
-
-fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, pal: &Palette) {
+fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, pal: &Palette, scrollbar: bool) {
+    let height = rect.height.saturating_sub(3) as usize;
+    let count = tree.rows.len();
+    if scrollbar && rect.width > 1 && height >= 2 && count > height {
+        let track = height - 2;
+        let thumb = (height * track).div_ceil(count).clamp(1, track.max(1));
+        let limit = count - height;
+        let start = tree.scroll.min(limit) * track.saturating_sub(thumb) / limit;
+        for row in 0..height {
+            let glyph = if row == 0 {
+                "▲"
+            } else if row + 1 == height {
+                "▼"
+            } else if (start..start + thumb).contains(&(row - 1)) {
+                "█"
+            } else {
+                "░"
+            };
+            interf::put_clip(buf, rect.right() - 1, rect.y + 1 + row as u16, 1, glyph, pal.panel_box);
+        }
+    }
     if rect.height >= 3 {
         if let Some(status) = tree.status() {
             interf::put_clip(buf, rect.x + 1, rect.bottom() - 2, rect.width.saturating_sub(2), &status, pal.panel);

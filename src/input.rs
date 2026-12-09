@@ -921,6 +921,13 @@ fn paste(app: &mut App, text: &str) {
 }
 
 fn on_mouse(app: &mut App, mouse: Mouse) {
+    if matches!(mouse.kind, MouseKind::Up(_)) {
+        app.left.tree.release_arrow();
+        app.right.tree.release_arrow();
+        if let Some(Modal::Folder(picker)) = app.modal.last_mut() {
+            picker.tree.release_arrow();
+        }
+    }
     let area = Rect {
         x: 0,
         y: 0,
@@ -1050,6 +1057,11 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
     match mouse.kind {
         MouseKind::ScrollUp | MouseKind::ScrollDown if !app.left.visible && !app.right.visible => {
             history_step(app, mouse.kind == MouseKind::ScrollUp);
+        }
+        MouseKind::ScrollUp | MouseKind::ScrollDown if app.active_side().view == PanelView::Tree => {
+            let height = if app.active == SideId::Left { regions.left } else { regions.right }
+                .map_or(1, |rect| rect.height.saturating_sub(3) as usize);
+            app.active_side_mut().tree.wheel(mouse, height);
         }
         MouseKind::ScrollUp => move_panel(app, -3, panel_page(app)),
         MouseKind::ScrollDown => move_panel(app, 3, panel_page(app)),

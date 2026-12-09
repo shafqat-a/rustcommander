@@ -2,7 +2,7 @@
 
 mod cache;
 mod change;
-pub(crate) use change::{Change, Writes, directory_created, record};
+pub(crate) use change::{directory_created, record, Change, Writes};
 mod scan;
 use crate::filelist::Place;
 use crate::keys::{BaseKey, Key, Mouse, MouseButton, MouseKind};
@@ -57,6 +57,7 @@ pub struct TreePanel {
     work: scan::Work,
     indexed: bool,
     last_click: Option<Click>,
+    held_arrow: Option<(isize, std::time::Instant)>,
     pending_changes: Vec<Change>,
     persist_scan: bool,
     pub notice: Option<String>,
@@ -556,8 +557,107 @@ pub(crate) fn scroll_panel(app: &mut App, delta: isize, height: usize) {
     }
 }
 impl TreePanel {
+    pub(crate) fn release_arrow(&mut self) {
+        self.held_arrow = None;
+    }
+
     pub(crate) fn clear_click(&mut self) {
         self.last_click = None;
+        self.held_arrow = None;
+    }
+
+    pub(crate) fn wheel(&mut self, mouse: Mouse, height: usize) {
+        self.clear_click();
+        let count = if mouse.alt { 1 } else { 3 };
+        let delta = if mouse.kind == MouseKind::ScrollUp {
+            -count
+        } else {
+            count
+        };
+        self.move_by(delta);
+        self.scroll = self.scroll.saturating_add_signed(delta);
+        self.ensure(height);
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
+    }
+
+    fn hold_step(&mut self, height: usize) -> bool {
+        let Some((delta, next)) = self.held_arrow.as_mut() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if now < *next {
+            return false;
+        }
+        *next = now + std::time::Duration::from_millis(80);
+        let delta = *delta;
+        let old = self.cursor;
+        self.move_by(delta);
+        self.ensure(height);
+        self.cursor != old
+    }
+
+    /// Returns whether an arrow or panel edge moved the cursor. A trough click only positions it.
+    fn scroll_control(
+        &mut self,
+        rect: ratatui::layout::Rect,
+        mouse: Mouse,
+        scrollbar: bool,
+        picker: bool,
+    ) -> Option<bool> {
+        let height = rect.height.saturating_sub(3) as usize;
+        let left = matches!(
+            mouse.kind,
+            MouseKind::Down(MouseButton::Left) | MouseKind::Drag(MouseButton::Left)
+        );
+        let right = matches!(
+            mouse.kind,
+            MouseKind::Down(MouseButton::Right) | MouseKind::Drag(MouseButton::Right)
+        );
+        if !left && !right {
+            self.held_arrow = None;
+            return None;
+        }
+        let top = rect.y + 1;
+        let bottom = rect.bottom().saturating_sub(3);
+        let delta = if left
+            && scrollbar
+            && mouse.x == rect.right() - 1
+            && height >= 2
+            && (top..=bottom).contains(&mouse.y)
+        {
+            if mouse.y == top {
+                -1
+            } else if mouse.y == bottom {
+                1
+            } else {
+                self.clear_click();
+                self.cursor =
+                    self.rows.len().saturating_sub(1) * usize::from(mouse.y - top) / (height - 2);
+                self.ensure(height);
+                return Some(false);
+            }
+        } else if !picker && mouse.y == rect.y {
+            -1
+        } else if mouse.y >= rect.bottom().saturating_sub(2) && !picker {
+            1
+        } else {
+            self.held_arrow = None;
+            return None;
+        };
+        let old = self.cursor;
+        if self
+            .held_arrow
+            .is_none_or(|(direction, _)| direction != delta)
+        {
+            self.clear_click();
+            self.move_by(delta);
+            self.ensure(height);
+            self.held_arrow = Some((
+                delta,
+                std::time::Instant::now() + std::time::Duration::from_millis(350),
+            ));
+        }
+        Some(self.cursor != old)
     }
 
     /// Returns whether the pointer changed the row and completed a double-left click.
@@ -611,6 +711,17 @@ pub(crate) fn panel_mouse(app: &mut App, side: SideId, rect: ratatui::layout::Re
     );
     if down {
         app.active = side;
+    }
+    let scrollbar = app.config.panel.scrollbar;
+    if let Some(moved) = app
+        .side_mut(side)
+        .tree
+        .scroll_control(rect, mouse, scrollbar, false)
+    {
+        if moved && app.config.tree.auto_change_folder && app.cmdline.is_empty() {
+            activate(app, height);
+        }
+        return;
     }
     if mouse.x <= rect.x
         || mouse.x >= rect.right().saturating_sub(1)
@@ -712,6 +823,15 @@ pub(crate) fn picker_mouse(app: &mut App, mouse: crate::keys::Mouse) -> bool {
         }
         return true;
     }
+    if picker
+        .tree
+        .scroll_control(rect, mouse, app.config.panel.scrollbar, true)
+        .is_some()
+    {
+        picker.search.clear();
+        picker.pending_find = None;
+        return true;
+    }
     if mouse.x <= rect.x
         || mouse.x >= rect.right().saturating_sub(1)
         || mouse.y <= rect.y
@@ -732,12 +852,8 @@ pub(crate) fn picker_mouse(app: &mut App, mouse: crate::keys::Mouse) -> bool {
             }
         }
         MouseKind::ScrollDown | MouseKind::ScrollUp => {
-            picker.tree.move_by(if mouse.kind == MouseKind::ScrollDown {
-                3
-            } else {
-                -3
-            });
-            picker.tree.ensure(height);
+            picker.tree.wheel(mouse, height);
+            picker.pending_find = None;
             picker.search.clear();
         }
     }
@@ -944,6 +1060,18 @@ pub fn poll(app: &mut App) -> bool {
     }
     let mut busy = !app.tree_writes.tasks.is_empty();
     let height = app.rows.saturating_sub(5) as usize;
+    let active = app.active;
+    if app.modal.is_empty()
+        && app.screens.is_empty()
+        && app.side(active).view == PanelView::Tree
+        && app.side(active).visible
+    {
+        let moved = app.side_mut(active).tree.hold_step(height);
+        busy |= app.side(active).tree.held_arrow.is_some();
+        if moved && app.config.tree.auto_change_folder && app.cmdline.is_empty() {
+            activate(app, height);
+        }
+    }
     for side in [&mut app.left, &mut app.right] {
         if side.view == PanelView::Tree && side.visible {
             if side.tree.work.0.is_some() {
@@ -957,6 +1085,8 @@ pub fn poll(app: &mut App) -> bool {
     for modal in &mut app.modal {
         if let Modal::Folder(picker) = modal {
             let height = picker.height(app.rows);
+            picker.tree.hold_step(height);
+            busy |= picker.tree.held_arrow.is_some();
             picker.tree.poll(height);
             if picker.tree.indexed && !picker.tree.scanning() {
                 if let Some((text, direction, next)) = picker.pending_find.take() {

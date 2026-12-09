@@ -1167,3 +1167,116 @@ fn folder_picker_mouse_accept_cancel_and_outside_mask_use_confirmed_row() {
         );
     }
 }
+
+#[test]
+fn tree_wheel_tracks_viewport_and_alt_steps_without_changing_peer() {
+    use crate::keys::{Mouse, MouseKind};
+    let (_left, right, mut app) = scratch();
+    for i in 0..48 {
+        fs::create_dir(&right.0.join(format!("wheel-{i:02}"))).unwrap();
+    }
+    app.config.use_mouse = true;
+    app.config.tree.auto_change_folder = true;
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    let r = crate::draw::layout(&app, ratatui::layout::Rect::new(0, 0, app.cols, app.rows))
+        .left
+        .unwrap();
+    for (alt, expected) in [(false, 3), (true, 4)] {
+        input::on_input(
+            &mut app,
+            Input::Mouse(Mouse {
+                kind: MouseKind::ScrollDown,
+                x: r.x + 3,
+                y: r.y + 2,
+                ctrl: false,
+                alt,
+                shift: false,
+            }),
+        );
+        assert_eq!(
+            (app.left.tree.cursor, app.left.tree.scroll),
+            (expected, expected)
+        );
+        assert_eq!(fs_dir(&app.right.files), Some(right.0.clone()));
+    }
+}
+
+#[test]
+fn tree_scrollbar_mouse_and_picker_arrows_follow_visible_geometry() {
+    use crate::keys::{MouseButton, MouseKind};
+    let (left, right, mut app) = scratch();
+    for dir in [&left.0, &right.0] {
+        for i in 0..48 {
+            fs::create_dir(&dir.join(format!("scroll-{i:02}"))).unwrap();
+        }
+    }
+    app.config.use_mouse = true;
+    app.config.panel.scrollbar = true;
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
+    let rect = crate::draw::layout(&app, area).left.unwrap();
+    let x = rect.right() - 1;
+    pointer(
+        &mut app,
+        x,
+        rect.bottom() - 3,
+        MouseKind::Down(MouseButton::Left),
+    );
+    assert_eq!(app.left.tree.cursor, 1);
+    pointer(
+        &mut app,
+        x,
+        rect.bottom() - 3,
+        MouseKind::Up(MouseButton::Left),
+    );
+    pointer(&mut app, x, rect.y + 1, MouseKind::Down(MouseButton::Left));
+    assert_eq!(app.left.tree.cursor, 0);
+    pointer(&mut app, x, rect.y + 1, MouseKind::Up(MouseButton::Left));
+    pointer(
+        &mut app,
+        x,
+        rect.bottom() - 4,
+        MouseKind::Down(MouseButton::Left),
+    );
+    assert_eq!(app.left.tree.cursor, app.left.tree.rows.len() - 1);
+    pointer(
+        &mut app,
+        x,
+        rect.bottom() - 4,
+        MouseKind::Up(MouseButton::Left),
+    );
+    app.active = SideId::Right;
+    f10(&mut app, true, false);
+    let Some(Modal::Folder(p)) = app.modal.last() else {
+        panic!("picker")
+    };
+    let rect = p.rect(area);
+    pointer(
+        &mut app,
+        rect.right() - 1,
+        rect.bottom() - 3,
+        MouseKind::Down(MouseButton::Left),
+    );
+    assert!(matches!(app.modal.last(),Some(Modal::Folder(p)) if p.tree.cursor==1));
+}
+
+#[test]
+fn held_tree_arrow_repeats_and_releasing_over_keybar_stops_it() {
+    use crate::keys::{MouseButton::Left, MouseKind::*};
+    let (_left, _right, mut app) = scratch();
+    app.config.use_mouse = true;
+    app.config.panel.scrollbar = true;
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    let layout = crate::draw::layout(&app, ratatui::layout::Rect::new(0, 0, app.cols, app.rows));
+    let r = layout.left.unwrap();
+    pointer(&mut app, r.right() - 1, r.bottom() - 3, Down(Left));
+    assert_eq!(app.left.tree.cursor, 1);
+    app.left.tree.held_arrow.as_mut().unwrap().1 = std::time::Instant::now();
+    crate::tree::poll(&mut app);
+    assert_eq!(app.left.tree.cursor, 2);
+    pointer(&mut app, 4, layout.keybar.unwrap().y, Up(Left));
+    assert!(app.left.tree.held_arrow.is_none());
+}
