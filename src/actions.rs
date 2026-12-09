@@ -1397,6 +1397,24 @@ pub fn on_done(app: &mut App, done: Done) {
         Done::Dialog(result) if matches!(result.id.as_str(), "copy" | "move") => {
             on_form(app, &result.id, &result.texts, &result.checks, &[])
         }
+        Done::Dialog(result) if result.id == "transfer.rename" => {
+            if let Some(Job::Transfer(t)) = app.job.as_mut() {
+                match jobs::rename_conflict(t, &result.texts[0], result.checks[0]) {
+                    Err(err) => warn(app, "Rename", &err),
+                    Ok(()) if app.config.dialog.edit_history => {
+                        if let Some(db) = app
+                            .config
+                            .live_history_db
+                            .as_ref()
+                            .and_then(|p| crate::configdb::ConfigDb::open_at(p).ok())
+                        {
+                            let _ = db.save_dialog_history("CopyAskOverwrite", &result.texts[0]);
+                        }
+                    }
+                    Ok(()) => {}
+                }
+            }
+        }
         Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
         Done::Dialog(result) if result.id == "opt.system" => apply_system_settings(app, result),
         Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
@@ -1745,6 +1763,23 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
             }
         }
         "overwrite" => {
+            if button == 4 {
+                if let Some(Job::Transfer(t)) = &app.job {
+                    if let Some(name) = jobs::rename_suggestion(t) {
+                        use crate::lang::msg;
+                        let mut d = crate::dialog::DialogBuilder::new(
+                            "transfer.rename",
+                            &msg("MCopyRenameTitle"),
+                            76,
+                        );
+                        d.edit(&msg("MCopyRenameText"), &platform::path::display(&name));
+                        d.checkbox(&msg("MCopyRememberChoice"), false);
+                        d.ok_cancel();
+                        app.modal.push(Modal::Dialog(d.build()));
+                    }
+                }
+                return;
+            }
             let choice = match button {
                 0 => OverwriteChoice::Overwrite,
                 1 => OverwriteChoice::All,
@@ -2399,25 +2434,32 @@ pub fn execute_cmdline(app: &mut App) {
 
 pub fn poll_job_prompt(app: &mut App) {
     let need = matches!(&app.job, Some(Job::Transfer(t)) if t.paused.is_some());
-    let already = app
-        .modal
-        .iter()
-        .any(|m| matches!(m, Modal::Ask(a) if a.id == "overwrite"));
-    if need && !already {
-        let name = match &app.job {
-            Some(Job::Transfer(t)) => t
-                .paused
-                .as_ref()
-                .map(|c| c.dst.display().to_string())
-                .unwrap_or_default(),
-            _ => String::new(),
+    if need && app.modal.is_empty() {
+        let Some(Job::Transfer(t)) = &app.job else {
+            return;
         };
+        let Some(conflict) = &t.paused else {
+            return;
+        };
+        let label = |id| crate::interf::strip_hotkey(&crate::lang::msg(id));
+        let lines = vec![
+            format!("{}: {}", label("MCopySource"), conflict.src.display()),
+            format!("{}: {}", label("MCopyDest"), conflict.dst.display()),
+            "Overwrite it?".into(),
+        ];
         ask(
             app,
             "overwrite",
             "Overwrite",
-            vec![format!("{name} exists."), "Overwrite it?".into()],
-            &["&Overwrite", "&All", "&Skip", "S&kip all", "&Cancel"],
+            lines,
+            &[
+                "&Overwrite",
+                "&All",
+                "&Skip",
+                "S&kip all",
+                &crate::lang::msg("MCopyRename"),
+                "&Cancel",
+            ],
             true,
         );
     }

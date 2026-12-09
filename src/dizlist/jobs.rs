@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 struct Record {
     name: String,
     short_name: String,
-    target_name: Option<String>,
+    destination: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -19,7 +19,6 @@ pub(crate) struct DescriptionUpdates {
     settings: DizSettings,
     source_dir: PathBuf,
     source: Result<DizList, String>,
-    destination_dir: Option<PathBuf>,
     remove_source: bool,
     planned: HashMap<SelectionItem, Record>,
     completed: Vec<Record>,
@@ -44,7 +43,6 @@ impl DescriptionUpdates {
             settings,
             source_dir: dir.clone(),
             source,
-            destination_dir: None,
             remove_source,
             planned: HashMap::new(),
             completed: Vec::new(),
@@ -60,20 +58,23 @@ impl DescriptionUpdates {
                 return;
             }
         }
-        let target_name = destination.and_then(|dst| {
-            self.destination_dir = dst.parent().map(Path::to_owned);
-            dst.file_name().map(|s| s.to_string_lossy().into_owned())
-        });
         self.planned.insert(
             entry.selection_item(),
             Record {
                 name: entry.info.name.clone(),
                 short_name: entry.info.alt_name.clone(),
-                target_name,
+                destination: destination.map(Path::to_owned),
             },
         );
     }
 
+    pub(crate) fn retarget(&mut self, item: SelectionItem, src: &Path, dst: &Path) {
+        if let Some(record) = self.planned.get_mut(&item) {
+            if self.source_dir.join(&record.name) == src {
+                record.destination = Some(dst.to_owned());
+            }
+        }
+    }
     pub(crate) fn complete(&mut self, item: SelectionItem) {
         if let Some(record) = self.planned.remove(&item) {
             self.completed.push(record);
@@ -89,12 +90,18 @@ impl DescriptionUpdates {
             .source
             .as_ref()
             .map_err(|err| io::Error::other(err.clone()))?;
-        if let Some(dir) = &self.destination_dir {
+        while let Some(dir) = self
+            .completed
+            .iter()
+            .filter_map(|r| r.destination.as_deref()?.parent())
+            .next()
+            .map(Path::to_owned)
+        {
             let mut dest = DizList::new();
-            dest.read(dir, None, &self.settings, true)?;
+            dest.read(&dir, None, &self.settings, true)?;
             let rename_in_place = self.remove_source
-                && (dir == &self.source_dir
-                    || fs::get_long_path_name(dir)? == fs::get_long_path_name(&self.source_dir)?);
+                && (dir == self.source_dir
+                    || fs::get_long_path_name(&dir)? == fs::get_long_path_name(&self.source_dir)?);
             if rename_in_place {
                 // The new long name can be the old record's short-name alias.
                 for record in &self.completed {
@@ -102,19 +109,30 @@ impl DescriptionUpdates {
                 }
             }
             for record in &self.completed {
-                let Some(name) = &record.target_name else {
+                let Some(path) = record
+                    .destination
+                    .as_ref()
+                    .filter(|p| p.parent() == Some(&dir))
+                else {
                     continue;
                 };
-                let short = fs::short_dos_name(name);
-                source.copy_diz(&record.name, &record.short_name, name, &short, &mut dest);
+                let Some(name) = path.file_name().map(|s| s.to_string_lossy()) else {
+                    continue;
+                };
+                let short = fs::short_dos_name(&name);
+                source.copy_diz(&record.name, &record.short_name, &name, &short, &mut dest);
             }
-            if let Some(path) = flush_or_confirm(&mut dest, dir, &self.settings, confirmed_path)? {
+            if let Some(path) = flush_or_confirm(&mut dest, &dir, &self.settings, confirmed_path)? {
                 return Ok(Some(path));
             }
             if rename_in_place {
                 self.remove_source = false;
             }
-            self.destination_dir = None;
+            for record in &mut self.completed {
+                if record.destination.as_deref().and_then(Path::parent) == Some(&dir) {
+                    record.destination = None;
+                }
+            }
         }
         if self.remove_source {
             let mut current = DizList::new();

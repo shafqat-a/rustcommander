@@ -165,6 +165,7 @@ pub(crate) fn transfer_file_entry(
 
 #[derive(Clone, Debug)]
 pub(crate) struct Source {
+    follow: bool,
     path: PathBuf,
     original: std::fs::Metadata,
 }
@@ -178,10 +179,22 @@ impl Source {
         Ok(Self {
             path: path.into(),
             original: std::fs::symlink_metadata(path)?,
+            follow: false,
+        })
+    }
+    pub(crate) fn capture_followed(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            path: path.into(),
+            original: std::fs::metadata(path)?,
+            follow: true,
         })
     }
     pub(crate) fn check(&self, contents: bool) -> io::Result<()> {
-        let now = std::fs::symlink_metadata(&self.path)?;
+        let now = if self.follow {
+            std::fs::metadata(&self.path)?
+        } else {
+            std::fs::symlink_metadata(&self.path)?
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

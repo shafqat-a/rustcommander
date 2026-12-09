@@ -129,6 +129,8 @@ pub struct Transfer {
     pub dest_hint: String,
     /// Overwrite the next existing file, then go back to asking.
     once: bool,
+    conflict_source: Vec<fs_move::Source>,
+    rename_directory: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +247,8 @@ pub fn plan_transfer(
         paused: None,
         dest_hint: crate::platform::path::display(&dest),
         once: false,
+        conflict_source: vec![],
+        rename_directory: None,
         root_boundaries,
         skipped_in_item: false,
         skip_count: 0,
@@ -332,6 +336,8 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         paused: None,
         dest_hint: archive_path.display().to_string(),
         once: false,
+        conflict_source: vec![],
+        rename_directory: None,
         root_boundaries: Vec::new(),
         skipped_in_item: false,
         skip_count: 0,
@@ -651,7 +657,14 @@ fn step_transfer(t: &mut Transfer) -> bool {
             }
             fail_transfer(t, result)
         }
-        Node::File { src, dst, moving } => {
+        Node::File {
+            src,
+            mut dst,
+            moving,
+        } => {
+            if let Err(e) = t.conflict_source.iter().try_for_each(|pin| pin.check(true)) {
+                return fail_transfer(t, Err(e));
+            }
             let source = match fs::metadata(&src) {
                 Ok(info) => info,
                 Err(err) => return fail_transfer(t, Err(err)),
@@ -664,6 +677,13 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 );
             }
             t.current = src.display().to_string();
+            if fs::exists(&dst) {
+                if let Some(dir) = &t.rename_directory {
+                    let next = suggest_rename(&dst, dir);
+                    retarget_description(t, &src, &next);
+                    dst = next;
+                }
+            }
             let exists = fs::exists(&dst);
             if exists && (moving || copy_link) && fs_move::replaces_source_or_link_target(&src, &dst) {
                 return fail_transfer(
@@ -674,6 +694,19 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 );
             }
             if exists && t.policy == Policy::Ask {
+                if t.conflict_source.is_empty() {
+                    let pins = (|| -> std::io::Result<_> {
+                        let mut pins = vec![fs_move::Source::capture(&src)?];
+                        if t.follow_links && source.is_symlink {
+                            pins.push(fs_move::Source::capture_followed(&src)?);
+                        }
+                        Ok(pins)
+                    })();
+                    match pins {
+                        Ok(pins) => t.conflict_source = pins,
+                        Err(err) => return fail_transfer(t, Err(err)),
+                    }
+                }
                 t.stack.push(Node::File {
                     src: src.clone(),
                     dst: dst.clone(),
@@ -698,8 +731,13 @@ fn step_transfer(t: &mut Transfer) -> bool {
                     t.files += 1;
                     t.bytes += bytes;
                 }
+                Err(e) if !exists && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    t.stack.push(Node::File { src, dst, moving });
+                    return false;
+                }
                 Err(e) => return fail_transfer(t, Err(e)),
             }
+            t.conflict_source.clear();
             if t.once {
                 t.policy = Policy::Ask;
                 t.once = false;
@@ -782,6 +820,60 @@ fn fail_transfer(t: &mut Transfer, result: std::io::Result<()>) -> bool {
     false
 }
 
+fn suggest_rename(original: &Path, directory: &Path) -> PathBuf {
+    let mut candidate = directory.join(original.file_name().unwrap_or_default());
+    let stem = original.file_stem().unwrap_or_default();
+    let extension = original.extension();
+    for n in 2u64.. {
+        if !fs::exists(&candidate) {
+            break;
+        }
+        let mut name = stem.to_os_string();
+        name.push(format!(" ({n})"));
+        if let Some(ext) = extension {
+            name.push(".");
+            name.push(ext);
+        }
+        candidate = directory.join(name);
+    }
+    candidate
+}
+fn retarget_description(t: &mut Transfer, src: &Path, dst: &Path) {
+    if let (Some(updates), Some(&(_, item))) = (&mut t.descriptions, t.root_boundaries.last()) {
+        updates.retarget(item, src, dst);
+    }
+}
+pub(crate) fn rename_suggestion(t: &Transfer) -> Option<PathBuf> {
+    let dst = &t.paused.as_ref()?.dst;
+    Some(suggest_rename(dst, dst.parent()?))
+}
+pub(crate) fn rename_conflict(t: &mut Transfer, input: &str, remember: bool) -> Result<(), String> {
+    let conflict = t.paused.as_ref().ok_or("No paused transfer")?;
+    let text = crate::mkdir::expand(input);
+    if text.is_empty() {
+        return Err("A new name is required".into());
+    }
+    let new_path = conflict
+        .dst
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join(crate::platform::path::typed_path(&text));
+    if new_path.file_name().is_none() || fs::is_directory(&new_path) {
+        return Err("The new name must identify a file".into());
+    }
+    let Some(Node::File { dst, .. }) = t.stack.last_mut() else {
+        return Err("No paused file".into());
+    };
+    *dst = new_path.clone();
+    let source = conflict.src.clone();
+    retarget_description(t, &source, &new_path);
+    if remember {
+        t.rename_directory = new_path.parent().map(Path::to_owned);
+    }
+    t.paused = None;
+    Ok(())
+}
+
 pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
     if t.paused.take().is_none() {
         return;
@@ -796,6 +888,7 @@ pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
             t.once = false;
         }
         OverwriteChoice::Skip | OverwriteChoice::SkipAll => {
+            t.conflict_source.clear();
             t.skipped_in_item = true;
             t.skip_count += 1;
             t.stack.pop();
