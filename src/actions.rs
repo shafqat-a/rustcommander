@@ -386,7 +386,13 @@ pub fn view(app: &mut App) {
     }
     if entry.inner.is_some() {
         if let Some(path) = materialize(&entry) {
-            open_viewer(app, &path);
+            match configured_viewer(app, &path) {
+                Ok(mut viewer) => {
+                    viewer.temporary_source = true;
+                    app.screens.push(Screen::Viewer(viewer));
+                }
+                Err(error) => warn(app, "Viewer", &error),
+            }
         }
         return;
     }
@@ -426,7 +432,13 @@ pub fn edit(app: &mut App, create: bool) {
     }
     if entry.inner.is_some() {
         if let Some(path) = materialize(&entry) {
-            open_editor(app, &path);
+            match configured_editor(app, &path) {
+                Ok(mut editor) => {
+                    editor.temporary_source = true;
+                    app.screens.push(Screen::Editor(editor));
+                }
+                Err(error) => warn(app, "Editor", &error),
+            }
         }
         return;
     }
@@ -459,9 +471,13 @@ pub(crate) fn switch_to_editor(app: &mut App) {
         warn(app, "Editor", "The file is missing or is not a regular file.");
         return;
     }
+    let temporary_source = viewer.temporary_source;
     let result = configured_editor(app, &viewer.path);
     match result {
-        Ok(editor) => *app.screens.last_mut().unwrap() = Screen::Editor(editor),
+        Ok(mut editor) => {
+            editor.temporary_source = temporary_source;
+            *app.screens.last_mut().unwrap() = Screen::Editor(editor);
+        }
         Err(error) => warn(app, "Editor", &error),
     }
 }
@@ -498,8 +514,10 @@ fn switch_to_viewer(app: &mut App, save: bool) {
         }
     }
     let path = editor.path.clone();
+    let temporary_source = editor.temporary_source;
     match configured_viewer(app, &path) {
-        Ok(viewer) => {
+        Ok(mut viewer) => {
+            viewer.temporary_source = temporary_source;
             *app.screens.last_mut().unwrap() = Screen::Viewer(viewer);
             if save { app.refresh_both(); }
         }

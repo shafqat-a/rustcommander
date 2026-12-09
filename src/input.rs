@@ -151,6 +151,18 @@ fn on_key(app: &mut App, key: Key) {
 
 fn screen_key(app: &mut App, key: Key) -> bool {
     // Returns false when the key should fall through. Most keys are consumed.
+    if key.base == BaseKey::F(10) && key.ctrl && !key.shift && !key.alt {
+        let path = match app.screens.last() {
+            Some(Screen::Editor(ed)) if !ed.temporary_source => Some(ed.path.clone()),
+            Some(Screen::Viewer(viewer)) if !viewer.temporary_source => Some(viewer.path.clone()),
+            Some(Screen::Editor(_) | Screen::Viewer(_)) => return true,
+            _ => None,
+        };
+        if let Some(path) = path {
+            app.go_to_file(&path);
+            return true;
+        }
+    }
     match key.base {
         BaseKey::F(12) if !key.ctrl && !key.alt && !key.shift => {
             app.modal.push(Modal::List(crate::menus::screen_menu(app)));
@@ -1588,6 +1600,73 @@ mod screen_switch_tests {
         press(&mut app, BaseKey::Enter);
         assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.dirty));
         assert!(!app.modal.is_empty());
+    }
+
+    #[test]
+    fn ctrl_f10_locates_open_file_on_existing_panel_without_losing_marks() {
+        let left = TestScratchDir::new();
+        let right = TestScratchDir::new();
+        for name in ["keep", "target"] { fs::write_bytes(&right.file(name), b"x").unwrap(); }
+        let mut app = App::fresh(left.0.clone(), right.0.clone());
+        app.right.files.select_mask("keep", true, false);
+        app.right.files.position_on("keep");
+        actions::edit_path(&mut app, &right.file("target"));
+        on_input(&mut app, Input::Paste("draft".into()));
+        let locate = Input::Key(Key { base: BaseKey::F(10), ctrl: true, alt: false, shift: false });
+        on_input(&mut app, locate.clone());
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.dirty));
+        assert_eq!(app.active, SideId::Right);
+        assert_eq!(app.right.files.current().unwrap().info.name, "target");
+        assert!(app.right.files.is_selected_name("keep"));
+        switch(&mut app, BaseKey::Home);
+        actions::open_viewer(&mut app, &right.file("target"));
+        app.right.files.position_on("keep");
+        on_input(&mut app, locate);
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(_))));
+        assert_eq!(app.right.files.current().unwrap().info.name, "target");
+        assert!(app.right.files.is_selected_name("keep"));
+    }
+
+    #[test]
+    fn ctrl_f10_avoids_temporary_paths_and_tracks_a_successful_save_as() {
+        let root = TestScratchDir::new();
+        let temporary = TestScratchDir::new();
+        let source = temporary.file("member");
+        let saved = root.file("saved-member");
+        fs::write_bytes(&source, b"member").unwrap();
+        fs::write_bytes(&root.file("other"), b"x").unwrap();
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        app.left.files.position_on("other");
+        actions::edit_path(&mut app, &source);
+        let Some(Screen::Editor(ed)) = app.screens.last_mut() else { panic!() };
+        ed.temporary_source = true;
+        let key = Input::Key(Key { base: BaseKey::F(10), ctrl: true, alt: false, shift: false });
+        on_input(&mut app, key.clone());
+        assert_eq!(app.left.files.current().unwrap().info.name, "other");
+        let Some(Screen::Editor(ed)) = app.screens.last_mut() else { panic!() };
+        assert!(ed.save_as(root.0.clone()).is_err());
+        assert_eq!(ed.path, source);
+        ed.save_as(saved).unwrap();
+        on_input(&mut app, key);
+        assert_eq!(app.left.files.current().unwrap().info.name, "saved-member");
+    }
+
+    #[test]
+    fn failed_editor_backup_preserves_original_and_editable_buffer() {
+        let root = TestScratchDir::new();
+        let path = root.file("notes");
+        let backup = root.file("notes.bak");
+        fs::write_bytes(&path, b"original").unwrap();
+        fs::hard_link(&path, &backup).unwrap();
+        let mut app = App::fresh(root.0.clone(), root.0.clone());
+        app.config.editor_backup = true;
+        actions::edit_path(&mut app, &path);
+        on_input(&mut app, Input::Paste("draft ".into()));
+        press(&mut app, BaseKey::F(2));
+        assert!(!app.modal.is_empty());
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.dirty));
+        assert_eq!(fs::read_bytes(&path).unwrap(), b"original");
+        assert_eq!(fs::read_bytes(&backup).unwrap(), b"original");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use crate::platform::fs;
 #[derive(Clone, Debug)]
 pub struct Editor {
     pub path: PathBuf,
+    pub(crate) temporary_source: bool,
     pub lines: Vec<String>,
     pub row: usize,
     pub col: usize,
@@ -63,6 +64,7 @@ impl Editor {
         };
         Ok(Self {
             path: path.to_path_buf(),
+            temporary_source: false,
             lines,
             row: 0,
             col: 0,
@@ -78,29 +80,33 @@ impl Editor {
         })
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
-        if self.backup && self.exists {
-            let bak = {
-                let mut p = self.path.as_os_str().to_owned();
-                p.push(".bak");
-                std::path::PathBuf::from(p)
-            };
-            if fs::exists(&self.path) {
-                let _ = fs::copy_file(&self.path, &bak, fs::CopyFlag::AllowOverwrite, None);
-            }
+    fn write_to(&self, path: &Path, exists: bool) -> Result<(), String> {
+        if self.backup && exists && fs::exists(path) {
+            let mut name = path.as_os_str().to_owned();
+            name.push(".bak");
+            fs::copy_file(path, &PathBuf::from(name), fs::CopyFlag::AllowOverwrite, None)
+                .map_err(|err| format!("Cannot create backup: {err}"))?;
         }
         let nl = if self.crlf { "\r\n" } else { "\n" };
-        let text = self.lines.join(nl);
-        fs::write_bytes(&self.path, text.as_bytes()).map_err(|e| e.to_string())?;
+        fs::write_bytes(path, self.lines.join(nl).as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        self.write_to(&self.path, self.exists)?;
         self.dirty = false;
         self.exists = true;
         Ok(())
     }
 
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
+        self.write_to(&path, fs::exists(&path))?;
+        if self.path != path {
+            self.temporary_source = false;
+        }
         self.path = path;
-        self.exists = fs::exists(&self.path);
-        self.save()
+        self.dirty = false;
+        self.exists = true;
+        Ok(())
     }
 
     pub fn on_key(&mut self, key: Key, rows: usize) -> EditorOut {

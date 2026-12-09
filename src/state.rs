@@ -433,6 +433,32 @@ impl App {
         }
     }
 
+    /// Position the panels behind an open document, retaining marks on an already open directory.
+    pub(crate) fn go_to_file(&mut self, path: &std::path::Path) {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return };
+        if dir.as_os_str().is_empty() || !fs::is_directory(dir) { return; }
+        let shows_dir = |panel: &Side| matches!(&panel.files.place, Place::Dir(p) if p == dir)
+            && panel.view == PanelView::Files;
+        if !shows_dir(self.active_side()) {
+            if shows_dir(self.side(self.active.other())) && self.side(self.active.other()).visible {
+                self.focus_other_panel();
+            } else {
+                self.enter_dir(dir.to_owned());
+            }
+        }
+        let files = &mut self.active_side_mut().files;
+        let position = |files: &FileList| files.view.iter().position(|&index|
+            !files.entries[index].is_up && files.entries[index].info.path.file_name() == Some(name));
+        if let Some(row) = position(files) {
+            files.cursor = row;
+        } else {
+            // A newly saved document may have appeared since this panel was read.
+            files.reload(None);
+            if let Some(row) = position(files) { files.cursor = row; }
+        }
+        crate::input::ensure_active_file_visible(self);
+    }
+
     pub fn enter_dir(&mut self, path: PathBuf) {
         let path = if fs::is_dir(&path) { path } else { return };
         self.push_folder_history(path.clone());
