@@ -810,3 +810,102 @@ fn partial_delete_updates_closed_volume_cache_and_preserves_prefix_neighbors() {
     );
     assert!(!fs::exists(&right.0.join("tree3.far")));
 }
+
+fn transfer_to(app: &mut App, destination: &str) {
+    key(app, BaseKey::End);
+    for _ in 0..app.other_dir().as_os_str().len() + 1 {
+        key(app, BaseKey::Backspace);
+    }
+    for c in destination.chars() {
+        key(app, BaseKey::Char(c));
+    }
+    key(app, BaseKey::Enter);
+}
+
+fn drain_jobs(app: &mut App) {
+    for _ in 0..256 {
+        if app.job.is_none() {
+            return;
+        }
+        let done = crate::jobs::step(app);
+        actions::finish_if_done(app, done);
+    }
+    panic!("job did not finish");
+}
+
+#[test]
+fn tree_copy_move_use_confirmed_cursor_and_keep_backing_panel_marks() {
+    let (left, right, mut app) = scratch();
+    fs::write_bytes(&left.0.join("marked"), b"untouched").unwrap();
+    fs::write_bytes(&right.0.join("alpha/nested/content"), b"from tree").unwrap();
+    app.refresh_both();
+    app.left.files.select_mask("marked", true, false);
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::Down);
+    assert_eq!(app.work_dir(), right.0.join("alpha"));
+    key(&mut app, BaseKey::F(5));
+    assert!(
+        !app.modal.is_empty(),
+        "F5 on a Tree directory opens the copy form"
+    );
+    key(&mut app, BaseKey::Esc);
+    assert!(app.job.is_none());
+    key(&mut app, BaseKey::F(5));
+    app.left.tree.move_by(1);
+    transfer_to(&mut app, left.0.to_str().unwrap());
+    drain_jobs(&mut app);
+    assert_eq!(
+        fs::read_bytes(&left.0.join("alpha/nested/content")).unwrap(),
+        b"from tree"
+    );
+    assert_eq!(app.left.files.selected_snapshot(), ["marked"]);
+    app.left.tree.move_by(-1);
+    key(&mut app, BaseKey::F(6));
+    transfer_to(&mut app, "../renamed");
+    drain_jobs(&mut app);
+    wait(&mut app);
+    assert!(!fs::exists(&right.0.join("alpha")));
+    assert_eq!(
+        fs::read_bytes(&right.0.join("renamed/nested/content")).unwrap(),
+        b"from tree"
+    );
+    assert_eq!(app.left.files.selected_snapshot(), ["marked"]);
+}
+
+#[test]
+fn tree_move_refuses_a_replaced_confirmation_source() {
+    let (left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::F(6));
+    assert!(!app.modal.is_empty());
+    fs::rename(&right.0.join("alpha"), &right.0.join("original")).unwrap();
+    fs::create_dir(&right.0.join("alpha/replacement")).unwrap();
+    transfer_to(&mut app, left.0.to_str().unwrap());
+    drain_jobs(&mut app);
+    assert!(fs::exists(&right.0.join("alpha/replacement")));
+    assert!(!fs::exists(&left.0.join("alpha")));
+    assert!(!app.modal.is_empty(), "report source change");
+}
+
+#[test]
+fn tree_copy_refuses_a_nested_mount_without_touching_the_destination() {
+    let (left, right, mut app) = scratch();
+    let mount = right.0.join("alpha/nested");
+    app.tree_mount_roots.as_mut().unwrap().push(mount.clone());
+    fs::write_bytes(&mount.join("protected"), b"mounted").unwrap();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::F(5));
+    transfer_to(&mut app, left.0.to_str().unwrap());
+    drain_jobs(&mut app);
+    assert!(!fs::exists(&left.0.join("alpha")));
+    assert_eq!(
+        fs::read_bytes(&mount.join("protected")).unwrap(),
+        b"mounted"
+    );
+    assert!(!app.modal.is_empty());
+}

@@ -105,6 +105,8 @@ enum Node {
 
 #[derive(Clone, Debug)]
 pub struct Transfer {
+    pub(crate) tree_target: Option<crate::tree::OperationTarget>,
+    tree_volume: Option<PathBuf>,
     pub(crate) descriptions: Option<DescriptionUpdates>,
     pub label: &'static str,
     pub moving: bool,
@@ -224,6 +226,8 @@ pub fn plan_transfer(
         push_entry(&mut stack, ent, &target, moving, follow_links)?;
     }
     Ok(Transfer {
+        tree_target: None,
+        tree_volume: None,
         descriptions: None,
         label: if moving { "Move" } else { "Copy" },
         moving,
@@ -308,6 +312,8 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         });
     }
     Transfer {
+        tree_target: None,
+        tree_volume: None,
         descriptions: None,
         label: "Add to archive",
         moving: false,
@@ -476,6 +482,13 @@ fn step_transfer(t: &mut Transfer) -> bool {
     if t.cancel {
         return true;
     }
+    if let Some(target) = t.tree_target.take() {
+        let mounts = t.mounts.get_or_insert_with(fs::tree_mount_roots);
+        if let Err(err) = target.validate(mounts, t.moving) {
+            return fail_transfer(t, Err(err));
+        }
+        t.tree_volume = Some(crate::tree::volume_root(&target.entry.info.path, mounts));
+    }
     let Some(node) = t.stack.pop() else {
         return true;
     };
@@ -493,6 +506,17 @@ fn step_transfer(t: &mut Transfer) -> bool {
             t.current = src.display().to_string();
             let result = (|| -> std::io::Result<()> {
                 let identity = fs::get_long_path_name(&src)?;
+                if let (Some(volume), Some(mounts)) = (&t.tree_volume, &t.mounts) {
+                    if crate::tree::volume_root(&identity, mounts) != *volume
+                        || mounts
+                            .iter()
+                            .any(|m| *m != identity && m.starts_with(&identity))
+                    {
+                        return Err(std::io::Error::other(
+                            "tree transfer would cross a mount boundary",
+                        ));
+                    }
+                }
                 let destination = fs_move::resolve_transfer_destination(&dst)?;
                 if destination.starts_with(&identity) {
                     return Err(std::io::Error::other(

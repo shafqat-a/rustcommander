@@ -513,6 +513,22 @@ enum RefreshKey {
 }
 
 impl Entry {
+    pub(crate) fn disk(info: FileInfo, original_position: usize, description: String) -> Self {
+        Self {
+            info,
+            id: new_item_id(),
+            selected: false,
+            prev_selected: false,
+            description,
+            is_up: false,
+            inner: None,
+            source: ItemSource::Disk,
+            provider: None,
+            original_position,
+            sort_group: DEFAULT_SORT_GROUP,
+        }
+    }
+
     fn refresh_key(&self) -> RefreshKey {
         if let Some(data) = &self.provider {
             return RefreshKey::Provided(data.key);
@@ -1516,19 +1532,7 @@ fn load_entries(
                     .get(&info.name, &info.alt_name, info.size as i64)
                     .unwrap_or_default()
                     .to_string();
-                entries.push(Entry {
-                    info,
-                    id: new_item_id(),
-                    selected: false,
-                    prev_selected: false,
-                    description,
-                    is_up: false,
-                    inner: None,
-                    source: ItemSource::Disk,
-                    provider: None,
-                    original_position: position,
-                    sort_group: DEFAULT_SORT_GROUP,
-                });
+                entries.push(Entry::disk(info, position, description));
             }
         }
         Place::Archive { path, prefix } => {

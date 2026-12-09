@@ -97,6 +97,9 @@ fn on_key(app: &mut App, key: Key) {
                 crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
             }
             WidgetOut::Cancel => {
+                if matches!(app.modal.last(),Some(Modal::Form(form)) if matches!(form.id.as_str(),"copy"|"move")) {
+                    app.pending_tree_target = None;
+                }
                 if matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "mkdir.error") {
                     app.modal.pop();
                     crate::mkdir::resume(app, 3);

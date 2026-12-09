@@ -53,7 +53,7 @@ pub struct TreePanel {
     pub notice: Option<String>,
 }
 
-fn volume_root(dir: &Path, mounts: &[PathBuf]) -> PathBuf {
+pub(crate) fn volume_root(dir: &Path, mounts: &[PathBuf]) -> PathBuf {
     mounts
         .iter()
         .filter(|p| dir.starts_with(p))
@@ -344,6 +344,50 @@ impl TreePanel {
     }
 }
 
+/// A Tree command acts on one directory. Keep its identity while the dialog or picker is open.
+#[derive(Clone, Debug)]
+pub(crate) struct OperationTarget {
+    pub(crate) entry: crate::filelist::Entry,
+    root: PathBuf,
+    source: crate::platform::fs_move::Source,
+}
+
+impl OperationTarget {
+    pub(crate) fn capture(app: &App, destructive: bool) -> std::io::Result<Option<Self>> {
+        let tree = &app.active_side().tree;
+        let Some(row) = tree.current() else {
+            return Ok(None);
+        };
+        if destructive && (row.path == tree.root || tree.mounts.contains(&row.path)) {
+            return Ok(None);
+        }
+        if !fs::tree_directory_is_current(&tree.root, &row.path) {
+            return Err(std::io::Error::other("selected directory no longer exists"));
+        }
+        Ok(Some(Self {
+            entry: crate::filelist::Entry::disk(fs::metadata(&row.path)?, 0, String::new()),
+            root: tree.root.clone(),
+            source: crate::platform::fs_move::Source::capture(&row.path)?,
+        }))
+    }
+    pub(crate) fn validate(&self, mounts: &[PathBuf], destructive: bool) -> std::io::Result<()> {
+        let path = &self.entry.info.path;
+        if !fs::tree_directory_is_current(&self.root, path) {
+            return Err(std::io::Error::other("selected directory no longer exists"));
+        }
+        self.source.check(false)?;
+        if mounts
+            .iter()
+            .any(|m| (m != path || destructive) && m.starts_with(path))
+        {
+            return Err(std::io::Error::other(
+                "operation would include a mounted directory",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn panel_dir(app: &App, side: SideId) -> Option<PathBuf> {
     match &app.side(side).files.place {
         Place::Dir(p) => Some(p.clone()),
@@ -591,13 +635,22 @@ pub(crate) enum PickerRoot {
     Free(PathBuf),
 }
 
+fn picker_panel_dir(app: &App, side: SideId) -> Option<PathBuf> {
+    if side == app.active && app.side(side).view == PanelView::Tree {
+        if let Some(target) = &app.pending_tree_target {
+            return Some(target.entry.info.path.clone());
+        }
+    }
+    panel_dir(app, side)
+}
+
 pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
     if app.config.tree.turn_off_completely {
         return;
     }
     let root = match mode {
-        PickerRoot::Active => panel_dir(app, app.active),
-        PickerRoot::Passive => panel_dir(
+        PickerRoot::Active => picker_panel_dir(app, app.active),
+        PickerRoot::Passive => picker_panel_dir(
             app,
             if app.side(app.active.other()).visible {
                 app.active.other()
@@ -676,7 +729,8 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
                 let Some(first) = crate::mkdir::names(text, multi).pop_front() else {
                     return true;
                 };
-                PickerRoot::Free(path::parse_user(&app.work_dir(), &first))
+                let base = app.pending_tree_target.as_ref().map(|t| t.entry.info.path.clone()).unwrap_or_else(|| app.work_dir());
+                PickerRoot::Free(path::parse_user(&base, &first))
             } else if key.alt {
                 PickerRoot::Passive
             } else {

@@ -199,9 +199,9 @@ mod mode_live_tests {
 }
 
 pub fn run_menu(app: &mut App, id: &str) {
-    // Tree file operations need their own source adapter before starting host jobs.
+    // These commands still require a file-list source.
     if app.active_side().view == PanelView::Tree && matches!(id,
-        "copy" | "move" | "delete" | "wipe" | "add" | "extract" |
+        "delete" | "wipe" | "add" | "extract" |
         "attr" | "apply" | "describe"
     ) {
         return;
@@ -539,14 +539,39 @@ fn materialize(entry: &Entry) -> Option<PathBuf> {
     Some(dest)
 }
 
+fn operation_targets(app: &mut App, destructive: bool) -> Vec<Entry> {
+    app.pending_tree_target = None;
+    if app.active_side().view != PanelView::Tree {
+        return app.active_side_mut().files.job_targets();
+    }
+    match crate::tree::OperationTarget::capture(app, destructive) {
+        Ok(Some(target)) => {
+            let entry = target.entry.clone();
+            app.pending_tree_target = Some(target);
+            vec![entry]
+        }
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            warn(app, "Tree", &err.to_string());
+            Vec::new()
+        }
+    }
+}
+
+fn confirmed_targets(app: &mut App) -> Option<(Vec<Entry>, Option<crate::tree::OperationTarget>)> {
+    if app.active_side().view == PanelView::Tree {
+        let target = app.pending_tree_target.take()?;
+        Some((vec![target.entry.clone()], Some(target)))
+    } else {
+        Some((app.active_side_mut().files.job_targets(), None))
+    }
+}
+
 pub fn transfer_dialog(app: &mut App, moving: bool) {
-    if app.active_side().view == PanelView::Tree
-        || app.left.files.is_provider()
-        || app.right.files.is_provider()
-    {
+    if (app.active_side().view != PanelView::Tree && app.active_side().files.is_provider()) || app.side(app.active.other()).files.is_provider() {
         return;
     }
-    let targets = app.active_side_mut().files.job_targets();
+    let targets = operation_targets(app, moving);
     if targets.is_empty() {
         return;
     }
@@ -557,7 +582,7 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
         format!(
             "{} \"{}\" to",
             if moving { "Move" } else { "Copy" },
-            targets[0].info.name
+            app.pending_tree_target.as_ref().map(|t| platform::path::display(&t.entry.info.path)).unwrap_or_else(|| targets[0].info.name.clone())
         )
     } else {
         format!(
@@ -1352,6 +1377,7 @@ pub fn on_done(app: &mut App, done: Done) {
             button,
         } => {
             if button != 0 {
+                if matches!(id.as_str(), "copy" | "move") { app.pending_tree_target = None; }
                 if id == "describe" {
                     app.pending_description = None;
                 }
@@ -1677,7 +1703,8 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
 }
 
 fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &[i64]) {
-    if app.active_side().files.is_provider()
+    let tree_transfer = app.active_side().view == PanelView::Tree && matches!(id, "copy" | "move");
+    if app.active_side().files.is_provider() && !tree_transfer
         && matches!(id, "copy" | "move" | "mkdir" | "newfile" | "zipadd" | "link" | "apply" | "attr" | "find")
     {
         return;
@@ -1691,11 +1718,15 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             let dest = texts.first().map(|s| s.as_str()).unwrap_or("");
             let follow = checks.first().copied().unwrap_or(false);
             let moving = id == "move";
-            let targets = app.active_side_mut().files.job_targets();
-            let base = app.work_dir();
+            if app.side(app.active.other()).files.is_provider() { return; }
+            let Some((targets, tree_target)) = confirmed_targets(app) else { return };
+            let base = tree_target.as_ref().map(|target| target.entry.info.path.clone()).unwrap_or_else(|| app.work_dir());
             match jobs::plan_transfer(&targets, dest, &base, moving, follow) {
                 Ok(mut job) => {
-                    job.track_descriptions(&app.active_side().files, &targets);
+                    if tree_target.is_none() {
+                        job.track_descriptions(&app.active_side().files, &targets);
+                    }
+                    job.tree_target = tree_target;
                     if !app.config.confirm_overwrite {
                         job.policy = jobs::Policy::Overwrite;
                     }
