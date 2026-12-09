@@ -59,6 +59,7 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
             let _ = io::stdout().flush();
             wait_enter();
             console::resume()?;
+            app.refresh_both();
             ui.clear()?;
         }
         rustcommander::auxpanel::refresh(app);

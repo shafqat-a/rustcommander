@@ -15,11 +15,14 @@ import time
 
 def verify(binary, root):
     slave_size = struct.pack("HHHH", 30, 100, 0, 0)
+    left, right = root / "left", root / "right"
+    left.mkdir()
+    right.mkdir()
     child, master = pty.fork()
     if child == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, slave_size)
-        os.chdir(root)
-        os.environ.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
+        os.chdir(left)
+        os.environ.update(HOME=str(right), XDG_CONFIG_HOME=str(root / "config"),
                           XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"),
                           TERM="xterm-256color", SHELL="/bin/sh")
         os.execv(binary, [binary])
@@ -36,8 +39,11 @@ def verify(binary, root):
 
     try:
         until(b"rustcommander - ")
-        for _ in range(2):
-            os.write(master, b"\x1b[200~printf '@%s@\\n' SHELL_OK\x1b[201~\r")
+        for cycle in range(2):
+            active_file = f"added-left-{cycle}".encode()
+            passive_file = f"added-right-{cycle}".encode()
+            os.write(master, b"\x1b[200~touch " + active_file + b" ../right/" + passive_file +
+                     b" && printf '@%s@\\n' SHELL_OK\x1b[201~\r")
             output = until(b"Press Enter to return")
             boundary = output.index(b"@SHELL_OK@")
             for mode in (b"\x1b[<1u", b"\x1b[?2004l", b"\x1b[?1049l"):
@@ -45,6 +51,8 @@ def verify(binary, root):
             assert termios.tcgetattr(master)[3] & termios.ICANON
             os.write(master, b"\n")
             resumed = until(b"rustcommander - ")
+            for name in (active_file, passive_file):
+                assert name in resumed, f"resumed panel missing {name!r}"
             for mode in (b"\x1b[>", b"\x1b[?2004h", b"\x1b[?1049h"):
                 assert mode in resumed, f"panel mode missing {mode!r}"
             assert not termios.tcgetattr(master)[3] & termios.ICANON
