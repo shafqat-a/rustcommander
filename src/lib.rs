@@ -2,6 +2,8 @@
 //! every host operation, so the same code runs on Windows, Linux, and macOS.
 
 pub mod actions;
+#[cfg(target_os = "linux")]
+mod file_attributes;
 pub mod archive;
 pub mod auxpanel;
 pub mod colors;

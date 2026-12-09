@@ -226,6 +226,9 @@ pub fn run_menu(app: &mut App, id: &str) {
         "add" => add_archive_dialog(app),
         "extract" => extract_selected(app),
         "arc" => app.modal.push(Modal::List(archive_menu())),
+        #[cfg(target_os = "linux")]
+        "attr" => crate::file_attributes::open(app),
+        #[cfg(not(target_os = "linux"))]
         "attr" => attr_dialog(app),
         "apply" => apply_dialog(app),
         "describe" => describe_dialog(app),
@@ -762,6 +765,7 @@ fn save_pending_description(app: &mut App, confirmed: bool) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn attr_dialog(app: &mut App) {
     let Some(entry) = current_file(app) else {
         return;
@@ -1741,6 +1745,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 save_pending_description(app, false);
             }
         }
+        #[cfg(not(target_os = "linux"))]
         "attr" => {
             let Some(path) = current_file(app).map(|e| e.info.path.clone()) else {
                 return;

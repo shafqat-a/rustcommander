@@ -157,6 +157,19 @@ pub fn metadata(path: &Path) -> io::Result<FileInfo> {
     info_from_meta(path, &name, &meta)
 }
 
+/// Update a panel row after chmod or utimensat. Resolving or reading a symlink
+/// here would advance the link access time we just set.
+#[cfg(target_os = "linux")]
+pub(crate) fn refresh_attribute_fields(info: &mut FileInfo) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(info.path.components().as_path())?;
+    info.is_symlink = meta.file_type().is_symlink();
+    info.attributes = backend::attributes(&info.name, &meta, info.is_symlink, info.is_dir);
+    info.accessed = meta.accessed().ok();
+    info.written = meta.modified().ok();
+    info.changed = change_time(&meta);
+    Ok(())
+}
+
 fn info_from_entry(ent: &std::fs::DirEntry) -> io::Result<FileInfo> {
     let name = ent.file_name().to_string_lossy().to_string();
     let meta = ent.metadata()?;

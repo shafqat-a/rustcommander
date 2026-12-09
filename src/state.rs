@@ -163,6 +163,8 @@ pub struct App {
     pub quit: bool,
     pub last_menu: Option<String>,
     pub(crate) pending_mkdir: Option<crate::mkdir::Pending>,
+    #[cfg(target_os = "linux")]
+    pub(crate) pending_attributes: Option<crate::file_attributes::Pending>,
     pub pending_description: Option<PendingDescription>,
     pub(crate) pending_job_descriptions: Option<(crate::dizlist::jobs::DescriptionUpdates, PathBuf)>,
     pub complete: Vec<String>,
@@ -208,6 +210,8 @@ impl App {
             pressed_keybar: None,
             quit: false,
             last_menu: None,
+            #[cfg(target_os = "linux")]
+            pending_attributes: None,
             pending_description: None,
             pending_mkdir: None,
             pending_job_descriptions: None,

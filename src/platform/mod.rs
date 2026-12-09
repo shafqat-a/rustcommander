@@ -12,6 +12,8 @@ pub mod console;
 pub mod env;
 pub mod fs;
 pub(crate) mod fs_move;
+#[cfg(target_os = "linux")]
+pub(crate) mod file_attributes;
 pub mod path;
 pub mod process;
 pub mod security;

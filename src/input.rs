@@ -89,6 +89,8 @@ fn on_key(app: &mut App, key: Key) {
             .last_mut()
             .map(|m| m.on_key(key))
             .unwrap_or(WidgetOut::Stay);
+        #[cfg(target_os = "linux")]
+        if crate::file_attributes::finish(app, &out) { return; }
         match out {
             WidgetOut::Stay => {}
             WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {
@@ -897,6 +899,8 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
             }
             _ => return,
         };
+        #[cfg(target_os = "linux")]
+        if crate::file_attributes::finish(app, &outcome) { return; }
         match outcome {
             WidgetOut::Stay => {}
             WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {

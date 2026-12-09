@@ -26,11 +26,19 @@ The `Dialog.MouseButton` option follows `dialog.cpp:3172` and the bit definition
 
 The original UI ignored checkbox clicks and still constructed Dialog settings as a Form. Run `cargo test --offline --test e3_dialog_mouse` for the input-and-render regressions and `cargo test --offline --lib dialog_settings` for settings storage. The full Far `Dialog::ProcessMouse` row remains open for other control types, user callbacks, moving windows and scrollbars.
 
+## E5 Linux file attributes
+
+Ctrl+A and Files → File attributes open the shared dialog on disk and temporary filesystem panels. Far's `old/far/setattr.cpp` rejects a sole parent row, iterates selected names, and leaves mixed attributes unchanged until edited. The Linux dialog snapshots marked items in panel order and falls back to the current real item. Empty fields preserve each file's original value.
+
+Read only removes all write bits. Making a read-only item writable adds owner write. Three-digit octal permission edits preserve setuid, setgid and sticky bits. Accessed and modified accept RFC 3339 times with offsets and fractional seconds. Each untouched timestamp uses `UTIME_OMIT`. A pinned no-follow descriptor protects symlink targets and detects replacement of a selected path. Linux link permissions cannot be changed. Link timestamps can be changed, including on dangling links. Access-time updates use `utimensat(AT_EMPTY_PATH)` (Linux 5.8 or newer), and Linux mode writes use procfs.
+
+The integration tests in `tests/e5_attributes.rs` cover mixed and current-item operations, cancel, pre-write validation, symlinks, item replacement and continuing after a per-item failure. Unsupported Far features include creation and change time edits, ownership, recursive directory changes, reparse-point editing, compression, encryption, and the Windows-specific attribute flags. The Windows dialog remains on its existing implementation. These Linux operations do not complete Far's `ShellSetFileAttributes` ledger entry.
+
 ## Remaining Phase E work
 
 - Extend the model to edit fields, radio and three-state controls, lists, comboboxes and user controls. Port the corresponding keyboard, hotkey, multiline and scrolling behavior.
 - Extend mouse coverage to the remaining controls, notifications and close vetoes. Extend builder bindings, flag dependencies, separators with text, columns and layout.
-- Migrate the other Phase B dialogs with their existing settings and tests. Port attribute, link and mkdir behavior from `setattr.cpp`, `flink.cpp` and `mkdir.cpp`.
+- Migrate the other Phase B dialogs with their existing settings and tests. Complete the unsupported attribute operations and the remaining link and directory creation behavior from `setattr.cpp`, `flink.cpp` and `mkdir.cpp`.
 - Review `Dialog::ProcessKey`, `Dialog::ProcessMouse`, focus methods, `DialogBuilder::LinkFlags` and the remaining ledger rows when their additional item types and notification paths are exercised.
 
 ## E4 filesystem link dialog
