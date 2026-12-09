@@ -121,29 +121,57 @@ pub fn prompt(path: &Path) -> String {
     format!("{}>", display(path))
 }
 
-/// Expand a prompt format. `$p` is [`display`], `$g` is `>`, `$$` is `$`.
-/// Any other `$` and the next character stay as those two characters.
+/// Expand the configured Far prompt for callers that only need its text.
 pub fn expand_prompt(path: &Path, format: &str) -> String {
-    let shown = display(path);
+    format_prompt(path, format).0
+}
+
+/// Far's `$#nn` limits the prompt to a percentage of the command row.
+pub(crate) fn format_prompt(path: &Path, format: &str) -> (String, usize) {
+    let mut width = 50;
     let mut out = String::new();
-    let mut chars = format.chars();
+    let expanded = super::env::expand_percent(format);
+    let mut chars = expanded.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch != '$' {
             out.push(ch);
             continue;
         }
-        match chars.next() {
-            Some('p') => out.push_str(&shown),
-            Some('g') => out.push('>'),
-            Some('$') => out.push('$'),
-            Some(other) => {
-                out.push('$');
-                out.push(other);
+        let Some(code) = chars.next() else {
+            out.push('$');
+            break;
+        };
+        match code.to_ascii_uppercase() {
+            'P' => out.push_str(&display(path)),
+            'W' => out.push_str(&path.file_name().unwrap_or_default().to_string_lossy()),
+            'H' => {
+                out.pop();
             }
-            None => out.push('$'),
+            'D' => out.push_str(&super::chrono::format_date(Some(super::chrono::now()))),
+            'T' => out.push_str(&super::chrono::format_clock(super::chrono::now())),
+            'A' => out.push('&'),
+            'B' => out.push('|'),
+            'C' => out.push('('),
+            'F' => out.push(')'),
+            'G' => out.push('>'),
+            'L' => out.push('<'),
+            'Q' => out.push('='),
+            'S' => out.push(' '),
+            '$' => out.push('$'),
+            '#' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                let mut value = 0usize;
+                while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                    value = (value * 10 + (digit as usize - '0' as usize)).min(100);
+                }
+                width = if value == 0 { 50 } else { value.clamp(5, 95) };
+            }
+            _ => {
+                out.push('$');
+                out.push(code);
+            }
         }
     }
-    out
+    (out, width)
 }
 
 pub fn quote_if_needed(name: &str) -> String {
@@ -157,6 +185,24 @@ pub fn quote_if_needed(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_prompt_escapes_are_case_insensitive_and_backspace_removes_one_character() {
+        let dir = Path::new("/tmp/café");
+        assert_eq!(expand_prompt(dir, "$W$H$S$A$B$C$F$G$L$Q$$"), "caf &|()><=$");
+        assert_eq!(expand_prompt(dir, "$H$P$g"), "/tmp/café>");
+    }
+
+    #[test]
+    fn configured_prompt_expands_environment_date_and_time() {
+        let dir = Path::new("/tmp");
+        let user_home = crate::platform::env::var("HOME").unwrap();
+        assert_eq!(expand_prompt(dir, "[%HOME%]"), format!("[{user_home}]"));
+        let rendered = expand_prompt(dir, "$D $T");
+        let (date, time) = rendered.split_once(' ').unwrap();
+        assert!(::chrono::NaiveDate::parse_from_str(date, "%d.%m.%y").is_ok());
+        assert!(::chrono::NaiveTime::parse_from_str(time, "%H:%M:%S").is_ok());
+    }
 
     #[test]
     fn root_and_parent() {

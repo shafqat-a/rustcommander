@@ -114,6 +114,14 @@ fn twelve_wide_buttons_cover_the_painted_surface_and_modals_capture_mouse() {
         for pair in cells.windows(2) {
             assert_eq!(pair[0].end, pair[1].start);
         }
+        // The default outside click dismisses the list. Its release must not trigger F1.
+        app.modal.push(Modal::List(crate::menus::sort_menu(app)));
+        mouse(app, 0, MouseKind::Down(MouseButton::Left));
+        mouse(app, 0, MouseKind::Up(MouseButton::Left));
+        assert!(app.modal.is_empty());
+        assert!(app.screens.is_empty());
+
+        app.config.vmenu.l_btn_click = crate::config::VMENU_CLICK_IGNORE;
         app.modal.push(Modal::List(crate::menus::sort_menu(app)));
         mouse(app, 0, MouseKind::Down(MouseButton::Left));
         mouse(app, 0, MouseKind::Up(MouseButton::Left));

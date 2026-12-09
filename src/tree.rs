@@ -48,6 +48,7 @@ struct Click {
 pub struct TreePanel {
     root: PathBuf,
     synced_dir: PathBuf,
+    pub(crate) work_dir: PathBuf,
     pub rows: Arc<Vec<Row>>,
     pub cursor: usize,
     pub scroll: usize,
@@ -77,6 +78,7 @@ impl TreePanel {
         let mut tree = Self {
             root: root.to_owned(),
             synced_dir: root.to_owned(),
+            work_dir: root.to_owned(),
             ..Default::default()
         };
         if fs::is_dir(root) {
@@ -98,23 +100,32 @@ impl TreePanel {
         tree.mounts = mounts;
         tree.synced_dir = dir.to_owned();
         tree.position_on(dir);
-        tree.scroll = tree.cursor;
         tree
     }
-    fn position_on(&mut self, target: &Path) {
+    fn position_on(&mut self, target: &Path) -> bool {
         let Ok(parts) = target.strip_prefix(&self.root) else {
-            return;
+            return false;
         };
+        if self.rows.is_empty() {
+            return false;
+        }
         let mut dir = self.root.clone();
-        self.cursor = 0;
+        let mut index = 0;
         for part in parts.components() {
-            self.expand(self.cursor);
+            self.expand(index);
             dir.push(part);
             let Some(i) = self.rows.iter().position(|r| r.path == dir) else {
-                break;
+                return false;
             };
-            self.cursor = i;
+            index = i;
         }
+        self.cursor = index;
+        self.work_dir = self.rows[index].path.clone();
+        true
+    }
+    fn center_cursor(&mut self, height: usize) {
+        self.scroll = self.cursor.saturating_sub(height.div_ceil(2));
+        self.ensure(height);
     }
     fn expand(&mut self, i: usize) {
         if self.rows.get(i).is_none_or(|row| row.loaded) {
@@ -168,6 +179,7 @@ impl TreePanel {
     }
     pub fn ensure(&mut self, height: usize) {
         let height = height.max(1);
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
         self.scroll = self
             .scroll
             .min(self.cursor)
@@ -180,6 +192,7 @@ impl TreePanel {
             }
             self.expand(i);
         }
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
     }
     pub fn move_by(&mut self, delta: isize) {
         for _ in 0..delta.unsigned_abs() {
@@ -191,6 +204,10 @@ impl TreePanel {
             let Some(next) = next else { break };
             self.cursor = next;
         }
+    }
+    fn scroll_by(&mut self, delta: isize) {
+        self.move_by(delta);
+        self.scroll = self.scroll.saturating_add_signed(delta);
     }
     fn refresh(&mut self) {
         let current = self
@@ -307,8 +324,10 @@ impl TreePanel {
         if !from_scan && index.is_none() {
             return;
         }
+        let cursor_row = self.cursor.saturating_sub(self.scroll);
         self.rows = Arc::new(rows);
         self.cursor = index.unwrap_or_else(|| self.cursor.min(self.rows.len() - 1));
+        self.scroll = self.cursor.saturating_sub(cursor_row);
         self.indexed = !cancelled;
         self.ensure(height);
         if from_scan && !cancelled && self.persist_scan && self.rows.len() >= self.min_count {
@@ -328,8 +347,8 @@ impl TreePanel {
             (true, false, false, Char('r' | 'R')) => self.start_scan(true),
             (false, false, false, Up) => self.move_by(-1),
             (false, false, false, Down) => self.move_by(1),
-            (false, false, false, PageUp) => self.move_by(-(height as isize)),
-            (false, false, false, PageDown) => self.move_by(height as isize),
+            (false, false, false, PageUp) => self.scroll_by(-(height.max(1) as isize)),
+            (false, false, false, PageDown) => self.scroll_by(height.max(1) as isize),
             (false, false, false, Home) => self.cursor = 0,
             (false, false, false, End) => {
                 if !self.rows.is_empty() {
@@ -407,6 +426,15 @@ fn panel_dir(app: &App, side: SideId) -> Option<PathBuf> {
     }
 }
 
+fn panel_height(app: &App, side: SideId) -> usize {
+    let layout = crate::draw::layout(app, ratatui::layout::Rect::new(0, 0, app.cols, app.rows));
+    let rect = match side {
+        SideId::Left => layout.left,
+        SideId::Right => layout.right,
+    };
+    rect.map_or(1, |r| usize::from(r.height.saturating_sub(3)).max(1))
+}
+
 pub(crate) fn open_panel(app: &mut App, side: SideId) {
     if app.config.tree.turn_off_completely {
         return;
@@ -424,10 +452,9 @@ pub(crate) fn open_panel(app: &mut App, side: SideId) {
         return;
     }
     tree.load_cache(app.tree_cache_dir.clone(), app.config.tree.min_tree_count);
-    tree.ensure(app.rows as usize);
-    let panel = app.side_mut(side);
-    panel.tree = tree;
-    panel.view = PanelView::Tree;
+    app.side_mut(side).view = PanelView::Tree;
+    tree.center_cursor(panel_height(app, side));
+    app.side_mut(side).tree = tree;
 }
 
 pub(crate) fn sync_panels(app: &mut App) {
@@ -443,18 +470,25 @@ pub(crate) fn sync_panels(app: &mut App) {
             continue;
         }
         let dir = dir.clone();
-        let height = app.rows as usize;
+        let height = panel_height(app, side);
         let profile = app.tree_cache_dir.clone();
         let min_count = app.config.tree.min_tree_count;
         let tree = &mut app.side_mut(side).tree;
         if tree.root == volume_root(&dir, &tree.mounts) {
-            tree.position_on(&dir);
+            let mut found = tree.position_on(&dir);
+            if !found && fs::tree_directory_is_current(&tree.root, &dir) {
+                tree.apply_change(&Change::Created(dir.clone()));
+                found = tree.position_on(&dir);
+            }
             tree.synced_dir = dir;
+            if !found {
+                continue;
+            }
         } else {
             *tree = TreePanel::for_dir(&dir, tree.mounts.clone());
             tree.load_cache(profile, min_count);
         }
-        tree.ensure(height);
+        tree.center_cursor(height);
     }
 }
 
@@ -582,10 +616,8 @@ impl TreePanel {
         } else {
             count
         };
-        self.move_by(delta);
-        self.scroll = self.scroll.saturating_add_signed(delta);
+        self.scroll_by(delta);
         self.ensure(height);
-        self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
     }
 
     fn hold_step(&mut self, height: usize) -> bool {
@@ -921,7 +953,7 @@ pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
         search: String::new(),
         pending_find: None,
     };
-    picker.tree.ensure(picker.height(app.rows));
+    picker.tree.center_cursor(picker.height(app.rows));
     app.modal.push(Modal::Folder(picker));
 }
 
@@ -1072,27 +1104,32 @@ pub fn poll(app: &mut App) -> bool {
         crate::actions::warn(app, "Tree cache", &error);
     }
     let mut busy = !app.tree_writes.tasks.is_empty();
-    let height = app.rows.saturating_sub(5) as usize;
     let active = app.active;
     if app.modal.is_empty()
         && app.screens.is_empty()
         && app.side(active).view == PanelView::Tree
         && app.side(active).visible
+        && app.side(active).tree.held_arrow.is_some()
     {
+        let height = panel_height(app, active);
         let moved = app.side_mut(active).tree.hold_step(height);
         busy |= app.side(active).tree.held_arrow.is_some();
         if moved && app.config.tree.auto_change_folder && app.cmdline.is_empty() {
             activate(app, height);
         }
     }
-    for side in [&mut app.left, &mut app.right] {
+    for id in [SideId::Left, SideId::Right] {
+        let side = app.side(id);
+        if side.tree.work.0.is_none() {
+            continue;
+        }
         if side.view == PanelView::Tree && side.visible {
-            if side.tree.work.0.is_some() {
-                side.tree.poll(height);
-            }
-            busy |= side.tree.work.0.is_some();
+            let height = panel_height(app, id);
+            let tree = &mut app.side_mut(id).tree;
+            tree.poll(height);
+            busy |= tree.work.0.is_some();
         } else {
-            side.tree.work.0 = None;
+            app.side_mut(id).tree.work.0 = None;
         }
     }
     for modal in &mut app.modal {

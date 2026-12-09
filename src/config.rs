@@ -1259,10 +1259,14 @@ impl CmdlineSettings {
 
     /// A clear `UsePromptFormat` is `platform::path::prompt`. A set flag expands `PromptFormat`.
     pub fn prompt(&self, path: &Path) -> String {
+        self.formatted_prompt(path).0
+    }
+
+    pub(crate) fn formatted_prompt(&self, path: &Path) -> (String, usize) {
         if self.use_prompt_format {
-            crate::platform::path::expand_prompt(path, &self.prompt_format)
+            crate::platform::path::format_prompt(path, &self.prompt_format)
         } else {
-            crate::platform::path::prompt(path)
+            (crate::platform::path::prompt(path), 50)
         }
     }
 }
@@ -1538,7 +1542,7 @@ impl DizSettings {
     /// Edits are `ListNames`, then `StartPos` as decimal text.
     /// Checks are `SetHidden`, `ROUpdate`, `AnsiByDefault`, `SaveInUTF`.
     /// Index 0 is `SetHidden`, not `read_descriptions`.
-    /// The combo is `UpdateMode`. A missing or non-decimal value keeps the current field.
+    /// The selected update mode is stored by index. Missing values preserve the current field.
     pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool], combos: &[i64]) {
         if let Some(text) = texts.first() {
             self.list_names = text.clone();
@@ -5267,7 +5271,7 @@ mod tests {
             assert_eq!(custom, format!("({shown})"));
             let mut expanded = loaded.clone();
             expanded.prompt_format = "pre $$ mid $q $g tail$".into();
-            assert_eq!(expanded.prompt(sample), "pre $ mid $q > tail$");
+            assert_eq!(expanded.prompt(sample), "pre $ mid = > tail$");
 
             let mut cleared = loaded;
             cleared.use_prompt_format = false;
@@ -7410,145 +7414,31 @@ mod tests {
                 .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(_))),
             "opt.desc must not push an info message"
         );
-        let mut form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
-            other => panic!("opt.desc must push a form, got {other:?}"),
+        let Some(crate::widgets::Modal::Dialog(dialog)) = app.modal.last() else {
+            panic!("expected the File descriptions dialog");
         };
+        let mut form = dialog.clone();
         assert_eq!(form.id, "opt.desc");
         assert_eq!(form.title, crate::lang::msg("MCfgDizTitle"));
-        assert_eq!(form.title, "File descriptions");
-        assert_eq!(
-            form.edits(),
-            vec!["Descript.ion,Files.bbs".to_string(), "0".to_string()]
-        );
-        assert_eq!(
-            form.checks(),
-            vec![true, false, false, false],
-            "checks[0] is SetHidden, not the clear read_descriptions flag"
-        );
-        assert_eq!(form.combos(), vec![1]);
-        assert_eq!(form.buttons.len(), 2);
-        let kinds: Vec<&str> = form
-            .fields
-            .iter()
-            .map(|field| match field {
-                crate::widgets::Field::Label(text)
-                    if text == &crate::lang::msg("MCfgDizListNames") =>
-                {
-                    "label-names"
-                }
-                crate::widgets::Field::Edit { value, .. } if value == "Descript.ion,Files.bbs" => {
-                    "edit-names"
-                }
-                crate::widgets::Field::Check { label, value, .. }
-                    if label == &crate::lang::msg("MCfgDizSetHidden") && *value =>
-                {
-                    "check-hidden"
-                }
-                crate::widgets::Field::Check { label, value, .. }
-                    if label == &crate::lang::msg("MCfgDizROUpdate") && !*value =>
-                {
-                    "check-ro"
-                }
-                crate::widgets::Field::Edit { value, .. } if value == "0" => "edit-pos",
-                crate::widgets::Field::Label(text)
-                    if text == &crate::lang::msg("MCfgDizStartPos") =>
-                {
-                    "label-pos"
-                }
-                crate::widgets::Field::Combo { value, items, .. }
-                    if *value == 1 && items.len() == 3 =>
-                {
-                    "combo"
-                }
-                crate::widgets::Field::Check { label, value, .. }
-                    if label == &crate::lang::msg("MCfgDizAnsiByDefault") && !*value =>
-                {
-                    "check-ansi"
-                }
-                crate::widgets::Field::Check { label, value, .. }
-                    if label == &crate::lang::msg("MCfgDizSaveInUTF") && !*value =>
-                {
-                    "check-utf"
-                }
-                _ => "other",
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            vec![
-                "label-names",
-                "edit-names",
-                "check-hidden",
-                "check-ro",
-                "edit-pos",
-                "label-pos",
-                "combo",
-                "check-ansi",
-                "check-utf",
-            ]
-        );
-        let combo = form
-            .fields
-            .iter()
-            .find_map(|field| match field {
-                crate::widgets::Field::Combo { value, items, .. } => Some((*value, items.clone())),
-                _ => None,
-            })
-            .expect("UpdateMode combo");
-        assert_eq!(combo.0, 1);
-        assert_eq!(
-            combo.1,
-            vec![
-                (0, crate::lang::msg("MCfgDizNotUpdate")),
-                (1, crate::lang::msg("MCfgDizUpdateIfDisplayed")),
-                (2, crate::lang::msg("MCfgDizAlwaysUpdate")),
-            ]
-        );
-        assert_eq!(combo.1[0].1, "Do &not update descriptions");
-        assert_eq!(combo.1[1].1, "Update if &displayed");
-        assert_eq!(combo.1[2].1, "&Always update");
-        assert_eq!(
-            check_field(&form, &crate::lang::msg("MCfgDizSetHidden")),
-            (true, false)
-        );
-        assert_eq!(
-            check_field(&form, &crate::lang::msg("MCfgDizROUpdate")),
-            (false, false)
-        );
-        assert_eq!(
-            check_field(&form, &crate::lang::msg("MCfgDizAnsiByDefault")),
-            (false, false)
-        );
-        assert_eq!(
-            check_field(&form, &crate::lang::msg("MCfgDizSaveInUTF")),
-            (false, false)
-        );
-        let shown_fields = format!("{:?}", form.fields);
-        assert!(
-            !shown_fields.contains("Read &descript.ion"),
-            "{shown_fields}"
-        );
-
+        let crate::widgets::WidgetOut::Done(crate::widgets::Done::Dialog(result)) =
+            form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) else {
+                panic!("expected the default File descriptions draft");
+            };
+        assert_eq!(result.texts, ["Descript.ion,Files.bbs", "0"]);
+        assert_eq!(result.checks, [true, false, false, false]);
+        assert_eq!(result.radio_selections, [Some(1)]);
         let area = ratatui::layout::Rect::new(0, 0, 120, 30);
         let mut buf = ratatui::buffer::Buffer::empty(area);
         crate::draw::render(&app, area, &mut buf);
         let text = buffer_text(&buf);
-        assert!(text.contains("File descriptions"), "{text}");
-        assert!(
-            text.contains("Description &list names delimited with commas:"),
-            "{text}"
-        );
-        assert!(text.contains("Descript.ion,Files.bbs"), "{text}");
-        assert!(text.contains("Hidden"), "{text}");
-        assert!(text.contains("read only"), "{text}");
-        assert!(
-            text.contains("&Position of new descriptions in the string"),
-            "{text}"
-        );
-        assert!(text.contains("Update if &displayed"), "{text}");
-        assert!(text.contains("ANSI"), "{text}");
-        assert!(text.contains("UTF-8"), "{text}");
+        for label in [
+            "File descriptions", "Description list names delimited with commas:",
+            "Descript.ion,Files.bbs", "Hidden", "read only", "Position of new descriptions",
+            "( ) Do not update descriptions", "(•) Update if displayed", "( ) Always update",
+            "ANSI", "UTF-8",
+        ] {
+            assert!(text.contains(label), "{label} missing from {text}");
+        }
         assert!(!text.contains("Read descript.ion"), "{text}");
 
         assert!(matches!(

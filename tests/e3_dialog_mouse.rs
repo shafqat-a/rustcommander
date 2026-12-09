@@ -280,3 +280,26 @@ fn mixed_read_only_checkbox_draws_and_cycles_all_states_by_mouse() {
     }
     hit(&app, "[?] Read only");
 }
+
+#[test]
+fn file_descriptions_radio_buttons_select_one_mode_and_cancel_its_draft() {
+    use rustcommander::keys::{BaseKey, Key};
+    let f = Fixture::new();
+    let mut app = f.app();
+    actions::run_menu(&mut app, "opt.desc");
+    hit(&app, "(•) Update if displayed");
+    let always = hit(&app, "( ) Always update");
+    event(&mut app, MouseKind::Down(Button::Left), always);
+    event(&mut app, MouseKind::Up(Button::Left), always);
+    hit(&app, "( ) Update if displayed");
+    hit(&app, "(•) Always update");
+    for key in [BaseKey::Up, BaseKey::Char(' '), BaseKey::Tab] {
+        input::on_input(&mut app, Input::Key(Key::plain(key)));
+    }
+    hit(&app, "(•) Update if displayed");
+    input::on_input(&mut app, Input::Key(Key::char('a')));
+    hit(&app, "(•) Always update");
+    input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Esc)));
+    assert!(app.modal.is_empty());
+    assert_eq!(app.config.diz.update_mode, 1);
+}

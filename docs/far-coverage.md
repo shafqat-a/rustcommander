@@ -6817,14 +6817,14 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `repeat`
 - [x] `TreeList::GetNextNavPos`
 - [x] `TreeList::GetPrevNavPos`
-- [ ] `TreeList::ToBegin`
-- [ ] `TreeList::ToEnd`
-- [ ] `TreeList::Up`
-- [ ] `TreeList::Down`
-- [ ] `TreeList::Scroll`
-- [ ] `TreeList::CorrectPosition`
+- [x] `TreeList::ToBegin`
+- [x] `TreeList::ToEnd`
+- [x] `TreeList::Up`
+- [x] `TreeList::Down`
+- [x] `TreeList::Scroll`
+- [x] `TreeList::CorrectPosition`
 - [ ] `TreeList::SetCurDir`
-- [ ] `TreeList::SetDirPosition`
+- [x] `TreeList::SetDirPosition`
 - [ ] `TreeList::GetCurDir`
 - [ ] `TreeList::ProcessMouse`
 - [ ] `while_mouse_button_pressed`
@@ -7168,7 +7168,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `VMenu::AddToFilter`
 - [ ] `VMenu::ProcessFilterKey`
 - [ ] `VMenu::ProcessKey`
-- [ ] `VMenu::ClickHandler`
+- [x] `VMenu::ClickHandler`
 - [ ] `VMenu::ProcessMouse`
 - [ ] `while_mouse_button_pressed`
 - [ ] `VMenu::GetVisualPos`
@@ -7261,7 +7261,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `size`
 - [ ] `empty`
 - [ ] `HasVisible`
-- [ ] `GetShowItemCount`
+- [x] `GetShowItemCount`
 - [ ] `GetItems`
 - [ ] `GetComplexUserData`
 - [ ] `GetComplexUserDataPtr`

@@ -1331,3 +1331,195 @@ fn picker_f1_displays_help_above_a_destination_dialog_and_preserves_the_search()
         right.0.join("beta")
     );
 }
+
+#[test]
+fn tree_navigation_pages_keep_the_cursor_row_and_clamp_at_both_ends() {
+    use BaseKey::*;
+    for picker in [false, true] {
+        let (_left, right, mut app) = scratch();
+        for i in 0..16 {
+            fs::create_dir(&right.0.join(format!("row-{i:02}"))).unwrap();
+        }
+        app.config.show_keybar = true;
+        app.config.interface.show_menu_bar = false;
+        // Both the normal panel and the smaller picker display seven tree rows.
+        input::on_input(&mut app, Input::Resize(80, if picker { 14 } else { 12 }));
+        if picker {
+            app.active = SideId::Right;
+            f10(&mut app, true, false);
+        } else {
+            actions::run_menu(&mut app, "left.tree");
+        }
+        for (keycode, cursor, top) in [
+            (Home, 0, 0),
+            (Up, 0, 0),
+            (Down, 1, 0),
+            (Down, 2, 0),
+            (PageDown, 9, 7),
+            (PageUp, 2, 0),
+            (End, 19, 13),
+            (Down, 19, 13),
+            (PageDown, 19, 13),
+            (PageUp, 12, 6),
+            (Up, 11, 6),
+            (Home, 0, 0),
+            (PageUp, 0, 0),
+        ] {
+            key(&mut app, keycode);
+            let tree = match app.modal.last() {
+                Some(Modal::Folder(p)) => &p.tree,
+                _ => &app.left.tree,
+            };
+            assert_eq!(
+                (tree.cursor, tree.scroll),
+                (cursor, top),
+                "{keycode:?}, picker={picker}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tree_navigation_resize_backfills_the_last_page() {
+    let (_left, right, mut app) = scratch();
+    for i in 0..16 {
+        fs::create_dir(&right.0.join(format!("row-{i:02}"))).unwrap();
+    }
+    app.config.interface.show_menu_bar = false;
+    app.config.show_keybar = true;
+    input::on_input(&mut app, Input::Resize(80, 12));
+    actions::run_menu(&mut app, "left.tree");
+    key(&mut app, BaseKey::End);
+    input::on_input(&mut app, Input::Resize(80, 18));
+    assert_eq!(app.left.tree.current().unwrap().name, "row-15");
+    assert_eq!(app.left.tree.scroll, 7);
+    input::on_input(&mut app, Input::Resize(80, 30));
+    assert_eq!(app.left.tree.scroll, 0);
+}
+
+#[test]
+fn tree_navigation_opens_and_syncs_within_the_shorter_panels_height() {
+    let (_left, right, mut app) = scratch();
+    for i in 0..24 {
+        fs::create_dir(&right.0.join(format!("row-{i:02}"))).unwrap();
+    }
+    app.config.height_decrements = [7, 0];
+    app.config.interface.show_menu_bar = true;
+    app.config.show_keybar = true;
+    input::on_input(&mut app, Input::Resize(80, 20));
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("row-23"));
+    actions::run_menu(&mut app, "left.tree");
+    let tree = &app.left.tree;
+    assert_eq!(tree.current().unwrap().name, "row-23");
+    // Seven directory rows fit below the menu in the shortened left panel.
+    assert_eq!(tree.cursor - tree.scroll, 6);
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("row-00"));
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert_eq!(app.left.tree.current().unwrap().name, "row-00");
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("row-23"));
+    key(&mut app, BaseKey::ModifierCtrl);
+    let tree = &app.left.tree;
+    assert_eq!(tree.current().unwrap().name, "row-23");
+    assert_eq!(tree.cursor - tree.scroll, 6);
+}
+
+#[test]
+fn tree_position_clamps_stale_indices_when_the_listing_shrinks_or_empties() {
+    let (_left, right, _app) = scratch();
+    let mut tree = TreePanel::from_root(&right.0);
+    tree.ensure(7);
+    tree.cursor = 25;
+    tree.scroll = 23;
+    tree.ensure(2);
+    assert_eq!(tree.current().unwrap().name, "beta");
+    assert_eq!((tree.cursor, tree.scroll), (3, 2));
+    Arc::make_mut(&mut tree.rows).clear();
+    tree.ensure(2);
+    assert_eq!((tree.cursor, tree.scroll), (0, 0));
+}
+
+#[test]
+fn tree_sync_centers_a_matching_directory_in_panel_and_picker() {
+    let (_left, right, mut app) = scratch();
+    for i in 0..30 {
+        fs::create_dir(&right.0.join(format!("row-{i:02}"))).unwrap();
+    }
+    app.config.interface.show_menu_bar = false;
+    app.config.show_keybar = true;
+    input::on_input(&mut app, Input::Resize(80, 12));
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("row-10"));
+    actions::run_menu(&mut app, "left.tree");
+    assert_eq!(app.left.tree.current().unwrap().name, "row-10");
+    assert_eq!(app.left.tree.cursor - app.left.tree.scroll, 4);
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("row-12"));
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert_eq!(app.left.tree.current().unwrap().name, "row-12");
+    assert_eq!(app.left.tree.cursor - app.left.tree.scroll, 4);
+
+    app.active = SideId::Right;
+    input::on_input(&mut app, Input::Resize(80, 14));
+    f10(&mut app, true, false);
+    let Some(Modal::Folder(picker)) = app.modal.last() else {
+        panic!("picker")
+    };
+    assert_eq!(picker.tree.current().unwrap().name, "row-12");
+    assert_eq!(picker.tree.cursor - picker.tree.scroll, 4);
+}
+
+#[test]
+fn tree_sync_discovers_new_directory_and_preserves_cursor_for_unlisted_link() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    // The existing listing predates creation by another process.
+    let new = right.0.join("external/child");
+    std::fs::create_dir_all(&new).unwrap();
+    crate::actions::open_on_side(&mut app, SideId::Right, new.clone());
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert_eq!(app.left.tree.current().unwrap().path, new);
+    let link = right.0.join("alpha/link");
+    fs::symlink(&new, &link, true).unwrap();
+    crate::actions::open_on_side(&mut app, SideId::Right, link);
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert_eq!(app.left.tree.current().unwrap().path, new);
+}
+
+#[test]
+fn tree_sync_marks_the_working_directory_while_the_cursor_browses_elsewhere() {
+    let (_left, right, mut app) = scratch();
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("alpha"));
+    actions::run_menu(&mut app, "left.tree");
+    let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    let rect = crate::draw::layout(&app, area).left.unwrap();
+    let pal = app.config.palette();
+    let selected = app.left.tree.cursor;
+    let y = rect.y + 1 + (selected - app.left.tree.scroll) as u16;
+    crate::draw::render(&app, area, &mut buffer);
+    assert_eq!(buffer[(rect.x + 4, y)].style().fg, pal.panel_cursor_sel.fg);
+    key(&mut app, BaseKey::Down);
+    crate::draw::render(&app, area, &mut buffer);
+    assert_eq!(buffer[(rect.x + 4, y)].style().fg, pal.panel_sel.fg);
+    assert_eq!(buffer[(rect.x + 4, y)].style().bg, pal.panel_sel.bg);
+}
+
+#[test]
+fn tree_sync_keeps_the_selected_directory_centered_when_cached_rows_arrive() {
+    let (_left, right, mut app) = scratch();
+    for i in 0..22 {
+        fs::create_dir(&right.0.join(format!("row-{i:02}"))).unwrap();
+    }
+    for i in 0..12 {
+        fs::create_dir(&right.0.join(format!("alpha/child-{i:02}"))).unwrap();
+    }
+    app.config.interface.show_menu_bar = false;
+    app.config.show_keybar = true;
+    input::on_input(&mut app, Input::Resize(80, 12));
+    actions::run_menu(&mut app, "left.tree");
+    rescan(&mut app);
+    wait(&mut app);
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("row-10"));
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    assert_eq!(app.left.tree.current().unwrap().name, "row-10");
+    assert_eq!(app.left.tree.cursor - app.left.tree.scroll, 4);
+}

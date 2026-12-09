@@ -6,6 +6,30 @@ pub fn var(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|s| !s.is_empty())
 }
 
+/// Expand Far-style percent-delimited environment variables, leaving unknown names intact.
+pub(crate) fn expand_percent(input: &str) -> String {
+    let mut rest = input;
+    let mut text = String::new();
+    while let Some((head, tail)) = rest.split_once('%') {
+        text.push_str(head);
+        let Some((key, after)) = tail.split_once('%') else {
+            text.push('%');
+            rest = tail;
+            break;
+        };
+        if let Some(value) = var(key) {
+            text.push_str(&value);
+        } else {
+            text.push('%');
+            text.push_str(key);
+            text.push('%');
+        }
+        rest = after;
+    }
+    text.push_str(rest);
+    text
+}
+
 pub fn home() -> PathBuf {
     #[cfg(windows)]
     {

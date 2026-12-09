@@ -47,3 +47,15 @@ With the F9 menu bar focused, Ctrl+PageUp selects Left and Ctrl+PageDown selects
 At the end of the command line, Ctrl+End cycles through matching entries in the active command history, newest first, and selects the suggested suffix. A typed replacement or paste can replace the suffix under the existing block settings. Inside the line, Ctrl+End moves the caret to the end. The rightmost command-line cell opens command history on a left click. Cancelling that menu preserves the draft.
 
 The command row reserves half its editable width for text when the prompt is long and scrolls long input to keep the caret visible. Tests exercise wide characters, selection highlighting, cycling, and clicks with the key bar shown and hidden. The complete prompt-format parser and command-line mouse editing remain open.
+
+Custom prompts now expand named environment variables, the local date and time, the directory basename, backspace, and Far's punctuation escapes. Prompt codes are case-insensitive. The `$#nn` directive sets the maximum percentage of the command row used by the prompt. Zero restores the default 50 percent, and other numeric values are clamped to 5–95 percent.
+
+## Paging menus and trees
+
+PageUp and PageDown in shell submenus and ordinary lists use the visible height. Hidden items do not consume rows. Separators and disabled items are displayed and skipped as selection targets. The menu regressions cover history, sort commands, filtering, and resizing.
+
+Tree pages move the cursor and viewport together until a boundary is reached. Opening, resizing, and scrolling a panel use its displayed height and fill the final page. Coverage now includes ToBegin, ToEnd, Up, Down, Scroll, and CorrectPosition in `TreeList`.
+
+Tree synchronization also covers SetDirPosition. Choosing an existing directory centers and marks it in the Tree. Moving the cursor elsewhere keeps the working directory marked. A missing exact match preserves the existing selection.
+
+Ordinary menus now use the drawn list bounds for pointer selection. Outside clicks honor the configured action for the left, middle, and right buttons. Release-terminal checks also exercised typing a mixed-case shell command, recalling it with Ctrl+End, and opening history with a click.

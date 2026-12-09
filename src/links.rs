@@ -136,7 +136,7 @@ pub(crate) fn submit(app: &mut App, result: DialogResult) {
         app.config.pending_copy_history = (!saved).then(|| input.clone());
     }
     let base = env::current_dir().join(source_directory(app, &first.info));
-    let names = crate::mkdir::names(&crate::mkdir::expand(input), app.config.multi_copy);
+    let names = crate::mkdir::names(&env::expand_percent(input), app.config.multi_copy);
     if names.is_empty() {
         actions::warn(app, &msg("MError"), &msg("MIncorrectDirList"));
         return;

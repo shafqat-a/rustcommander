@@ -30,6 +30,10 @@ pub enum Control {
     Label,
     Separator,
     Checkbox(bool),
+    Radio {
+        group: usize,
+        option: usize,
+    },
     /// None represents Far's indeterminate state.
     ThreeStateCheckbox(Option<bool>),
     Button(ButtonRole),
@@ -50,6 +54,7 @@ pub struct Dialog {
     pub title: String,
     pub width: u16,
     items: Vec<DialogItem>,
+    radio_selections: Vec<Option<usize>>,
     default: Option<ItemId>,
     focused: Option<ItemId>,
     pressed_button: Option<ItemId>,
@@ -64,6 +69,7 @@ pub struct DialogResult {
     pub control: ItemId,
     pub checks: Vec<bool>,
     pub three_state_checks: Vec<Option<bool>>,
+    pub radio_selections: Vec<Option<usize>>,
     pub texts: Vec<String>,
     pub combos: Vec<usize>,
 }
@@ -79,6 +85,7 @@ impl DialogBuilder {
                 title: title.into(),
                 width,
                 items: Vec::new(),
+                radio_selections: Vec::new(),
                 default: None,
                 focused: None,
                 pressed_button: None,
@@ -126,6 +133,17 @@ impl DialogBuilder {
     }
     pub fn three_state_checkbox(&mut self, label: &str, value: Option<bool>) -> ItemId {
         self.push(label, Control::ThreeStateCheckbox(value))
+    }
+    /// Adds a vertical group. A selected index is relative to this group.
+    pub fn radio_group(&mut self, labels: &[String], selected: Option<usize>) -> Vec<ItemId> {
+        assert!(!labels.is_empty() && selected.is_none_or(|i| i < labels.len()));
+        let group = self.dialog.radio_selections.len();
+        self.dialog.radio_selections.push(selected);
+        labels
+            .iter()
+            .enumerate()
+            .map(|(option, label)| self.push(label, Control::Radio { group, option }))
+            .collect()
     }
     pub fn button(&mut self, label: &str, role: ButtonRole) -> ItemId {
         self.push(label, Control::Button(role))
@@ -204,6 +222,7 @@ impl Dialog {
                 self.items[id.0].control,
                 Control::Button(_)
                     | Control::Checkbox(_)
+                    | Control::Radio { .. }
                     | Control::ThreeStateCheckbox(_)
                     | Control::Edit(_)
                     | Control::Combo(_)
@@ -218,7 +237,7 @@ impl Dialog {
             })
             .collect()
     }
-    fn move_focus(&mut self, next: bool) {
+    fn move_focus(&mut self, next: bool, tab: bool) {
         let count = self.items.len();
         let mut idx = self
             .focused
@@ -229,6 +248,13 @@ impl Dialog {
             } else {
                 (idx + count - 1) % count
             };
+            if tab {
+                if let Control::Radio { group, option } = self.items[idx].control {
+                    if self.radio_selections[group] != Some(option) {
+                        continue;
+                    }
+                }
+            }
             if self.focusable(ItemId(idx)) {
                 self.focused = Some(ItemId(idx));
                 break;
@@ -249,6 +275,7 @@ impl Dialog {
                 id: self.id.clone(),
                 control: id,
                 checks: self.checks(),
+                radio_selections: self.radio_selections.clone(),
                 three_state_checks: self
                     .items
                     .iter()
@@ -294,6 +321,10 @@ impl Dialog {
                 };
                 WidgetOut::Stay
             }
+            Control::Radio { group, option } => {
+                self.radio_selections[*group] = Some(*option);
+                WidgetOut::Stay
+            }
             Control::Button(_) => self.close(id),
             Control::Edit(_) | Control::Combo(_) | Control::Label | Control::Separator => {
                 WidgetOut::Stay
@@ -313,10 +344,10 @@ impl Dialog {
         }
         match (key.ctrl, key.alt, key.shift, key.base) {
             (false, false, false, Esc | F(10)) => return WidgetOut::Cancel,
-            (false, false, false, Tab | Down | Right) => self.move_focus(true),
-            (false, false, _, BackTab)
-            | (false, false, true, Tab)
-            | (false, false, false, Up | Left) => self.move_focus(false),
+            (false, false, false, Tab) => self.move_focus(true, true),
+            (false, false, false, Down | Right) => self.move_focus(true, false),
+            (false, false, _, BackTab) | (false, false, true, Tab) => self.move_focus(false, true),
+            (false, false, false, Up | Left) => self.move_focus(false, false),
             (false, false, false, Home) => {
                 self.focused = self.first_focusable();
             }
@@ -440,6 +471,12 @@ impl DialogLayout {
                 Control::Checkbox(true) | Control::ThreeStateCheckbox(Some(true)) => "[x] ",
                 Control::Checkbox(false) | Control::ThreeStateCheckbox(Some(false)) => "[ ] ",
                 Control::ThreeStateCheckbox(None) => "[?] ",
+                Control::Radio { group, option }
+                    if dialog.radio_selections[group] == Some(option) =>
+                {
+                    "(•) "
+                }
+                Control::Radio { .. } => "( ) ",
                 _ => "",
             };
             let label = format!("{prefix}{}", item.label);

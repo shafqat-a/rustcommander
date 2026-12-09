@@ -54,7 +54,9 @@ pub struct VMenu {
     pub title: String,
     pub items: Vec<VItem>,
     pub cursor: usize,
+    /// First visible row, excluding hidden items.
     pub scroll: usize,
+    pressed: Option<crate::keys::MouseButton>,
     /// Far mask-group filter. Esc, F10, and Enter clear it instead of closing.
     pub filtered: bool,
     /// `opt.modes` Ins. The edit form id stays `opt.modes.edit` either way.
@@ -72,6 +74,7 @@ impl VMenu {
             items,
             cursor: 0,
             scroll: 0,
+            pressed: None,
             filtered: false,
             modes_insert: false,
             highlight_insert: false,
@@ -82,6 +85,18 @@ impl VMenu {
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        self.on_key_with_rows(key, self.visible_count())
+    }
+
+    pub(crate) fn on_key_with_rows(&mut self, key: Key, rows: usize) -> WidgetOut {
+        self.pressed = None;
+        self.ensure(rows);
+        let outcome = self.handle_key(key, rows);
+        self.ensure(rows);
+        outcome
+    }
+
+    fn handle_key(&mut self, key: Key, rows: usize) -> WidgetOut {
         let path_action = match (self.id.as_str(), key.ctrl, key.shift, key.alt, key.base) {
             ("history.folder", true, true, false, BaseKey::Enter) => Some(HistoryPathAction::PassiveFolder),
             ("history.folder", false, true, false, BaseKey::Enter) => Some(HistoryPathAction::FolderWithoutHistory),
@@ -143,12 +158,16 @@ impl VMenu {
                 self.move_cursor(1);
                 WidgetOut::Stay
             }
-            (_, _, _, BaseKey::Home) => {
+            (false, false, false, BaseKey::PageUp | BaseKey::PageDown) => {
+                self.page(key.base == BaseKey::PageDown, rows);
+                WidgetOut::Stay
+            }
+            (_, _, _, BaseKey::Home) | (true, false, false, BaseKey::PageUp) => {
                 self.cursor = 0;
                 self.skip_to_enabled(1);
                 WidgetOut::Stay
             }
-            (_, _, _, BaseKey::End) => {
+            (_, _, _, BaseKey::End) | (true, false, false, BaseKey::PageDown) => {
                 self.cursor = self.items.len().saturating_sub(1);
                 self.skip_to_enabled(-1);
                 WidgetOut::Stay
@@ -175,12 +194,83 @@ impl VMenu {
         }
     }
 
+    pub(crate) fn filter_help(&self) -> Option<&'static str> {
+        self.filter_editor.as_ref().map(|_| "+ include  - exclude  I/X strong  Ins add  F4 edit  Del remove")
+    }
+
+    pub(crate) fn rect(&self, area: ratatui::layout::Rect) -> Option<ratatui::layout::Rect> {
+        use unicode_width::UnicodeWidthStr;
+        let mut width = self.title.width() + 4;
+        for item in self.items.iter().filter(|item| !item.hidden) {
+            width = width.max(item.label.width() + item.accel.width() + 6);
+        }
+        if let Some(help) = self.filter_help() {
+            width = width.max(help.width() + 4);
+        }
+        let width = width.max(20).min(usize::from(area.width.saturating_sub(2))) as u16;
+        let height = (self.viewport_rows(area.height) as u16 + 2 + u16::from(self.filter_editor.is_some()))
+            .max(3).min(area.height.saturating_sub(2));
+        (width >= 4 && height >= 3).then(|| crate::interf::center(area, width, height))
+    }
+
+    pub(crate) fn on_mouse(
+        &mut self,
+        mouse: crate::keys::Mouse,
+        area: ratatui::layout::Rect,
+        settings: &crate::config::VMenuSettings,
+    ) -> Option<BaseKey> {
+        use crate::keys::{MouseButton, MouseKind};
+        let released = if matches!(mouse.kind, MouseKind::Up(_)) { self.pressed.take() } else { None };
+        if matches!(mouse.kind, MouseKind::Down(_)) {
+            self.pressed = None;
+        }
+        let rect = self.rect(area)?;
+        if !rect.contains((mouse.x, mouse.y).into()) {
+            let action = match mouse.kind {
+                MouseKind::Down(MouseButton::Left) => settings.l_btn_click,
+                MouseKind::Down(MouseButton::Middle) => settings.m_btn_click,
+                MouseKind::Down(MouseButton::Right) => settings.r_btn_click,
+                _ => return None,
+            };
+            return match action {
+                crate::config::VMENU_CLICK_APPLY => Some(BaseKey::Enter),
+                crate::config::VMENU_CLICK_CANCEL => Some(BaseKey::Esc),
+                _ => None,
+            };
+        }
+        let rows = self.viewport_rows(area.height);
+        if mouse.x == rect.x || mouse.x == rect.right() - 1 || mouse.y <= rect.y {
+            return None;
+        }
+        let row = usize::from(mouse.y - rect.y - 1);
+        if row >= rows {
+            return None;
+        }
+        if mouse.kind == MouseKind::Down(MouseButton::Middle) {
+            return Some(BaseKey::Enter);
+        }
+        self.ensure(rows);
+        let index = self.index_at_visual_row(self.scroll + row)?;
+        if self.items[index].separator || self.items[index].disabled {
+            return None;
+        }
+        match mouse.kind {
+            MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) => {
+                self.pressed = Some(button);
+                self.cursor = index;
+            }
+            MouseKind::Moved | MouseKind::Drag(MouseButton::Left | MouseButton::Right) => {
+                self.cursor = index;
+            }
+            MouseKind::Up(button) if released == Some(button) => return Some(BaseKey::Enter),
+            _ => {}
+        }
+        None
+    }
+
     pub fn click(&mut self, row: usize) -> WidgetOut {
-        let idx = self.scroll + row;
-        if idx < self.items.len()
-            && !self.items[idx].separator
-            && !self.items[idx].disabled
-            && !self.items[idx].hidden
+        if let Some(idx) = self.index_at_visual_row(self.scroll.saturating_add(row))
+            .filter(|&idx| !self.items[idx].separator && !self.items[idx].disabled)
         {
             self.cursor = idx;
             self.activate()
@@ -396,14 +486,51 @@ impl VMenu {
         Some(item.id.clone())
     }
 
+    pub(crate) fn visible_count(&self) -> usize {
+        self.items.iter().filter(|item| !item.hidden).count()
+    }
+
+    pub(crate) fn viewport_rows(&self, height: u16) -> usize {
+        usize::from(height.saturating_sub(4 + u16::from(self.filter_editor.is_some())))
+            .min(self.visible_count())
+    }
+
+    fn visual_row(&self, index: usize) -> usize {
+        self.items.iter().take(index).filter(|item| !item.hidden).count()
+    }
+
+    fn index_at_visual_row(&self, row: usize) -> Option<usize> {
+        self.items.iter().enumerate().filter(|(_, item)| !item.hidden)
+            .nth(row).map(|(index, _)| index)
+    }
+
+    pub(crate) fn first_visible(&self, rows: usize) -> usize {
+        let cursor = self.visual_row(self.cursor);
+        self.scroll.min(cursor)
+            .max((cursor + 1).saturating_sub(rows))
+            .min(self.visible_count().saturating_sub(rows))
+    }
+
     pub fn ensure(&mut self, rows: usize) {
+        if rows != 0 {
+            self.scroll = self.first_visible(rows);
+        }
+    }
+
+    fn page(&mut self, down: bool, rows: usize) {
         if rows == 0 {
             return;
         }
-        if self.cursor < self.scroll {
-            self.scroll = self.cursor;
-        } else if self.cursor >= self.scroll + rows {
-            self.scroll = self.cursor + 1 - rows;
+        let current = self.visual_row(self.cursor);
+        let target = if down {
+            current.saturating_add(rows).min(self.visible_count().saturating_sub(1))
+        } else {
+            current.saturating_sub(rows)
+        };
+        if let Some(index) = self.index_at_visual_row(target) {
+            self.cursor = index;
+            self.skip_to_enabled(if down { -1 } else { 1 });
+            self.scroll = if down { self.scroll + 1 } else { target };
         }
     }
 }
@@ -570,7 +697,22 @@ impl HMenu {
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        self.on_key_in_area(key, ratatui::layout::Rect::new(0, 0, u16::MAX, u16::MAX))
+    }
+
+    pub(crate) fn on_key_in_area(&mut self, key: Key, area: ratatui::layout::Rect) -> WidgetOut {
         self.pressed = None;
+        if let Some(rect) = self.submenu_rect(area) {
+            self.first_visible = self.first_row(rect.height);
+            if !key.ctrl
+                && !key.alt
+                && !key.shift
+                && matches!(key.base, BaseKey::PageUp | BaseKey::PageDown)
+            {
+                self.page(key.base == BaseKey::PageDown, usize::from(rect.height - 2));
+                return WidgetOut::Stay;
+            }
+        }
         let last = self.tabs.len().saturating_sub(1);
         let previous = self.current;
         let base = match (key.ctrl, key.alt, key.shift, key.base) {
@@ -665,6 +807,32 @@ impl HMenu {
                 tab.cursor = i as usize;
                 return;
             }
+        }
+    }
+
+    fn page(&mut self, down: bool, rows: usize) {
+        let tab = &mut self.tabs[self.current];
+        let selectable = |item: &HItem| !item.separator && !item.disabled;
+        let count = tab.items.len();
+        if count == 0 {
+            return;
+        }
+        let (cursor, first) = if down {
+            let target = (tab.cursor + rows).min(count - 1);
+            (
+                tab.items[..=target].iter().rposition(selectable),
+                self.first_visible + 1,
+            )
+        } else {
+            let target = tab.cursor.saturating_sub(rows);
+            (
+                tab.items[target..].iter().position(selectable).map(|i| target + i),
+                target,
+            )
+        };
+        if let Some(cursor) = cursor {
+            tab.cursor = cursor;
+            self.first_visible = first.min(count.saturating_sub(rows));
         }
     }
 

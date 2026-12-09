@@ -849,7 +849,7 @@ pub(crate) fn rename_suggestion(t: &Transfer) -> Option<PathBuf> {
 }
 pub(crate) fn rename_conflict(t: &mut Transfer, input: &str, remember: bool) -> Result<(), String> {
     let conflict = t.paused.as_ref().ok_or("No paused transfer")?;
-    let text = crate::mkdir::expand(input);
+    let text = crate::platform::env::expand_percent(input);
     if text.is_empty() {
         return Err("A new name is required".into());
     }

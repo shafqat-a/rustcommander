@@ -4,7 +4,7 @@ use crate::{
     dialog::{DialogBuilder, DialogResult},
     filelist::Place,
     lang::msg,
-    platform::fs,
+    platform::{env::expand_percent, fs},
     state::{App, PanelView, SideId},
     widgets::Modal,
 };
@@ -130,7 +130,7 @@ pub fn submit(app: &mut App, result: DialogResult) {
             }
         }
     }
-    let names = names(&expand(input), multi);
+    let names = names(&expand_percent(input), multi);
     if names.is_empty() {
         actions::warn(app, &msg("MWarning"), &msg("MIncorrectDirList"));
         return;
@@ -138,7 +138,7 @@ pub fn submit(app: &mut App, result: DialogResult) {
     let link = match kind {
         0 => Link::None,
         1 => Link::Junction,
-        _ => Link::Symbolic(crate::platform::path::typed_path(&expand(
+        _ => Link::Symbolic(crate::platform::path::typed_path(&expand_percent(
             &target.replace('"', ""),
         ))),
     };
@@ -152,30 +152,6 @@ pub fn submit(app: &mut App, result: DialogResult) {
         skip_errors: false,
     });
     resume(app, 0);
-}
-
-/// DIF_EDITEXPAND substitutes named environment variables, leaving unknown names intact.
-pub(crate) fn expand(input: &str) -> String {
-    let mut rest = input;
-    let mut text = String::new();
-    while let Some((head, tail)) = rest.split_once('%') {
-        text.push_str(head);
-        let Some((key, after)) = tail.split_once('%') else {
-            text.push('%');
-            rest = tail;
-            break;
-        };
-        if let Some(value) = crate::platform::env::var(key) {
-            text.push_str(&value);
-        } else {
-            text.push('%');
-            text.push_str(key);
-            text.push('%');
-        }
-        rest = after;
-    }
-    text.push_str(rest);
-    text
 }
 
 impl Pending {

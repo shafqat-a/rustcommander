@@ -472,7 +472,12 @@ fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, p
     {
         let y = rect.y + 1 + i as u16;
         let current = tree.scroll + i == tree.cursor;
-        let style = if current { pal.panel_cursor } else { pal.dir };
+        let style = match (current, row.path == tree.work_dir) {
+            (true, true) => pal.panel_cursor_sel,
+            (true, false) => pal.panel_cursor,
+            (false, true) => pal.panel_sel,
+            (false, false) => pal.dir,
+        };
         let mark = if row.depth == 0 { "" } else { "└─" };
         let indent = " ".repeat(row.depth.min(8));
         let text = format!("{indent}{mark}{}", row.name);
@@ -544,8 +549,8 @@ fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     let Some(width) = rect.width.checked_sub(1) else { return };
     interf::put(buf, rect.x + width, rect.y, "↑", pal.cmdline);
     use unicode_segmentation::UnicodeSegmentation;
-    let prompt = app.config.cmdline.prompt(&app.work_dir());
-    let prompt_limit = usize::from(width / 2);
+    let (prompt, percent) = app.config.cmdline.formatted_prompt(&app.work_dir());
+    let prompt_limit = usize::from(width) * percent / 100;
     let prompt = if UnicodeWidthStr::width(prompt.as_str()) > prompt_limit {
         fit_name_cell(&prompt, prompt_limit, true)
     } else {
@@ -914,38 +919,16 @@ fn draw_hmenu(menu: &HMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
 }
 
 fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
-    let shown: Vec<_> = menu.items.iter().filter(|item| !item.hidden).collect();
-    let mut width = UnicodeWidthStr::width(menu.title.as_str()) as u16 + 4;
-    for item in &shown {
-        let w = UnicodeWidthStr::width(item.label.as_str())
-            + UnicodeWidthStr::width(item.accel.as_str())
-            + 6;
-        width = width.max(w as u16);
-    }
-    let filter_help = menu.filter_editor.as_ref().map(|_| "+ include  - exclude  I/X strong  Ins add  F4 edit  Del remove");
-    if let Some(help) = filter_help { width = width.max(help.len() as u16 + 4); }
-    width = width.max(20).min(area.width.saturating_sub(2));
-    let height = (shown.len() as u16 + 2 + u16::from(filter_help.is_some()))
-        .max(3).min(area.height.saturating_sub(2));
-    if width < 4 || height < 3 { return; }
-    let rect = interf::center(area, width, height);
+    let Some(rect) = menu.rect(area) else { return };
+    let rows = menu.viewport_rows(area.height);
+    let shown = menu.items.iter().enumerate().filter(|(_, item)| !item.hidden);
     interf::fill(buf, rect, pal.hmenu);
     interf::box_single(buf, rect, pal.menu_box);
     interf::title_on_top(buf, rect, &menu.title, pal.menu_title);
-    let rows = rect.height.saturating_sub(2 + u16::from(filter_help.is_some())) as usize;
-    if let Some(help) = filter_help {
+    if let Some(help) = menu.filter_help() {
         interf::put_clip(buf, rect.x + 1, rect.y + rect.height - 2, rect.width - 2, help, pal.menu_title);
     }
-    let visible_cursor = menu
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| !item.hidden)
-        .position(|(index, _)| index == menu.cursor);
-    let scroll = if filter_help.is_some() {
-        visible_cursor.unwrap_or(0).saturating_add(1).saturating_sub(rows)
-    } else { menu.scroll };
-    for (i, item) in shown.iter().skip(scroll).take(rows).enumerate() {
+    for (i, (index, item)) in shown.skip(menu.first_visible(rows)).take(rows).enumerate() {
         let y = rect.y + 1 + i as u16;
         if item.separator {
             interf::hline_single(
@@ -957,7 +940,7 @@ fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
             );
             continue;
         }
-        let selected = visible_cursor == Some(scroll + i);
+        let selected = index == menu.cursor;
         let style = if item.disabled {
             pal.dialog_disabled
         } else if selected {

@@ -1416,6 +1416,10 @@ pub fn on_done(app: &mut App, done: Done) {
             }
         }
         Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
+        Done::Dialog(result) if result.id == "opt.desc" => {
+            let mode = result.radio_selections[0].map(|index| index as i64);
+            on_form(app, &result.id, &result.texts, &result.checks, mode.as_slice());
+        }
         Done::Dialog(result) if result.id == "opt.system" => apply_system_settings(app, result),
         Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
         Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),
@@ -3604,58 +3608,27 @@ fn folder_info_settings(app: &mut App) {
     }));
 }
 
-fn diz_update_items() -> Vec<(i64, String)> {
-    vec![
-        (config::DIZ_NOT_UPDATE, crate::lang::msg("MCfgDizNotUpdate")),
-        (
-            config::DIZ_UPDATE_IF_DISPLAYED,
-            crate::lang::msg("MCfgDizUpdateIfDisplayed"),
-        ),
-        (
-            config::DIZ_UPDATE_ALWAYS,
-            crate::lang::msg("MCfgDizAlwaysUpdate"),
-        ),
-    ]
-}
-
 fn diz_settings(app: &mut App) {
+    use crate::lang::msg;
     let diz = &app.config.diz;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.desc".into(),
-        title: crate::lang::msg("MCfgDizTitle"),
-        warn: false,
-        width: 78,
-        fields: vec![
-            Field::Label(crate::lang::msg("MCfgDizListNames")),
-            edit_field(&diz.list_names),
-            check("MCfgDizSetHidden", diz.set_hidden),
-            check("MCfgDizROUpdate", diz.ro_update),
-            edit_field(diz.start_pos.to_string()),
-            Field::Label(crate::lang::msg("MCfgDizStartPos")),
-            Field::Combo {
-                label: String::new(),
-                value: diz.update_mode,
-                items: diz_update_items(),
-            },
-            check("MCfgDizAnsiByDefault", diz.ansi_by_default),
-            check("MCfgDizSaveInUTF", diz.save_in_utf),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new("opt.desc", &msg("MCfgDizTitle"), 78);
+    dialog.label(&msg("MCfgDizListNames"));
+    dialog.edit("", &diz.list_names);
+    dialog.separator();
+    dialog.checkbox(&msg("MCfgDizSetHidden"), diz.set_hidden);
+    dialog.checkbox(&msg("MCfgDizROUpdate"), diz.ro_update);
+    dialog.edit(&msg("MCfgDizStartPos"), &diz.start_pos.to_string());
+    dialog.separator();
+    let choices = ["MCfgDizNotUpdate", "MCfgDizUpdateIfDisplayed", "MCfgDizAlwaysUpdate"].map(msg);
+    let selected = (config::DIZ_NOT_UPDATE..=config::DIZ_UPDATE_ALWAYS)
+        .contains(&diz.update_mode)
+        .then_some(diz.update_mode as usize);
+    dialog.radio_group(&choices, selected);
+    dialog.separator();
+    dialog.checkbox(&msg("MCfgDizAnsiByDefault"), diz.ansi_by_default);
+    dialog.checkbox(&msg("MCfgDizSaveInUTF"), diz.save_in_utf);
+    dialog.ok_cancel();
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn confirmations_settings(app: &mut App) {

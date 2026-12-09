@@ -203,3 +203,206 @@ fn ctrl_page_keys_jump_to_the_ends_of_the_focused_menu() {
         assert!(render(app).contains("Brief"));
     });
 }
+
+#[test]
+fn submenu_pages_count_visible_rows_skip_separators_and_follow_resizes() {
+    use BaseKey::*;
+    fn selected(app: &App) -> &str {
+        let Some(Modal::Menu(menu)) = app.modal.last() else {
+            panic!("expected the main menu");
+        };
+        let tab = &menu.tabs[menu.current];
+        &tab.items[tab.cursor].id
+    }
+    fixture(|app| {
+        app.rows = 11; // Header and two box borders leave eight commands.
+        key(app, F(9));
+        key(app, Char('f'));
+        key(app, PageDown);
+        assert_eq!(selected(app), "wipe"); // Page lands on the first separator.
+        key(app, PageDown);
+        assert_eq!(selected(app), "describe");
+        assert!(render(app).contains("Describe"));
+        key(app, PageDown);
+        key(app, PageDown);
+        assert_eq!(selected(app), "restore");
+
+        on_input(app, Input::Resize(80, 7)); // Four commands per page.
+        key(app, PageUp);
+        assert_eq!(selected(app), "select"); // Row 16 is a separator.
+        key(app, PageUp);
+        assert_eq!(selected(app), "attr");
+        assert!(render(app).contains("File attributes"));
+        for _ in 0..5 {
+            key(app, PageUp);
+        }
+        assert_eq!(selected(app), "view");
+    });
+}
+
+#[test]
+fn ordinary_menu_pages_use_visible_rows_and_activate_the_selected_sort_mode() {
+    use BaseKey::*;
+    fixture(|app| {
+        app.rows = 9; // Five rows after margins and frame.
+        let mut menu = crate::menus::sort_menu(app);
+        menu.items[1].hidden = true;
+        menu.items[6].disabled = true;
+        app.modal.push(Modal::List(menu));
+        key(app, PageDown);
+        let Some(Modal::List(menu)) = app.modal.last() else {
+            panic!("sort menu");
+        };
+        assert_eq!(menu.items[menu.cursor].id, "unsorted");
+        key(app, PageDown);
+        assert!(render(app).contains("Owner"));
+        key(app, PageDown); // Row 15 is a visible separator.
+        let Some(Modal::List(menu)) = app.modal.last() else {
+            panic!("sort menu");
+        };
+        assert_eq!(menu.items[menu.cursor].id, "streamssize");
+        key(app, PageUp);
+        assert!(render(app).contains("Description"));
+        key(app, Enter);
+        assert_eq!(app.left.files.opt.sort, crate::config::SortBy::Description);
+    });
+}
+
+#[test]
+fn ordinary_menu_endpoints_stay_visible_after_resize_and_return_the_history_selection() {
+    use BaseKey::*;
+    fixture(|app| {
+        app.rows = 12;
+        let history: Vec<_> = (0..20).map(|n| format!("history-{n:02}")).collect();
+        let mut menu = crate::menus::history_menu("history.cmd", "Command history", &history);
+        menu.items[0].hidden = true;
+        menu.items[1].disabled = true;
+        menu.items[18].disabled = true;
+        menu.items[19].hidden = true;
+        app.modal.push(Modal::List(menu));
+        let ctrl = |app: &mut App, base| {
+            on_input(
+                app,
+                Input::Key(Key {
+                    ctrl: true,
+                    ..Key::plain(base)
+                }),
+            )
+        };
+        ctrl(app, PageDown);
+        assert!(render(app).contains("history-17"));
+        on_input(app, Input::Resize(80, 7));
+        assert!(render(app).contains("history-17"));
+        key(app, PageUp);
+        assert!(render(app).contains("history-14"));
+        ctrl(app, PageUp);
+        assert!(render(app).contains("history-02"));
+        ctrl(app, Enter);
+        assert_eq!(app.cmdline.text, "history-02");
+    });
+}
+
+#[test]
+fn ordinary_menu_visible_count_and_hit_rows_follow_mask_filtering() {
+    use crate::widgets::{Done, VItem, VMenu, WidgetOut};
+    let mut menu = VMenu::new(
+        "opt.masks",
+        "Masks",
+        vec![
+            VItem::item("first", "First", ""),
+            VItem::sep(),
+            VItem::item("hidden", "Hidden", ""),
+            VItem::item("disabled", "Disabled", "").disable(true),
+            VItem::item("last", "Last", ""),
+        ],
+    );
+    assert_eq!(menu.visible_count(), 5);
+    menu.apply_filter(&[false, false, true, false, false]);
+    assert_eq!(menu.visible_count(), 4);
+    menu.on_key_with_rows(Key::plain(BaseKey::End), 3);
+    assert!(matches!(menu.click(0), WidgetOut::Stay)); // Separator.
+    assert!(matches!(menu.click(1), WidgetOut::Stay)); // Disabled command.
+    assert!(matches!(menu.click(2), WidgetOut::Done(Done::Pick { item, .. }) if item == "last"));
+    menu.apply_filter(&[true; 5]);
+    assert_eq!(menu.visible_count(), 0);
+    assert!(matches!(menu.click(0), WidgetOut::Stay));
+}
+
+fn menu_label_cell(app: &App, label: &str) -> (u16, u16) {
+    render(app)
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| {
+            let byte = line.find(label)?;
+            Some((line[..byte].chars().count() as u16, y as u16))
+        })
+        .unwrap_or_else(|| panic!("missing menu label {label}"))
+}
+
+#[test]
+fn list_mouse_tracks_visible_sort_commands_and_applies_the_dragged_row_on_release() {
+    use MouseButton::*;
+    use MouseKind::*;
+    fixture(|app| {
+        app.rows = 10;
+        let mut menu = crate::menus::sort_menu(app);
+        menu.items[1].hidden = true;
+        menu.items[3].disabled = true;
+        app.modal.push(Modal::List(menu));
+        let (x, y) = menu_label_cell(app, "Write time");
+        click(app, x, y, Down(Left));
+        click(app, x, y, Up(Left));
+        assert!(matches!(app.modal.last(), Some(Modal::List(m)) if m.cursor == 0));
+        let (x, y) = menu_label_cell(app, "Extension");
+        click(app, x, y, Up(Right));
+        assert!(matches!(app.modal.last(), Some(Modal::List(_))));
+        click(app, x, y, Moved);
+        assert!(matches!(app.modal.last(), Some(Modal::List(m)) if m.items[m.cursor].id == "ext"));
+        key(app, BaseKey::PageDown);
+        let (x, y) = menu_label_cell(app, "Access time");
+        click(app, x, y, Down(Right));
+        assert!(
+            matches!(app.modal.last(), Some(Modal::List(m)) if m.items[m.cursor].id == "access")
+        );
+        let (x, y) = menu_label_cell(app, "Change time");
+        click(app, x, y, Drag(Right));
+        click(app, x, y, Up(Right));
+        assert!(app.modal.is_empty());
+        assert_eq!(app.left.files.opt.sort, crate::config::SortBy::Change);
+
+        let menu = crate::menus::sort_menu(app);
+        app.modal.push(Modal::List(menu));
+        let (x, y) = menu_label_cell(app, "Extension");
+        click(app, x, y, Down(Left));
+        click(app, x, y, Up(Left));
+        assert!(app.modal.is_empty());
+        assert_eq!(app.left.files.opt.sort, crate::config::SortBy::Ext);
+    });
+}
+
+#[test]
+fn list_outside_clicks_obey_settings_and_apply_the_selected_folder_history_entry() {
+    use MouseButton::*;
+    use MouseKind::*;
+    fixture(|app| {
+        let root = crate::state::fs_dir(&app.left.files).unwrap();
+        let next = root.join("selected-history-folder");
+        crate::platform::fs::create_dir(&next).unwrap();
+        app.config.history_folder = vec![root, next.clone()];
+        app.config.vmenu.l_btn_click = crate::config::VMENU_CLICK_IGNORE;
+        crate::actions::run_menu(app, "foldhs");
+        click(app, 0, 0, Down(Left));
+        assert!(matches!(app.modal.last(), Some(Modal::List(_))));
+        app.config.vmenu.l_btn_click = 99;
+        click(app, 0, 0, Down(Left));
+        assert!(matches!(app.modal.last(), Some(Modal::List(_))));
+        click(app, 0, 0, Down(Right));
+        assert!(app.modal.is_empty());
+
+        crate::actions::run_menu(app, "foldhs");
+        key(app, BaseKey::End);
+        click(app, 0, 0, Down(Middle));
+        assert!(app.modal.is_empty());
+        assert_eq!(crate::state::fs_dir(&app.left.files), Some(next));
+    });
+}

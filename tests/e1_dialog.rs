@@ -201,3 +201,39 @@ fn direct_checkbox_keys_preserve_three_states_and_binary_result_order() {
         assert_eq!(result.checks, [true]);
     }
 }
+
+#[test]
+fn tab_visits_selected_radios_and_arrows_browse_choices_before_space_selects() {
+    use rustcommander::dialog::DialogBuilder;
+    use rustcommander::widgets::Done;
+    let mut b = DialogBuilder::new("radio", "Choices", 40);
+    let start = b.checkbox("Start", false);
+    let first = b.radio_group(&["One", "Two", "Three"].map(String::from), Some(1));
+    let second = b.radio_group(&["Yes", "No"].map(String::from), None);
+    b.set_disabled(first[0], true);
+    b.ok_cancel();
+    let mut d = b.build();
+    d.on_key(Key::plain(BaseKey::Tab));
+    assert_eq!(d.focus(), Some(first[1]));
+    d.on_key(Key::plain(BaseKey::Up));
+    assert_eq!(d.focus(), Some(start));
+    d.on_key(Key::plain(BaseKey::Tab));
+    d.on_key(Key::plain(BaseKey::Down));
+    assert_eq!(d.focus(), Some(first[2]));
+    let selected = |d: &mut rustcommander::dialog::Dialog| {
+        let WidgetOut::Done(Done::Dialog(out)) = d.on_key(Key::plain(BaseKey::Enter)) else {
+            panic!("missing dialog result");
+        };
+        out.radio_selections
+    };
+    assert_eq!(selected(&mut d), [Some(1), None]);
+    d.on_key(Key::char(' '));
+    d.on_key(Key::plain(BaseKey::Down));
+    d.on_key(Key::char(' '));
+    assert_eq!(selected(&mut d), [Some(2), Some(0)]);
+    d.on_key(Key::plain(BaseKey::Tab));
+    d.on_key(Key::plain(BaseKey::BackTab));
+    assert_eq!(d.focus(), Some(second[0]));
+    d.on_key(Key::plain(BaseKey::BackTab));
+    assert_eq!(d.focus(), Some(first[2]));
+}

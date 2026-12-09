@@ -46,7 +46,7 @@ Ordinal comparison uses UTF-16 order. The case-insensitive option uses Unicode u
 
 ## Remaining Phase E work
 
-- Extend the model to edit fields, radio and three-state controls, lists, comboboxes and user controls. Port the corresponding keyboard, hotkey, multiline and scrolling behavior.
+- Complete the remaining edit-field and combobox behavior, including multiline editing and scrolling. Add list boxes and user controls, and extend control notifications. Radio groups and three-state checkboxes are covered below.
 - Extend mouse coverage to the remaining controls, notifications and close vetoes. Extend builder bindings, flag dependencies, separators with text, columns and layout.
 - Migrate the other Phase B dialogs with their existing settings and tests. Complete the unsupported attribute operations and the remaining link and directory creation behavior from `setattr.cpp`, `flink.cpp` and `mkdir.cpp`.
 - Review `Dialog::ProcessKey`, `Dialog::ProcessMouse`, focus methods, `DialogBuilder::LinkFlags` and the remaining ledger rows when their additional item types and notification paths are exercised.
@@ -82,3 +82,7 @@ End and PageDown move focus to the enabled default button without submitting the
 ## Three-state checkboxes
 
 File attributes shows a three-state Read only checkbox for a selection with mixed write permissions. Accepting the indeterminate state preserves each item's permissions. Space and mouse clicks cycle through the three states. Plus, minus, and asterisk choose checked, unchecked, and indeterminate directly. Uniform selections use a two-state checkbox. The E1, E3, and E5 tests cover the builder, rendering, input, and changes to actual files.
+
+## Radio groups in File descriptions
+
+Options → File descriptions now displays all three update modes together. Tab visits the selected mode, arrows move focus, and Space, a mnemonic, or a click changes the selection. Accepting updates both panels and saves the mode in the profile database. A stored mode outside the known range survives opening and accepting the dialog without choosing a replacement.

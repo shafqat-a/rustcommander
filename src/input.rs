@@ -102,17 +102,12 @@ fn on_key(app: &mut App, key: Key) {
         return;
     }
 
-    if !app.modal.is_empty() {
-        if let Some(Modal::Menu(menu)) = app.modal.last_mut() {
-            if let Some(rect) = menu.submenu_rect(Rect::new(0, 0, app.cols, app.rows)) {
-                menu.first_visible = menu.first_row(rect.height);
-            }
-        }
-        let out = app
-            .modal
-            .last_mut()
-            .map(|m| m.on_key(key))
-            .unwrap_or(WidgetOut::Stay);
+    if let Some(modal) = app.modal.last_mut() {
+        let out = match modal {
+            Modal::Menu(menu) => menu.on_key_in_area(key, Rect::new(0, 0, app.cols, app.rows)),
+            Modal::List(menu) => menu.on_key_with_rows(key, menu.viewport_rows(app.rows)),
+            _ => modal.on_key(key),
+        };
         #[cfg(target_os = "linux")]
         if crate::file_attributes::finish(app, &out) { return; }
         match out {
@@ -736,7 +731,7 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, false, BaseKey::Char('*')) if app.cmdline.is_empty() => {
             actions::run_menu(app, "invert")
         }
-        (false, false, false, BaseKey::Char(c)) if !key.ctrl && !key.alt => {
+        (false, false, _, BaseKey::Char(c)) => {
             app.fast.clear();
             insert_command_text(app, &c.to_string());
         }
@@ -963,6 +958,12 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         app.pressed_keybar = None;
         let outcome = match app.modal.last_mut() {
             Some(Modal::Menu(menu)) => menu.on_mouse(mouse, area),
+            Some(Modal::List(menu)) => {
+                if let Some(base) = menu.on_mouse(mouse, area, &app.config.vmenu) {
+                    on_key(app, Key::plain(base));
+                }
+                return;
+            }
             Some(Modal::Dialog(dialog)) => {
                 dialog.on_mouse(mouse, area, app.config.dialog.mouse_button)
             }
@@ -1604,6 +1605,35 @@ mod command_history_tests {
         on_input(&mut app, Input::Key(Key::plain(BaseKey::Home)));
         draw::render(&app, area, &mut buf);
         assert_eq!(buf[(19, row)].symbol(), "g");
+    }
+
+    #[test]
+    fn prompt_width_directive_reserves_its_percentage_of_the_command_row() {
+        let dir = TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.cmdline.use_prompt_format = true;
+        app.cmdline.insert("X");
+        let area = Rect::new(0, 0, 41, 12);
+        let row = draw::layout(&app, area).cmd.y;
+        for (percent, x) in [(25, 10), (0, 20), (1, 2), (999, 38)] {
+            app.config.cmdline.prompt_format = format!("$#{percent}{}", "p".repeat(80));
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            draw::render(&app, area, &mut buf);
+            assert_eq!(buf[(x, row)].symbol(), "X", "width {percent}");
+        }
+    }
+
+    #[test]
+    fn shifted_printable_input_reaches_command_history_with_its_original_case() {
+        let dir = TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        for ch in "Mix_É!".chars() {
+            let key = Key { shift: ch.is_uppercase() || ch == '!', ..Key::char(ch) };
+            on_input(&mut app, Input::Key(key));
+        }
+        assert_eq!(app.cmdline.text, "Mix_É!");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
+        assert_eq!(app.config.history_cmd.first().unwrap(), "Mix_É!");
     }
 
     #[test]

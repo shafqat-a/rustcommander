@@ -98,7 +98,7 @@ impl Change {
 }
 
 impl TreePanel {
-    fn apply_change(&mut self, change: &Change) {
+    pub(super) fn apply_change(&mut self, change: &Change) {
         let Some(at) = self.current().map(|r| change.cursor_after(&r.path)) else {
             return;
         };
@@ -111,6 +111,7 @@ impl TreePanel {
             self.pending_changes.push(change.clone());
         }
         if change.apply(&self.root, Arc::make_mut(&mut self.rows), self.indexed) {
+            self.work_dir = change.cursor_after(&self.work_dir);
             self.cursor = at
                 .ancestors()
                 .find_map(|p| self.rows.iter().position(|r| r.path == p))
