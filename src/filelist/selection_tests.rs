@@ -440,3 +440,74 @@ fn f5_preserves_link_referent_when_it_is_the_copy_destination() {
     assert!(app.left.files.is_selected_name("alias"));
     assert!(!app.modal.is_empty());
 }
+
+#[test]
+fn shifted_transfer_uses_cursor_in_source_directory_and_keeps_marks() {
+    let src = Scratch::new("shift-transfer-src");
+    let dst = Scratch::new("shift-transfer-dst");
+    for name in ["a", "b", "c"] { fs::write_bytes(&src.0.join(name), name.as_bytes()).unwrap(); }
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    let shifted = |app: &mut App, n| input::on_input(app, Input::Key(Key {
+        base: BaseKey::F(n), ctrl: false, alt: false, shift: true
+    }));
+    app.left.files.select_mask("a,b", true, false);
+    app.left.files.position_on("..");
+    shifted(&mut app, 6);
+    assert!(app.modal.is_empty());
+    for (function, name, destination) in [(5, "b", "duplicate"), (6, "c", "renamed")] {
+        app.left.files.position_on(name);
+        shifted(&mut app, function);
+        let Some(crate::widgets::Modal::Dialog(dialog)) = app.modal.last() else { panic!("expected current-file transfer") };
+        let field = dialog.items().find_map(|(_, item)| match &item.control {
+            crate::dialog::Control::Edit(edit) => Some(&edit.text),
+            _ => None,
+        }).unwrap();
+        assert_eq!(field, name);
+        // The confirmation must refer to the originally displayed source.
+        app.left.files.position_on("a");
+        input::on_input(&mut app, Input::Key(Key { base: BaseKey::Char('a'), ctrl: true, alt: false, shift: false }));
+        input::on_input(&mut app, Input::Paste(destination.into()));
+        press(&mut app, BaseKey::Enter);
+        finish(&mut app);
+        assert_eq!(fs::read_bytes(&src.0.join(destination)).unwrap(), name.as_bytes());
+        assert_eq!(fs::exists(&src.0.join(name)), function == 5);
+        assert!(!dst.0.join(destination).exists());
+        assert_eq!(app.left.files.real_selected_count(), 2);
+        assert!(app.left.files.is_selected_name("a") && app.left.files.is_selected_name("b"));
+    }
+}
+
+#[test]
+fn shifted_transfer_cancel_and_changed_source_leave_regular_selection_intact() {
+    let src = Scratch::new("shift-cancel-src");
+    let dst = Scratch::new("shift-cancel-dst");
+    let current = src.0.join("cursor;name");
+    fs::write_bytes(&current, b"old").unwrap();
+    fs::write_bytes(&src.0.join("marked"), b"mark").unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.left.files.select_mask("marked", true, false);
+    app.left.files.position_on("cursor;name");
+    let shift_copy = |app: &mut App| input::on_input(app, Input::Key(Key {
+        base: BaseKey::F(5), ctrl: false, alt: false, shift: true,
+    }));
+    shift_copy(&mut app);
+    let Some(crate::widgets::Modal::Dialog(dialog)) = app.modal.last() else { panic!() };
+    assert!(dialog.items().any(|(_, item)| matches!(&item.control,
+        crate::dialog::Control::Edit(edit) if edit.text == "\"cursor;name\"")));
+    press(&mut app, BaseKey::Esc);
+    assert!(app.current_transfer.is_none());
+    shift_copy(&mut app);
+    std::fs::rename(&current, src.0.join("old-file")).unwrap();
+    fs::write_bytes(&current, b"replacement").unwrap();
+    input::on_input(&mut app, Input::Paste("another".into()));
+    press(&mut app, BaseKey::Enter);
+    assert!(app.current_transfer.is_none() && app.job.is_none());
+    assert!(!src.0.join("another").exists());
+    assert_eq!(fs::read_bytes(&current).unwrap(), b"replacement");
+    press(&mut app, BaseKey::Enter);
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    finish(&mut app);
+    assert_eq!(fs::read_bytes(&dst.0.join("marked")).unwrap(), b"mark");
+    assert_eq!(app.left.files.real_selected_count(), 0);
+}

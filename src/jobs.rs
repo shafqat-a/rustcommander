@@ -105,6 +105,7 @@ enum Node {
 
 #[derive(Clone, Debug)]
 pub struct Transfer {
+    pub(crate) current_only: bool,
     pub(crate) tree_target: Option<crate::tree::OperationTarget>,
     tree_volume: Option<PathBuf>,
     pub(crate) descriptions: Option<DescriptionUpdates>,
@@ -229,6 +230,7 @@ pub fn plan_transfer(
     Ok(Transfer {
         tree_target: None,
         tree_volume: None,
+        current_only: false,
         descriptions: None,
         label: if moving { "Move" } else { "Copy" },
         moving,
@@ -315,6 +317,7 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
     Transfer {
         tree_target: None,
         tree_volume: None,
+        current_only: false,
         descriptions: None,
         label: "Add to archive",
         moving: false,
@@ -440,7 +443,8 @@ pub fn step(app: &mut App) -> bool {
         if let Some(updates) = updates {
             updates.complete(item);
         }
-        if !app.active_side_mut().files.clear_completed_item(item) {
+        let keep_marks = matches!(job, Job::Transfer(transfer) if transfer.current_only);
+        if !keep_marks && !app.active_side_mut().files.clear_completed_item(item) {
             let other = app.active.other();
             app.side_mut(other).files.clear_completed_item(item);
         }

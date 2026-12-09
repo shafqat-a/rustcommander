@@ -142,6 +142,13 @@ pub struct ShellCmd {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct CurrentTransferSource {
+    pub entry: crate::filelist::Entry,
+    pub identity: crate::platform::fs_move::Source,
+    pub side: SideId,
+}
+
+#[derive(Clone, Debug)]
 pub struct App {
     pub config: Config,
     /// An embedded host can supply its volume boundaries instead of the system mount table.
@@ -156,6 +163,7 @@ pub struct App {
     pub modal: Vec<Modal>,
     pub screens: crate::manager::ScreenManager,
     pub job: Option<crate::jobs::Job>,
+    pub(crate) current_transfer: Option<CurrentTransferSource>,
     pub(crate) pending_tree_target: Option<crate::tree::OperationTarget>,
     pub shell: Option<ShellCmd>,
     pub fast: String,
@@ -206,6 +214,7 @@ impl App {
             modal: Vec::new(),
             screens: Default::default(),
             job: None,
+            current_transfer: None,
             pending_tree_target: None,
             shell: None,
             fast: String::new(),

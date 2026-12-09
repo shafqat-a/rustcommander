@@ -51,7 +51,10 @@ fn pop_cancelled_modal(app: &mut App) {
         Some(Modal::Ask(ask)) => matches!(ask.id.as_str(), "delete" | "wipe" | "tree.delete.permanent"),
         _ => false,
     };
-    if source_prompt { app.pending_tree_target = None; }
+    if source_prompt {
+        app.pending_tree_target = None;
+        app.current_transfer = None;
+    }
 }
 
 fn on_key(app: &mut App, key: Key) {
@@ -405,6 +408,8 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, false, BaseKey::F(3)) => actions::view(app),
         (false, false, false, BaseKey::F(4)) => actions::edit(app, false),
         (false, false, true, BaseKey::F(4)) => actions::edit(app, true),
+        (false, false, true, BaseKey::F(5)) => actions::transfer_current(app, false),
+        (false, false, true, BaseKey::F(6)) => actions::transfer_current(app, true),
         (false, false, false, BaseKey::F(5)) => actions::run_menu(app, "copy"),
         (false, false, false, BaseKey::F(6)) => actions::run_menu(app, "move"),
         (false, true, false, BaseKey::F(6)) => actions::run_menu(app, "link"),

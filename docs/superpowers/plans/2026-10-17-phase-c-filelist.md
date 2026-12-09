@@ -89,6 +89,8 @@ Copy and delete take marked items in visible panel order at job start, per the u
 
 The Linux model and job changes are in `src/filelist.rs`, `src/actions.rs` and `src/jobs.rs`. Run `cargo test --offline --lib get_sel_name` for the eight model and input-dispatch tests in `src/filelist/selection_tests.rs`. The ledger records the tested enumeration, last-item clearing and lookup, current-name and indexed file-info behavior. The archive-host basename case has a test. Native plugin basename handling remains open under `FileList::GetCurBaseName`. File-job engine coverage belongs to Phase F.
 
+On a Linux filesystem panel, Shift+F5 and Shift+F6 enumerate only the current row. The dialog starts with its filename and resolves relative destinations in its source directory. Cancelling leaves marks available for the next ordinary F5 or F6. A successful current-file copy also keeps its source marked. A replaced source is rejected at confirmation. Run `cargo test --offline --lib shifted_transfer` for both commands, the parent row, cancellation and selection retention. Virtual provider copies still depend on the plugin transfer API.
+
 ### Task C6: `DizList` descriptions
 
 **Far:** `DizList::Reset`, `Read`, `Get`, `Find`, `Insert`, `Erase`, `Flush`, `Set`, `CopyDiz` (`dizlist.cpp`); `FileList::ReadDiz`, `GetDizName`, `GetDescription`, `DescribeFiles`, `DeleteDiz`, `FlushDiz`, `CopyDiz` (`filelist.cpp:5098–5199, 7687`). Read `DizList::Read`'s quoted-name and indented continuation parser and `Get`'s optional leading file-size stripping.
