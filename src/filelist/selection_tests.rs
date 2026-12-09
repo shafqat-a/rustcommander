@@ -375,3 +375,68 @@ fn copy_file_preserves_marks_and_source_on_f5_alias_failure() {
     assert!(app.left.files.is_selected_name("b") && app.left.files.is_selected_name("c"));
     assert!(!app.modal.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn f5_copies_selected_links_as_links_including_dangling_and_directory_links() {
+    let src = Scratch::new("f5-link-src");
+    let dst = Scratch::new("f5-link-dst");
+    fs::write_bytes(&src.0.join("data"), b"source bytes").unwrap();
+    fs::create_dir(&src.0.join("folder")).unwrap();
+    for (name, target, dir) in [
+        ("a-link", "data", false),
+        ("b-link", "absent", false),
+        ("c-link", "folder", true),
+    ] {
+        fs::symlink(Path::new(target), &src.0.join(name), dir).unwrap();
+    }
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.left.files.select_mask("*-link", true, true);
+    assert_eq!(app.left.files.real_selected_count(), 3);
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    finish(&mut app);
+    for name in ["a-link", "b-link", "c-link"] {
+        assert_eq!(std::fs::read_link(dst.0.join(name)).unwrap(), std::fs::read_link(src.0.join(name)).unwrap());
+    }
+    assert_eq!(app.left.files.real_selected_count(), 0);
+    assert_eq!(fs::read_bytes(&src.0.join("data")).unwrap(), b"source bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn f5_follow_links_copies_file_contents() {
+    let src = Scratch::new("f5-follow-src");
+    let dst = Scratch::new("f5-follow-dst");
+    fs::write_bytes(&src.0.join("data"), b"data").unwrap();
+    fs::symlink(Path::new("data"), &src.0.join("link"), false).unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.left.files.position_on("link");
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Tab);
+    press(&mut app, BaseKey::Char(' '));
+    press(&mut app, BaseKey::BackTab);
+    press(&mut app, BaseKey::Enter);
+    finish(&mut app);
+    assert!(!fs::metadata(&dst.0.join("link")).unwrap().is_symlink);
+    assert_eq!(fs::read_bytes(&dst.0.join("link")).unwrap(), b"data");
+}
+
+#[cfg(unix)]
+#[test]
+fn f5_preserves_link_referent_when_it_is_the_copy_destination() {
+    let src = Scratch::new("f5-referent-src");
+    let dst = Scratch::new("f5-referent-dst");
+    let referent = dst.0.join("alias");
+    fs::write_bytes(&referent, b"keep content").unwrap();
+    fs::symlink(&referent, &src.0.join("alias"), false).unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.config.confirm_overwrite = false;
+    app.left.files.select_mask("alias", true, false);
+    press(&mut app, BaseKey::F(5));
+    press(&mut app, BaseKey::Enter);
+    finish(&mut app);
+    assert_eq!(fs::read_bytes(&referent).unwrap(), b"keep content");
+    assert!(app.left.files.is_selected_name("alias"));
+    assert!(!app.modal.is_empty());
+}

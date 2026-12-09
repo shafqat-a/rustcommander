@@ -603,7 +603,12 @@ fn step_transfer(t: &mut Transfer) -> bool {
             fail_transfer(t, result)
         }
         Node::File { src, dst, moving } => {
-            if fs::metadata(&src).is_ok_and(|m| m.is_dir && (!m.is_symlink || t.follow_links)) {
+            let source = match fs::metadata(&src) {
+                Ok(info) => info,
+                Err(err) => return fail_transfer(t, Err(err)),
+            };
+            let copy_link = source.is_symlink && !t.follow_links;
+            if source.is_dir && !copy_link {
                 return fail_transfer(
                     t,
                     Err(std::io::Error::other("source file is now a directory")),
@@ -611,7 +616,7 @@ fn step_transfer(t: &mut Transfer) -> bool {
             }
             t.current = src.display().to_string();
             let exists = fs::exists(&dst);
-            if exists && moving && fs_move::replaces_source_or_link_target(&src, &dst) {
+            if exists && (moving || copy_link) && fs_move::replaces_source_or_link_target(&src, &dst) {
                 return fail_transfer(
                     t,
                     Err(std::io::Error::other(
@@ -633,12 +638,11 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 t.skip_count += 1;
                 return false;
             }
-            let result = if t.moving {
+            let result = if t.moving || copy_link {
                 fs_move::transfer_file_entry(&src, &dst, t.follow_links, exists, moving)
             } else {
-                copy_one(&src, &dst)
-                    .map(|_| fs::file_len(&dst).unwrap_or(0))
-                    .map_err(std::io::Error::other)
+                let flag = if exists { fs::CopyFlag::AllowOverwrite } else { fs::CopyFlag::FailIfExists };
+                fs::copy_file(&src, &dst, flag, None)
             };
             match result {
                 Ok(bytes) => {
@@ -727,12 +731,6 @@ fn fail_transfer(t: &mut Transfer, result: std::io::Result<()>) -> bool {
         return true;
     }
     false
-}
-
-fn copy_one(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::copy_file(src, dst, fs::CopyFlag::AllowOverwrite, None)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
