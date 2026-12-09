@@ -252,3 +252,36 @@ fn temporary_panel_directory_link_with_trailing_separator_preserves_target_permi
     key(&mut app, BaseKey::Enter);
     assert_eq!(mode(&folder), 0o750);
 }
+
+#[test]
+fn tree_attributes_apply_to_the_highlighted_directory_from_each_entry_point() {
+    let f = Fixture::new();
+    let marked = f.file("marked", 0o640);
+    let dir = f.0.join("directory");
+    fs::create_dir(&dir).unwrap();
+    let mut app = f.app();
+    app.config.tree.turn_off_completely = false;
+    app.tree_mount_roots = Some(vec![f.0.clone()]);
+    app.tree_cache_dir = Some(f.0.join("private-cache"));
+    app.left.files.select_mask("marked", true, false);
+    actions::run_menu(&mut app, "left.tree");
+    key(&mut app, BaseKey::Down);
+    assert_eq!(app.left.tree.current().unwrap().path, dir);
+
+    for (entry, permissions) in [("F4", "710"), ("Ctrl+A", "750"), ("menu", "700")] {
+        match entry {
+            "F4" => key(&mut app, BaseKey::F(4)),
+            "Ctrl+A" => open(&mut app),
+            _ => actions::run_menu(&mut app, "attr"),
+        }
+        assert!(
+            matches!(app.modal.last(), Some(Modal::Dialog(d)) if d.id == "attr"),
+            "{entry}"
+        );
+        key(&mut app, BaseKey::Tab);
+        replace_edit(&mut app, permissions);
+        key(&mut app, BaseKey::Enter);
+        assert_eq!(mode(&dir), u32::from_str_radix(permissions, 8).unwrap());
+        assert_eq!(mode(&marked), 0o640);
+    }
+}

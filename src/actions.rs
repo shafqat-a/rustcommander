@@ -201,8 +201,7 @@ mod mode_live_tests {
 pub fn run_menu(app: &mut App, id: &str) {
     // These commands still require a file-list source.
     if app.active_side().view == PanelView::Tree && matches!(id,
-        "add" | "extract" |
-        "attr" | "apply" | "describe"
+        "add" | "extract" | "apply" | "describe"
     ) {
         return;
     }
@@ -837,6 +836,7 @@ fn save_pending_description(app: &mut App, confirmed: bool) {
 
 #[cfg(not(target_os = "linux"))]
 fn attr_dialog(app: &mut App) {
+    if app.active_side().view == PanelView::Tree { return; }
     let Some(entry) = current_file(app) else {
         return;
     };

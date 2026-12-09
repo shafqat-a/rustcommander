@@ -31,3 +31,7 @@ Submitting a command records the line before the shell runs, independently of se
 Disabling Save commands history switches to a session-only list. Re-enabling restores the persistent list and toggling off again restores that process's private list. Restarting clears private entries. Setup serialization never includes newly submitted commands. An existing standalone JSON history stays available for migration when SQLite is unavailable.
 
 The first migration inserts legacy scaffold commands behind native rows, removes the old field and records completion in one transaction. A pre-existing native match keeps its metadata. The imported config.json backup remains intact. Tests cover concurrent duplicate submissions, lock and directory handling, rollback, repeated import, setup saves, and mode changes through the System dialog. Far's third SaveHistory state, expiry and history-menu record management remain separate work.
+
+## File attributes from the Tree
+
+On Linux, F4, Ctrl+A and Files → File attributes edit the highlighted Tree directory. The shared dialog snapshots that directory and applies edits to its captured inode. The `tree_attributes_apply_to_the_highlighted_directory_from_each_entry_point` regression exercises all three entry points with a marked file in the underlying file panel and verifies the resulting directory and file permissions. The broader `TreeList::ProcessKey` row remains open.

@@ -494,6 +494,10 @@ pub(crate) fn panel_key(app: &mut App, key: Key, height: usize) -> bool {
     if app.active_side().view != PanelView::Tree || !app.active_side().visible {
         return false;
     }
+    if key == Key::plain(BaseKey::F(4)) {
+        crate::actions::run_menu(app, "attr");
+        return true;
+    }
     if key == Key::plain(BaseKey::Esc) && app.active_side_mut().tree.cancel_scan(false) {
         return true;
     }

@@ -1,4 +1,4 @@
-//! Ctrl+A editing for disk and temporary filesystem panels on Linux.
+//! Attribute editing for disk, temporary filesystem and Tree panels on Linux.
 use crate::{
     actions,
     dialog::{DialogBuilder, DialogResult},
@@ -29,12 +29,20 @@ fn stamp((seconds, nanos): (i64, i64)) -> Option<String> {
 
 pub(crate) fn open(app: &mut App) {
     let side = app.active_side_mut();
-    if side.view != PanelView::Files
-        || !matches!(side.files.place, Place::Dir(_) | Place::Temp { .. })
-    {
-        return;
-    }
-    let entries = side.files.job_targets();
+    let entries = match side.view {
+        PanelView::Files if matches!(side.files.place, Place::Dir(_) | Place::Temp { .. }) => {
+            side.files.job_targets()
+        }
+        PanelView::Tree => match crate::tree::OperationTarget::capture(app, false) {
+            Ok(Some(target)) => vec![target.entry],
+            Ok(None) => return,
+            Err(err) => {
+                actions::warn(app, "File attributes", &err.to_string());
+                return;
+            }
+        },
+        _ => return,
+    };
     if entries.is_empty() {
         return;
     }
