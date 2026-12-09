@@ -38,6 +38,12 @@ The integration tests in `tests/e5_attributes.rs` cover mixed and current-item o
 
 The first legacy Options family in the Phase B plan, B3 System settings, now uses the shared dialog. It follows `old/far/config.cpp` lines 172–222 for checkbox order, elevation and sorting indentation, and the three localized collation choices. The generic edit field for collation is gone. Accept writes the System and System.Sort controls in one database transaction and updates live recycle-bin and autosave settings. Cancel discards the draft. The separate FolderInfo option keeps its stored value.
 
+### Applying text sort changes
+
+Opening a panel uses the profile's System.Sort options. Accepting a change reorders both panels without rereading the directories. Name, extension, name without extension, description and owner layers use the new ordering, including secondary layers and reversed sorts. The file lookup and mask comparisons keep their own case rules.
+
+Ordinal comparison uses UTF-16 order. The case-insensitive option uses Unicode uppercase mapping. Numeric sorting compares ASCII digit runs by magnitude at arbitrary length and puts longer runs of leading zeroes first for equal numbers. On Linux, invariant ordering uses a fixed English UTF-8 collation and linguistic ordering uses `LC_ALL`, `LC_COLLATE`, and `LANG` through POSIX locale objects. If the requested locale is unavailable, comparison falls back to ordinal. These use the system's weighting tables. Exact Windows invariant weights and Windows locale-specific casing remain open. This implementation uses the existing libc dependency and keeps the process locale unchanged.
+
 ## Remaining Phase E work
 
 - Extend the model to edit fields, radio and three-state controls, lists, comboboxes and user controls. Port the corresponding keyboard, hotkey, multiline and scrolling behavior.

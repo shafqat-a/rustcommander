@@ -9,6 +9,7 @@
 pub mod chrono;
 pub mod clipboard;
 pub mod console;
+pub mod collation;
 pub mod env;
 pub mod fs;
 pub(crate) mod fs_move;

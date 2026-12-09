@@ -559,6 +559,7 @@ pub enum ItemSource {
 
 #[derive(Clone, Debug)]
 pub struct ListOpt {
+    pub text_order: crate::platform::collation::TextOrder,
     pub sort: SortBy,
     pub reverse: bool,
     pub dirs_first: bool,
@@ -584,6 +585,7 @@ pub struct ListOpt {
 impl Default for ListOpt {
     fn default() -> Self {
         Self {
+            text_order: Default::default(),
             sort: SortBy::Name,
             reverse: false,
             dirs_first: true,
@@ -1723,7 +1725,7 @@ fn compare_entries(a: &Entry, b: &Entry, opt: &ListOpt) -> Ordering {
         return a.sort_group.cmp(&b.sort_group);
     }
     for layer in &opt.sort_layers[opt.sort as usize] {
-        let ord = compare_layer(a, b, layer.by, opt.sort_folder_ext);
+        let ord = compare_layer(a, b, layer.by, opt);
         if ord != Ordering::Equal {
             return if layer.by == opt.sort || layer.order == SortOrder::Keep {
                 if opt.reverse { ord.reverse() } else { ord }
@@ -1733,7 +1735,9 @@ fn compare_entries(a: &Entry, b: &Entry, opt: &ListOpt) -> Ordering {
     Ordering::Equal
 }
 
-fn compare_layer(a: &Entry, b: &Entry, by: SortBy, sort_folder_ext: bool) -> Ordering {
+fn compare_layer(a: &Entry, b: &Entry, by: SortBy, opt: &ListOpt) -> Ordering {
+    let sort_folder_ext = opt.sort_folder_ext;
+    let cmp_name = |a: &str, b: &str| opt.text_order.compare(a, b);
     match by {
         SortBy::Unsorted => a.original_position.cmp(&b.original_position),
         SortBy::Name => cmp_name(&a.info.name, &b.info.name),
@@ -1765,14 +1769,6 @@ fn ext_for(e: &Entry, sort_folder_ext: bool) -> &str {
     if e.info.is_dir && !sort_folder_ext { return ""; }
     let name = &e.info.name;
     match name.rfind('.') { Some(i) => &name[i..], _ => "" }
-}
-
-fn cmp_name(a: &str, b: &str) -> Ordering {
-    if fs::names_case_sensitive() {
-        a.cmp(b)
-    } else {
-        a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())
-    }
 }
 
 fn cmp_time(a: Option<SystemTime>, b: Option<SystemTime>) -> Ordering {
@@ -2730,6 +2726,27 @@ mod tests {
         loaded.read_panel_sort_state(&db);
         assert_eq!((loaded.left_sort, loaded.left_reverse, loaded.left_sort_flags), (SortBy::Write, true, (false, true, true)));
         assert_eq!((loaded.right_sort, loaded.right_reverse, loaded.right_sort_flags), (SortBy::NameOnly, false, (true, false, false)));
+    }
+
+    #[test]
+    fn profile_sorting_uses_numeric_runs_and_case_on_both_panel_sides() {
+        let mut config = crate::config::Config::default();
+        config.system.collation = 0;
+        config.system.digits_as_numbers = true;
+        config.system.case_sensitive = false;
+        for left in [true, false] {
+            let mut files = FileList::open(Place::Temp { title: "Sort".into(), items: vec![] },
+                crate::state::list_opt(&config, left), 3);
+            files.entries = ["Z", "a", "f2", "f02", "f100000000000000000000", "f10"]
+                .into_iter().enumerate().map(|(i, name)| {
+                    let mut entry = dummy(name, false, 1);
+                    entry.original_position = i;
+                    entry
+                }).collect();
+            files.rebuild_view();
+            let ordered: Vec<_> = files.view.iter().map(|&i| files.entries[i].info.name.as_str()).collect();
+            assert_eq!(ordered, ["a", "f02", "f2", "f10", "f100000000000000000000", "Z"]);
+        }
     }
 
     #[test]

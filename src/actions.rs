@@ -2753,6 +2753,17 @@ fn apply_system_settings(app: &mut App, result: crate::dialog::DialogResult) {
         warn(app, &crate::lang::msg("MConfigSystemTitle"), &err.to_string());
         return;
     }
+    let order = system.text_order();
+    if order != app.config.system.text_order() {
+        for id in [SideId::Left, SideId::Right] {
+            let side = app.side_mut(id);
+            side.files.opt.text_order = order;
+            side.files.rebuild_view();
+            if side.view == PanelView::Files {
+                crate::input::ensure_file_visible(app, id);
+            }
+        }
+    }
     app.config.use_trash = system.delete_to_recycle_bin;
     app.config.auto_save = system.auto_save_setup;
     app.config.system = system;

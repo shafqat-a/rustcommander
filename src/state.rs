@@ -589,6 +589,7 @@ pub fn fs_dir(list: &FileList) -> Option<PathBuf> {
 
 pub fn list_opt(config: &Config, left: bool) -> ListOpt {
     ListOpt {
+        text_order: config.system.text_order(),
         sort: if left {
             config.left_sort
         } else {

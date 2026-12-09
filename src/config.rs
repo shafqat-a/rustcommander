@@ -500,6 +500,10 @@ impl Default for SystemSettings {
 }
 
 impl SystemSettings {
+    pub(crate) fn text_order(&self) -> crate::platform::collation::TextOrder {
+        crate::platform::collation::TextOrder::new(self.collation, self.digits_as_numbers, self.case_sensitive)
+    }
+
     pub fn load(db: &crate::configdb::ConfigDb) -> Self {
         Self {
             delete_to_recycle_bin: db.get_bool(SYSTEM_KEY, "DeleteToRecycleBin", true),
