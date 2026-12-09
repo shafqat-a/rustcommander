@@ -64,6 +64,12 @@ impl ConfigDb {
             .flatten()
     }
 
+    pub(crate) fn dialog_history(&self, key: &str) -> io::Result<Vec<String>> {
+        let mut query = self.conn.prepare("SELECT name FROM history WHERE kind=3 AND key=?1 ORDER BY time DESC,id DESC").map_err(io_err)?;
+        let rows = query.query_map([key], |row| row.get(0)).map_err(io_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(io_err)
+    }
+
     pub fn save_dialog_history(&self, key: &str, name: &str) -> io::Result<()> {
         let ticks = history_ticks();
         let tx = self.conn.unchecked_transaction().map_err(io_err)?;
@@ -389,7 +395,7 @@ fn scaffold_text(value: &serde_json::Value) -> Option<String> {
 }
 
 // Far stores 100-nanosecond ticks since 1601.
-fn history_ticks() -> i64 {
+pub(crate) fn history_ticks() -> i64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     (now.as_nanos() / 100) as i64 + 116_444_736_000_000_000
 }

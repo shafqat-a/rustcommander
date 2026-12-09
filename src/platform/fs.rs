@@ -94,6 +94,7 @@ pub struct CopyProgress {
 /// Far's `get_disk_size` reports the same three counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskSize {
+    pub cluster_size: Option<u64>,
     pub user_total: u64,
     pub total_free: u64,
     pub user_free: u64,
@@ -155,6 +156,25 @@ pub fn metadata(path: &Path) -> io::Result<FileInfo> {
         .unwrap_or_else(|| super::path::display(path));
     let meta = std::fs::symlink_metadata(path)?;
     info_from_meta(path, &name, &meta)
+}
+
+/// Include volume and inode for multiply linked entries so directory sizes count their allocation once.
+pub(crate) fn directory_allocations(dir: &Path) -> io::Result<Vec<(FileInfo, Option<(u64, u64)>)>> {
+    std::fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            #[cfg(unix)]
+            let identity = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
+            };
+            #[cfg(not(unix))]
+            let identity = None;
+            let info = info_from_meta(&entry.path(), &entry.file_name().to_string_lossy(), &meta)?;
+            Ok((info, identity))
+        })
+        .collect()
 }
 
 /// Update a panel row after chmod or utimensat. Resolving or reading a symlink
@@ -1003,34 +1023,34 @@ pub fn tree_mount_roots() -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn mountinfo_roots(bytes: &[u8]) -> Vec<PathBuf> {
+    bytes.split(|&b| b == b'\n')
+        .filter_map(|line| line.split(|&b| b == b' ').nth(4))
+        .map(decode_mount_path)
+        .collect()
+}
+#[cfg(target_os = "linux")]
+pub(super) fn decode_mount_path(field: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
-    let mut roots = Vec::new();
-    for line in bytes.split(|&b| b == b'\n') {
-        let Some(field) = line.split(|&b| b == b' ').nth(4) else {
-            continue;
-        };
-        let mut path = Vec::with_capacity(field.len());
-        let mut pos = 0;
-        while pos < field.len() {
-            if field[pos] == b'\\'
-                && field
-                    .get(pos + 1..pos + 4)
-                    .is_some_and(|s| s.iter().all(|b| (b'0'..=b'7').contains(b)) && s[0] <= b'3')
-            {
-                path.push(
-                    (field[pos + 1] - b'0') * 64
-                        + (field[pos + 2] - b'0') * 8
-                        + (field[pos + 3] - b'0'),
-                );
-                pos += 4;
-            } else {
-                path.push(field[pos]);
-                pos += 1;
-            }
+    let mut path = Vec::with_capacity(field.len());
+    let mut pos = 0;
+    while pos < field.len() {
+        if field[pos] == b'\\'
+            && field
+                .get(pos + 1..pos + 4)
+                .is_some_and(|s| s.iter().all(|b| (b'0'..=b'7').contains(b)) && s[0] <= b'3')
+        {
+            path.push(
+                (field[pos + 1] - b'0') * 64
+                    + (field[pos + 2] - b'0') * 8
+                    + (field[pos + 3] - b'0'),
+            );
+            pos += 4;
+        } else {
+            path.push(field[pos]);
+            pos += 1;
         }
-        roots.push(PathBuf::from(std::ffi::OsString::from_vec(path)));
     }
-    roots
+    PathBuf::from(std::ffi::OsString::from_vec(path))
 }
 
 /// Check a selected cache entry against the active volume without following symlink ancestors.
@@ -1164,7 +1184,8 @@ mod backend {
     }
 
     pub fn disk_size(path: &Path) -> std::io::Result<super::DiskSize> {
-        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes())
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
         unsafe {
             let mut st: libc::statvfs = std::mem::zeroed();
@@ -1177,6 +1198,7 @@ mod backend {
                 st.f_frsize
             } as u64;
             Ok(super::DiskSize {
+                cluster_size: Some(fr),
                 user_total: st.f_blocks as u64 * fr,
                 total_free: st.f_bfree as u64 * fr,
                 user_free: st.f_bavail as u64 * fr,
@@ -1494,6 +1516,7 @@ mod backend {
     pub fn disk_size(path: &Path) -> std::io::Result<super::DiskSize> {
         match disk_space(path) {
             Some((total, free)) => Ok(super::DiskSize {
+                cluster_size: None,
                 user_total: total,
                 total_free: free,
                 user_free: free,

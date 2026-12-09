@@ -315,6 +315,14 @@ pub fn resolve_row(
             mark_style: fallback,
         };
     }
+    let colors = HighlightColors { states: result.states, mark: result.mark, inherit_mark: false };
+    resolve_colors(&colors, state, pal)
+}
+
+pub(crate) fn resolve_colors(colors: &HighlightColors, state: usize, pal: &crate::palette::Palette) -> ResolvedRow {
+    let styles = [pal.panel, pal.panel_sel, pal.panel_cursor, pal.panel_cursor_sel];
+    let fallback = styles[state];
+    let colors_mark = if colors.inherit_mark { String::new() } else { colors.mark.clone() };
     let palette = styles.map(|style| {
         (
             crate::palette::color_index(style.fg),
@@ -322,11 +330,7 @@ pub fn resolve_row(
         )
     });
     let colors = apply_final_color(
-        &HighlightColors {
-            states: result.states,
-            mark: result.mark.clone(),
-            inherit_mark: false,
-        },
+        colors,
         state,
         palette,
     );
@@ -344,7 +348,7 @@ pub fn resolve_row(
     ResolvedRow {
         file_style: apply_style(style(colors.file), colors.file),
         mark_style: apply_style(style(colors.mark), colors.mark),
-        mark: result.mark,
+        mark: colors_mark,
     }
 }
 

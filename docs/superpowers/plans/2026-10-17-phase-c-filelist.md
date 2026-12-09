@@ -1,5 +1,9 @@
 # Phase C — FileList, method by method
 
+## Linux integration status
+
+C1–C10 passed. The final integrated checks include Linux filename case collisions, stable provider identity, selection counts, scrolling and the shared filter rule dialog. Native plugin callbacks and recursive file jobs continue in H and F.
+
 > **Status:** Execution authorized 2026-10-17. Phase B's B24 approval and B25 verification gate completed; The C1–C10 Linux file-list integration gate passed on 2026-12-09. The method ledger tracks outstanding parity work.
 >
 > **For agentic workers:** Use the approved full plan's function procedure: read the Far declaration and body, add a failing behavior test, implement original Rust, check only the matching existing coverage rows, then run the relevant tests. Keep the nine areas below in order.
@@ -180,4 +184,14 @@ On 2026-12-09 the combined tree passed 240 offline tests and a warning-free offl
 
 Regenerating the checklist from pinned Far `9d4608d` produced 6,537 rows identical to the tracked ledger after normalizing marks. There are 111 checked rows, up 56 since B24. The catalog currently scans `old/far`; it omits the plugin trees and its signature heuristic needs review. These counts measure recorded coverage of the core catalog.
 
-The original Ctrl+I mask field, fixed three-rule painter, raw target enumerator and direct Compare selection writes are gone. Outstanding work includes full filter dialog controls, native plugin flags such as `OPIF_DISABLEFILTER`, recursive job semantics, viewer/editor internals and the deferred B-phase settings UI. The C10 gate covers the Linux contracts in this plan. The full-roadmap criteria also require reviewing and covering the remaining method rows.
+The original Ctrl+I mask field, fixed three-rule painter, raw target enumerator and direct Compare selection writes are gone. At the C10 checkpoint the filter dialog and settings UI still used legacy forms. The later E integration migrated those clients. Native plugin flags such as `OPIF_DISABLEFILTER`, recursive job semantics and viewer/editor internals belong to H, F and G. The C10 gate covers the Linux contracts in this plan. The full-roadmap criteria also require reviewing and covering the remaining method rows.
+
+## File lookup, selection counts and panel navigation
+
+The Linux panel searches visible rows in display order. An exact filename takes precedence over an earlier case-insensitive match. A basename query compares the final component. A directory fixture exercises two case-colliding names, a reversed sort, a filtered-out marked file and a filename containing ß. Provider tests verify the selected row's key and copied user data with similar names in separate virtual directories. Named selection queries use the same lookup.
+
+The current-file enumeration mode reports one target on a file and zero on the parent row, including after reading the current entry. Ordinary enumeration reports the marked visible targets and preserves marks outside the filter. Tests exercise both modes on the same panel.
+
+On Home, End, arrow and page input, the panel renders the cursor at the corresponding visible index. The wheel moves the cursor and the top row together by three rows, or one with Alt, and clamps both positions at each end. An empty provider remains at zero through navigation. The new navigation tests compare the rendered row with the model's current position.
+
+Run `cargo test --offline --lib filelist::` for the model and input tests. This checkpoint records `ToBegin`, `ToEnd`, `MoveCursorAndShow`, `Scroll`, `FindFile`, `GetSelCount`, `GetFileCount` and `GetCurrentPos`. The broader `ProcessKey`, `ProcessMouse`, plugin-host interfaces and other outstanding FileList rows still require review.

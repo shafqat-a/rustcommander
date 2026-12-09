@@ -8,15 +8,26 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub items: Vec<String>,
+    pub(crate) values: Option<Vec<i64>>,
     pub selected: usize,
     pub(crate) preview: Option<usize>,
 }
 
 impl Choice {
-    pub(crate) fn on_key(&mut self, key: Key) -> bool {
+    pub(crate) fn value_at(&self, index: usize) -> i64 {
+        self.values
+            .as_ref()
+            .map_or(index as i64, |values| values[index])
+    }
+
+    pub(crate) fn on_key(&mut self, key: Key, popup_rows: usize) -> bool {
         let last = self.items.len() - 1;
         if self.preview.is_some() && matches!(key.base, BaseKey::Esc | BaseKey::F(10)) {
             self.preview = None;
+            return true;
+        }
+        if key.ctrl && !key.shift && !key.alt && matches!(key.base, BaseKey::Up | BaseKey::Down) {
+            self.preview.get_or_insert(self.selected);
             return true;
         }
         if key.base == BaseKey::F(4)
@@ -35,6 +46,19 @@ impl Choice {
                 self.selected = i;
                 self.preview = None;
                 return false;
+            }
+            if !key.ctrl && !key.alt && !key.shift {
+                match key.base {
+                    BaseKey::PageUp => {
+                        self.preview = Some(i.saturating_sub(popup_rows));
+                        return true;
+                    }
+                    BaseKey::PageDown => {
+                        self.preview = Some(i.saturating_add(popup_rows).min(last));
+                        return true;
+                    }
+                    _ => {}
+                }
             }
             if key.base == BaseKey::Enter {
                 self.selected = i;
@@ -96,29 +120,39 @@ impl Dialog {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.placement.keyboard() { return; }
         self.clear_mouse_capture();
         let Some(ItemId(i)) = self.focused else {
             return;
         };
         if let Control::Edit(edit) = &mut self.items[i].control {
             edit.remove_marked_text();
-            edit.insert(text.split(['\r', '\n']).next().unwrap_or(""));
+            let mut lines = text.split(['\r', '\n']).filter(|line| !line.is_empty());
+            if let Some(first) = lines.next() {
+                edit.insert(first);
+                for line in lines {
+                    edit.insert(" ");
+                    edit.insert(line);
+                }
+            }
         }
     }
 
-    pub(crate) fn field_key(&mut self, key: Key) -> bool {
+    pub(crate) fn field_key(&mut self, key: Key, screen_rows: usize, dividers: &str) -> bool {
+        let visible_rows = screen_rows.saturating_sub(self.chrome_rows());
         let Some(ItemId(i)) = self.focused else {
             return false;
         };
         match &mut self.items[i].control {
-            Control::Edit(edit) => edit_key(edit, key),
-            Control::Combo(choice) => choice.on_key(key),
+            Control::Edit(edit) => edit_key(edit, key, dividers),
+            Control::Combo(choice) => choice.on_key(key, screen_rows.min(choice.items.len())),
+            Control::ListBox(list) => list.on_key(key, usize::from(list.rows).min(visible_rows)),
             _ => false,
         }
     }
 }
 
-fn edit_key(edit: &mut CmdLine, key: Key) -> bool {
+fn edit_key(edit: &mut CmdLine, key: Key, dividers: &str) -> bool {
     if key.alt {
         return false;
     }
@@ -130,6 +164,23 @@ fn edit_key(edit: &mut CmdLine, key: Key) -> bool {
     }
     let old = edit.cursor;
     match key.base {
+        BaseKey::Left | BaseKey::Right if key.ctrl => {
+            edit.move_word(key.base == BaseKey::Right, dividers)
+        }
+        BaseKey::Char('u' | 'U') if key.ctrl => {
+            edit.clear_mark();
+            return true;
+        }
+        BaseKey::Char('y' | 'Y') if key.ctrl => {
+            edit.clear();
+            return true;
+        }
+        BaseKey::Backspace | BaseKey::Delete if key.ctrl => {
+            if !edit.remove_marked_text() {
+                edit.delete_word(key.base == BaseKey::Backspace, dividers);
+            }
+            return true;
+        }
         BaseKey::Left => edit.left(),
         BaseKey::Right => edit.right(),
         BaseKey::Home => edit.cursor = 0,

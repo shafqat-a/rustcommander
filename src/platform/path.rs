@@ -123,12 +123,17 @@ pub fn prompt(path: &Path) -> String {
 
 /// Expand the configured Far prompt for callers that only need its text.
 pub fn expand_prompt(path: &Path, format: &str) -> String {
-    format_prompt(path, format).0
+    format_prompt(path, format, 0).0
 }
 
 /// Far's `$#nn` limits the prompt to a percentage of the command row.
-pub(crate) fn format_prompt(path: &Path, format: &str) -> (String, usize) {
-    let mut width = 50;
+pub(crate) fn format_prompt(path: &Path, format: &str, stack_depth: usize) -> (String, usize) {
+    let (spans, width) = crate::cmdline::prompt::segments(path, format, stack_depth);
+    (spans.into_iter().map(|span| span.content.into_owned()).collect(), width)
+}
+
+pub(crate) fn expand_segment(path: &Path, format: &str, stack_depth: usize, width: &mut usize,
+    spans: &mut Vec<ratatui::text::Span<'static>>, style: ratatui::style::Style) {
     let mut out = String::new();
     let expanded = super::env::expand_percent(format);
     let mut chars = expanded.chars().peekable();
@@ -142,10 +147,41 @@ pub(crate) fn format_prompt(path: &Path, format: &str) -> (String, usize) {
             break;
         };
         match code.to_ascii_uppercase() {
+            'M' => {
+                if let Some((_, fs, device)) = super::panel_info::volume(path) {
+                    if matches!(fs.as_str(), "nfs" | "nfs4" | "cifs" | "smb3" | "fuse.sshfs") {
+                        out.push_str(&device);
+                    }
+                }
+            }
+            'N' => {
+                let drive = match path.components().next() {
+                    Some(std::path::Component::Prefix(prefix)) => match prefix.kind() {
+                        std::path::Prefix::Disk(drive) | std::path::Prefix::VerbatimDisk(drive) => char::from(drive).to_ascii_uppercase(),
+                        _ => '?',
+                    },
+                    _ => '?',
+                };
+                out.push(drive);
+            }
+            '@' => {
+                if let (Some(left), Some(right)) = (chars.next(), chars.next()) {
+                    if super::panel_info::access().is_some_and(|(_, elevated)| elevated) {
+                        out.push(left);
+                        out.push_str(&crate::lang::msg("MConfigCmdlinePromptFormatAdmin"));
+                        out.push(right);
+                    }
+                }
+            }
+            '+' => out.extend(std::iter::repeat_n('+', stack_depth)),
             'P' => out.push_str(&display(path)),
             'W' => out.push_str(&path.file_name().unwrap_or_default().to_string_lossy()),
             'H' => {
-                out.pop();
+                if out.pop().is_none() {
+                    if let Some(last) = spans.iter_mut().rev().find(|span| !span.content.is_empty()) {
+                        last.content.to_mut().pop();
+                    }
+                }
             }
             'D' => out.push_str(&super::chrono::format_date(Some(super::chrono::now()))),
             'T' => out.push_str(&super::chrono::format_clock(super::chrono::now())),
@@ -163,15 +199,12 @@ pub(crate) fn format_prompt(path: &Path, format: &str) -> (String, usize) {
                 while let Some(digit) = chars.next_if(char::is_ascii_digit) {
                     value = (value * 10 + (digit as usize - '0' as usize)).min(100);
                 }
-                width = if value == 0 { 50 } else { value.clamp(5, 95) };
+                *width = if value == 0 { 50 } else { value.clamp(5, 95) };
             }
-            _ => {
-                out.push('$');
-                out.push(code);
-            }
+            _ => {}
         }
     }
-    (out, width)
+    if !out.is_empty() { spans.push(ratatui::text::Span::styled(out, style)); }
 }
 
 pub fn quote_if_needed(name: &str) -> String {
@@ -185,6 +218,17 @@ pub fn quote_if_needed(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_prompt_expands_stack_drive_elevation_and_consumes_unknown_codes() {
+        let path = Path::new("/");
+        let (text, _) = format_prompt(path, "$+$n$@[]$z", 3);
+        let mut wanted = String::from("+++?");
+        if crate::platform::panel_info::access().is_some_and(|(_, elevated)| elevated) {
+            wanted.push_str(&format!("[{}]", crate::lang::msg("MConfigCmdlinePromptFormatAdmin")));
+        }
+        assert_eq!(text, wanted);
+    }
 
     #[test]
     fn far_prompt_escapes_are_case_insensitive_and_backspace_removes_one_character() {

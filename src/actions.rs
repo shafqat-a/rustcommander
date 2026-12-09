@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::archive;
-use crate::config::{self, Config, SortBy, UserItem};
+use crate::config::{self, SortBy};
 use crate::dizlist::FlushOutcome;
 use crate::editor::Editor;
 use crate::filelist::{self, Entry, FileList, Place};
@@ -13,11 +13,13 @@ use crate::jobs::{self, Job, OverwriteChoice};
 use crate::menus;
 use crate::platform::{self, fs};
 use crate::state::{App, PanelView, PendingDescription, Screen, ShellCmd, SideId};
-use crate::tree::TreePanel;
 use crate::viewer::Viewer;
 use crate::widgets::{
-    edit_field, Button, Done, Field, Form, HighlightCmd, HistoryPathAction, Message, Modal, ModeCmd, VItem, VMenu,
+    Done, HighlightCmd, HistoryPathAction, Message, Modal, ModeCmd, VItem, VMenu,
 };
+
+#[cfg(not(target_os = "linux"))]
+use crate::widgets::{edit_field, Button, Field, Form};
 
 pub fn menu_bar(app: &mut App) {
     app.modal.push(Modal::Menu(menus::main_menu(app)));
@@ -242,11 +244,7 @@ pub fn run_menu(app: &mut App, id: &str) {
             app.active_side_mut().files.restore_previous_selection();
         }
         "find" => find_dialog(app),
-        "history" => app.modal.push(Modal::List(menus::history_menu(
-            "history.cmd",
-            "Command history",
-            &app.config.history_cmd,
-        ))),
+        "history" => crate::command_history::open(app),
         "video" => video_info(app),
         "findfolder" => crate::tree::open_picker(app, crate::tree::PickerRoot::Active),
         "viewhs" => app.modal.push(Modal::List(menus::path_menu(
@@ -326,15 +324,15 @@ fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
             let mode = filelist::mode_from_digit(d);
             let panel = app.side_mut(side);
             panel.files.set_view_mode(mode);
-            panel.view = PanelView::Files;
+            panel.restore_files();
             crate::input::ensure_file_visible(app, side);
         }
         return;
     }
     match cmd {
-        "info" => app.side_mut(side).view = PanelView::Info,
+        "info" => app.side_mut(side).change_view(PanelView::Info),
         "tree" => open_tree(app, side),
-        "quick" => app.side_mut(side).view = PanelView::Quick,
+        "quick" => app.side_mut(side).change_view(PanelView::Quick),
         "sort" => open_sort_for(app, side),
         "longnames" => {
             let files = &mut app.side_mut(side).files;
@@ -353,12 +351,12 @@ pub fn toggle_auxiliary(app: &mut App, view: PanelView) {
     }
     let id = if app.active_side().view == view { app.active } else { app.active.other() };
     if app.side(id).view == view {
-        app.side_mut(id).view = PanelView::Files;
+        app.side_mut(id).restore_files();
     } else if view == PanelView::Tree {
         open_tree(app, id);
         if app.side(id).view != PanelView::Tree { return; }
     } else {
-        app.side_mut(id).view = view;
+        app.side_mut(id).change_view(view);
     }
     app.side_mut(id).visible = true;
     crate::input::ensure_file_visible(app, id);
@@ -372,7 +370,7 @@ fn open_procs(app: &mut App, side: SideId) {
     let list = crate::state::ProcList::load();
     let panel = app.side_mut(side);
     panel.procs = list;
-    panel.view = PanelView::Procs;
+    panel.change_view(PanelView::Procs);
 }
 
 pub fn view(app: &mut App) {
@@ -417,7 +415,7 @@ pub fn edit(app: &mut App, create: bool) {
         return;
     }
     if create {
-        app.modal.push(Modal::Form(text_form(
+        app.modal.push(Modal::Dialog(text_dialog(
             "newfile",
             "New file",
             "File name:",
@@ -619,11 +617,12 @@ fn show_transfer_dialog(app: &mut App, moving: bool, targets: &[Entry], dest: &s
     };
     let mut dialog = crate::dialog::DialogBuilder::new(id, title, 60);
     dialog.label(&prompt.replace('&', "&&"));
-    dialog.edit("", dest);
+    dialog.history_edit("", dest, "Copy", app.config.dialog.edit_history);
     dialog.checkbox("Follow &symbolic links", false);
     crate::tree::destination_buttons(
         &mut dialog,
         !app.config.tree.turn_off_completely,
+        None,
         if moving { "&Move" } else { "&Copy" },
         "&Cancel",
     );
@@ -684,7 +683,7 @@ fn delete_dialog(app: &mut App, mode: DeleteMode) {
 }
 
 fn select_dialog(app: &mut App, select: bool) {
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         if select { "select" } else { "unselect" },
         if select { "Select" } else { "Unselect" },
         "File mask",
@@ -699,42 +698,20 @@ fn find_dialog(app: &mut App) {
         return;
     }
     let dir = platform::path::display(&app.work_dir());
-    app.modal.push(Modal::Form(Form {
-        id: "find".into(),
-        title: "Find file".into(),
-        warn: false,
-        width: 64,
-        fields: vec![
-            Field::Label("A file mask:".into()),
-            edit_field("*.*"),
-            Field::Label("Containing text:".into()),
-            edit_field(""),
-            Field::Label("Search in:".into()),
-            edit_field(dir),
-            Field::Check {
-                label: "&Case sensitive".into(),
-                value: false,
-                disabled: false,
-            },
-        ],
-        buttons: vec![
-            Button {
-                label: "&Search".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new("find", "Find file", 64);
+    dialog.edit("A file mask", "*.*");
+    dialog.edit("Containing text", "");
+    dialog.edit("Search in", &dir);
+    dialog.checkbox("&Case sensitive", false);
+    dialog.ok_cancel_with("&Search", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn apply_dialog(app: &mut App) {
     if app.active_side().files.is_provider() {
         return;
     }
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         "apply",
         "Apply command",
         "Command  (!.! full  !@ name  !^ stem  ! ext)",
@@ -789,7 +766,7 @@ fn next_description_dialog(app: &mut App) {
         &entry.info.alt_name,
         entry.info.size as i64,
     );
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         "describe",
         "Describe",
         &format!("Description of {}", entry.info.name),
@@ -890,7 +867,7 @@ fn add_archive_dialog(app: &mut App) {
     }
     let name = "archive.zip".to_string();
     let dest = platform::path::display(&app.other_dir().join(name));
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         "zipadd",
         "Add to archive",
         "Zip file",
@@ -914,64 +891,72 @@ fn archive_menu() -> VMenu {
 
 fn editor_settings(app: &mut App) {
     let editor = &app.config.editor;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.editor".into(),
-        title: crate::lang::msg("MEditConfigTitle"),
-        warn: false,
-        width: 76,
-        fields: vec![
-            check("MEditConfigEditorF4", editor.use_external_editor),
-            Field::Label(crate::lang::msg("MEditConfigEditorCommand")),
-            edit_field(&editor.external_editor_name),
-            Field::Label(crate::lang::msg("MEditConfigInternal")),
-            Field::Label(crate::lang::msg("MEditConfigExpandTabsTitle")),
-            Field::Combo {
-                label: String::new(),
-                value: editor.expand_tabs,
-                items: config::expand_tabs_items(),
-            },
-            check("MEditConfigPersistentBlocks", editor.persistent_blocks),
-            check("MEditConfigDelRemovesBlocks", editor.del_removes_blocks),
-            check("MEditConfigAutoIndent", editor.auto_indent),
-            edit_field(editor.tab_size.to_string()),
-            Field::Label(crate::lang::msg("MEditConfigTabSize")),
-            check("MEditShowWhiteSpace", editor.show_white_space),
-            check("MEditCursorBeyondEnd", editor.cursor_beyond_eol),
-            check("MEditConfigSelFound", editor.search_sel_found),
-            check("MEditConfigCursorAtEnd", editor.search_cursor_at_end),
-            check("MEditConfigScrollbar", editor.show_scroll_bar),
-            check("MEditConfigLineNumbers", editor.show_line_numbers),
-            check("MEditConfigSavePos", editor.save_pos),
-            check("MEditConfigSaveShortPos", editor.save_short_pos),
-            check("MEditShareWrite", editor.edit_opened_for_write),
-            check(
-                "MEditLockROFileModification",
-                config::read_only_on(editor.read_only_lock, config::READ_ONLY_LOCK_MODIFY),
-            ),
-            check(
-                "MEditWarningBeforeOpenROFile",
-                config::read_only_on(editor.read_only_lock, config::READ_ONLY_LOCK_WARN),
-            ),
-            check("MEditAutoDetectCodePage", editor.auto_detect_code_page),
-            Field::Label(crate::lang::msg("MEditConfigDefaultCodePage")),
-            edit_field(editor.default_code_page.to_string()),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.editor", &crate::lang::msg("MEditConfigTitle"), 76);
+    dialog.checkbox(
+        &crate::lang::msg("MEditConfigEditorF4"),
+        editor.use_external_editor,
+    );
+    dialog.label(&crate::lang::msg("MEditConfigEditorCommand"));
+    dialog.edit("", &editor.external_editor_name);
+    dialog.separator_text(&crate::lang::msg("MEditConfigInternal"));
+    dialog.label(&crate::lang::msg("MEditConfigExpandTabsTitle"));
+    dialog.value_combo("", config::expand_tabs_items(), editor.expand_tabs);
+    dialog.columns(
+        |dialog| {
+            dialog.checkbox(
+                &crate::lang::msg("MEditConfigPersistentBlocks"),
+                editor.persistent_blocks,
+            );
+            dialog.checkbox(
+                &crate::lang::msg("MEditConfigDelRemovesBlocks"),
+                editor.del_removes_blocks,
+            );
+            dialog.checkbox(&crate::lang::msg("MEditConfigAutoIndent"), editor.auto_indent);
+            dialog.edit("", &editor.tab_size.to_string());
+            dialog.label(&crate::lang::msg("MEditConfigTabSize"));
+            dialog.checkbox(&crate::lang::msg("MEditShowWhiteSpace"), editor.show_white_space);
+        },
+        |dialog| {
+            dialog.checkbox(
+                &crate::lang::msg("MEditCursorBeyondEnd"),
+                editor.cursor_beyond_eol,
+            );
+            dialog.checkbox(&crate::lang::msg("MEditConfigSelFound"), editor.search_sel_found);
+            dialog.checkbox(
+                &crate::lang::msg("MEditConfigCursorAtEnd"),
+                editor.search_cursor_at_end,
+            );
+            dialog.checkbox(&crate::lang::msg("MEditConfigScrollbar"), editor.show_scroll_bar);
+            dialog.checkbox(
+                &crate::lang::msg("MEditConfigLineNumbers"),
+                editor.show_line_numbers,
+            );
+        },
+    );
+    dialog.separator();
+    dialog.checkbox(&crate::lang::msg("MEditConfigSavePos"), editor.save_pos);
+    dialog.checkbox(
+        &crate::lang::msg("MEditConfigSaveShortPos"),
+        editor.save_short_pos,
+    );
+    dialog.checkbox(&crate::lang::msg("MEditShareWrite"), editor.edit_opened_for_write);
+    dialog.checkbox(
+        &crate::lang::msg("MEditLockROFileModification"),
+        config::read_only_on(editor.read_only_lock, config::READ_ONLY_LOCK_MODIFY),
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MEditWarningBeforeOpenROFile"),
+        config::read_only_on(editor.read_only_lock, config::READ_ONLY_LOCK_WARN),
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MEditAutoDetectCodePage"),
+        editor.auto_detect_code_page,
+    );
+    dialog.label(&crate::lang::msg("MEditConfigDefaultCodePage"));
+    dialog.edit("", &editor.default_code_page.to_string());
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn color_menu(app: &mut App) {
@@ -1020,37 +1005,21 @@ fn color_group_menu(id: &str) -> Option<VMenu> {
     ))
 }
 
-fn color_edit_form(app: &App, name: &str) -> Form {
+fn color_edit_form(app: &App, name: &str) -> crate::dialog::Dialog {
     let stored = crate::configdb::ConfigDb::open()
         .ok()
         .and_then(|db| db.get_color(name));
-    let (fg, bg) =
-        crate::colors::shown_indexes(stored.as_deref(), &app.config.color_scheme, name);
+    let (fg, bg) = crate::colors::shown_indexes(stored.as_deref(), &app.config.color_scheme, name);
     let title = crate::colors::leaf_msg(name)
         .map(crate::lang::msg)
         .unwrap_or_else(|| crate::lang::msg("MSetColorTitle"));
-    Form {
-        id: format!("colors.edit:{name}"),
-        title,
-        warn: false,
-        width: 40,
-        fields: vec![
-            Field::Label(crate::lang::msg("MSetColorForeground")),
-            edit_field(fg.to_string()),
-            Field::Label(crate::lang::msg("MSetColorBackground")),
-            edit_field(bg.to_string()),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }
+    let mut dialog = crate::dialog::DialogBuilder::new(&format!("colors.edit:{name}"), &title, 40);
+    dialog.label(&crate::lang::msg("MSetColorForeground"));
+    dialog.edit("", &fg.to_string());
+    dialog.label(&crate::lang::msg("MSetColorBackground"));
+    dialog.edit("", &bg.to_string());
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    dialog.build()
 }
 
 fn apply_color_edit(app: &mut App, name: &str, texts: &[String]) {
@@ -1082,7 +1051,7 @@ fn color_pick(app: &mut App, item: &str) {
 
 fn color_group_pick(app: &mut App, item: &str) {
     if let Some(name) = item.strip_prefix("name:") {
-        app.modal.push(Modal::Form(color_edit_form(app, name)));
+        app.modal.push(Modal::Dialog(color_edit_form(app, name)));
         return;
     }
     if let Some(menu) = color_group_menu(item) {
@@ -1103,36 +1072,23 @@ pub(crate) fn highlight_rules_menu(rules: &[config::HighlightRule]) -> VMenu {
     )
 }
 
-pub(crate) fn highlight_form(rule: &config::HighlightRule) -> Form {
-    Form {
-        id: "opt.highlight.edit".into(),
-        title: crate::lang::msg("MFileHilightTitle"),
-        warn: false,
-        width: 76,
-        fields: vec![
-            Field::Label(crate::lang::msg("MFileFilterMatchMask")),
-            edit_field(&rule.mask),
-            Field::Label(crate::lang::msg("MHighlightMark")),
-            edit_field(&rule.mark),
-            Field::Label(crate::lang::msg("MSetColorForeground")),
-            edit_field(rule.fg.to_string()),
-            Field::Check {
-                label: crate::lang::msg("MHighlightContinueProcessing"),
-                value: rule.continue_processing,
-                disabled: false,
-            },
-        ],
-        buttons: vec![
-            Button {
-                label: crate::lang::msg("MOk"),
-            },
-            Button {
-                label: crate::lang::msg("MCancel"),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }
+pub(crate) fn highlight_form(rule: &config::HighlightRule) -> crate::dialog::Dialog {
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.highlight.edit", &crate::lang::msg("MFileHilightTitle"), 76);
+    dialog.label(&crate::lang::msg("MFileFilterMatchMask"));
+    dialog.edit("", &rule.mask);
+    dialog.label(&crate::lang::msg("MHighlightMark"));
+    let mark = dialog.edit("", &rule.mark);
+    dialog.label(&crate::lang::msg("MSetColorForeground"));
+    let fg = dialog.edit("", &rule.fg.to_string());
+    dialog.highlight_preview(rule, mark, fg);
+    dialog.checkbox(
+        &crate::lang::msg("MHighlightContinueProcessing"),
+        rule.continue_processing,
+    );
+    dialog.ok_cancel();
+    dialog.button("&Colors…", crate::dialog::ButtonRole::Command(crate::dialog::DialogCommand::HighlightColors));
+    dialog.build()
 }
 
 fn highlight_items(rules: &[config::HighlightRule]) -> Vec<VItem> {
@@ -1153,7 +1109,7 @@ fn highlight_command(app: &mut App, cmd: HighlightCmd) {
                 menu.highlight_insert = true;
             }
             app.modal
-                .push(Modal::Form(highlight_form(&config::HighlightRule::default())));
+                .push(Modal::Dialog(highlight_form(&config::HighlightRule::default())));
         }
         HighlightCmd::Edit => {
             if let Some(menu) = highlight_menu_mut(app) {
@@ -1168,7 +1124,7 @@ fn highlight_command(app: &mut App, cmd: HighlightCmd) {
                 .get(index)
                 .cloned()
                 .unwrap_or_default();
-            app.modal.push(Modal::Form(highlight_form(&rule)));
+            app.modal.push(Modal::Dialog(highlight_form(&rule)));
         }
         HighlightCmd::Delete => {
             let Some(index) = selected_highlight(app) else {
@@ -1191,7 +1147,7 @@ fn highlight_command(app: &mut App, cmd: HighlightCmd) {
     }
 }
 
-fn apply_highlight_edit(app: &mut App, texts: &[String], checks: &[bool]) {
+fn apply_highlight_edit(app: &mut App, texts: &[String], checks: &[bool], colors: Option<crate::filefilterparams::HighlightColors>) {
     let insert = highlight_menu(app).is_some_and(|menu| menu.highlight_insert);
     let rule = config::HighlightRule::from_form(texts, checks);
     let mut rules = app.config.highlights.clone();
@@ -1217,6 +1173,10 @@ fn apply_highlight_edit(app: &mut App, texts: &[String], checks: &[bool]) {
         }
         return;
     };
+    if let Some(colors) = colors {
+        rules[cursor].colors = colors;
+        rules[cursor].legacy_fg = false;
+    }
     store_highlights(app, rules, cursor);
 }
 
@@ -1395,8 +1355,11 @@ fn finish_quit(app: &mut App) {
 pub fn on_done(app: &mut App, done: Done) {
     match done {
         Done::Dialog(result) if matches!(result.id.as_str(), "copy" | "move") => {
+            if let Some(dest) = result.texts.first() { crate::dialog::history::remember_copy(app, dest); }
             on_form(app, &result.id, &result.texts, &result.checks, &[])
         }
+        Done::UserMenuEdit(insert) => crate::user_menu::edit(app, insert),
+        Done::Dialog(result) if result.id == "usermenu.item" => crate::user_menu::refresh(app),
         Done::Dialog(result) if result.id == "transfer.rename" => {
             if let Some(Job::Transfer(t)) = app.job.as_mut() {
                 match jobs::rename_conflict(t, &result.texts[0], result.checks[0]) {
@@ -1416,13 +1379,17 @@ pub fn on_done(app: &mut App, done: Done) {
             }
         }
         Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
+        Done::Dialog(result) if result.id == "opt.highlight.edit" =>
+            apply_highlight_edit(app, &result.texts, &result.checks, result.highlight_colors),
+        Done::Dialog(result) if result.id.starts_with("highlight.color.") =>
+            crate::dialog::highlight::accept(app, result),
         Done::Dialog(result) if result.id == "opt.desc" => {
             let mode = result.radio_selections[0].map(|index| index as i64);
             on_form(app, &result.id, &result.texts, &result.checks, mode.as_slice());
         }
         Done::Dialog(result) if result.id == "opt.system" => apply_system_settings(app, result),
         Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
-        Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),
+        Done::Dialog(result) => on_form(app, &result.id, &result.texts, &result.checks, &result.combo_values),
         Done::Menu { id } => {
             app.last_menu = Some(id.clone());
             run_menu(app, &id);
@@ -1482,6 +1449,11 @@ fn open_history_path(app: &mut App, action: HistoryPathAction, index: usize) {
     }
     match action {
         Folder | FolderWithoutHistory => app.change_dir(path, action == Folder),
+        PassiveFolder if app.side(app.active.other()).view == PanelView::Tree => {
+            if crate::tree::set_cur_dir(app, app.active.other(), &path) {
+                app.push_folder_history(path);
+            }
+        }
         PassiveFolder => open_on_side(app, app.active.other(), path),
         Edit => open_editor(app, &path),
         View => open_viewer(app, &path),
@@ -1494,6 +1466,8 @@ fn open_history_path(app: &mut App, action: HistoryPathAction, index: usize) {
 
 fn on_pick(app: &mut App, menu: &str, item: &str) {
     match menu {
+        "highlight.components" => { if let Ok(index) = item.parse() { crate::dialog::highlight::open(app, index); } },
+        "dialog.edit.history" => crate::dialog::history::accept(app, item),
         "panel.info.sections" => {
             let (mode, index) = match item.split_once(':') {
                 Some(("+", id)) => (Some(true), id),
@@ -1553,7 +1527,7 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             if let Some(d) = item.strip_prefix("mode.") {
                 if let Ok(n) = d.parse::<u8>() {
                     app.active_side_mut().files.set_view_mode(filelist::mode_from_digit(n));
-                    app.active_side_mut().view = PanelView::Files;
+                    app.active_side_mut().restore_files();
                     crate::input::ensure_active_file_visible(app);
                 }
             }
@@ -1563,6 +1537,7 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         "opt.language" => {
             if app.config.language.choose(item) {
                 if let Ok(db) = crate::configdb::ConfigDb::open() {
+                    app.config.keybar_labels = crate::keys::keybar::CustomLabels::load(&db, &app.config.language.main);
                     let _ = app.config.write_language(&db);
                 }
             }
@@ -1575,28 +1550,21 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             }
         }
         "assoc" => match item {
-            "add" => app.modal.push(Modal::Form(Form {
-                id: "assoc.add".into(),
-                title: "Association".into(),
-                warn: false,
-                width: 64,
-                fields: vec![
-                    Field::Label("Mask".into()),
-                    edit_field("*.*"),
-                    Field::Label("Command".into()),
-                    edit_field("echo !.!"),
-                ],
-                buttons: vec![
-                    Button {
-                        label: "&Add".into(),
-                    },
-                    Button {
-                        label: "&Cancel".into(),
-                    },
-                ],
-                focus: 0,
-                button: 0,
-            })),
+            "add" => {
+                let mut dialog = crate::dialog::DialogBuilder::new("assoc.add", "Association", 64);
+                dialog.edit("&Mask", "*.*");
+                dialog.edit("&Command", "echo !.!");
+                dialog.ok_cancel_with("&Add", "&Cancel");
+                let groups = app.config.mask_groups.clone();
+                dialog.on_close(move |draft, accept| {
+                    if accept.is_some() && !crate::filemasks::FileMasks::new()
+                        .set_with_groups(draft.first_edit_text().unwrap_or_default(), &groups) {
+                        return Err("Enter a valid file mask.".into());
+                    }
+                    Ok(())
+                });
+                app.modal.push(Modal::Dialog(dialog.build()));
+            }
             "clear" => app.config.associations.clear(),
             _ => {}
         },
@@ -1608,7 +1576,7 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
                     }
                 }
             } else if item == "set" {
-                app.modal.push(Modal::Form(text_form(
+                app.modal.push(Modal::Dialog(text_dialog(
                     "shortcut.set",
                     "Assign shortcut",
                     "Slot 0-9",
@@ -1692,7 +1660,7 @@ fn plugin_pick(app: &mut App, item: &str) {
             let opt = side.files.opt.clone();
             let mode = side.files.mode;
             side.files = FileList::open(Place::Temp { title: "Temporary panel".into(), items }, opt, mode);
-            side.view = PanelView::Files;
+            side.change_view(PanelView::Files);
         }
         "tmp.add" => {
             if app.active_side().view == PanelView::Tree { return; }
@@ -1721,6 +1689,7 @@ fn plugin_pick(app: &mut App, item: &str) {
 
 fn on_ask(app: &mut App, id: &str, button: usize) {
     match id {
+        "history.cmd.clear" if button == 0 => crate::command_history::clear(app),
         "link.error" => crate::links::resume(app, button),
         "mkdir.error" => crate::mkdir::resume(app, button),
         "panel.filter.delete" if button == 0 => crate::filtermenu::delete(app),
@@ -1776,7 +1745,7 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
                             &msg("MCopyRenameTitle"),
                             76,
                         );
-                        d.edit(&msg("MCopyRenameText"), &platform::path::display(&name));
+                        d.history_edit(&msg("MCopyRenameText"), &platform::path::display(&name), "CopyAskOverwrite", app.config.dialog.edit_history);
                         d.checkbox(&msg("MCopyRememberChoice"), false);
                         d.ok_cancel();
                         app.modal.push(Modal::Dialog(d.build()));
@@ -2112,7 +2081,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let _ = app.config.write_editor(&db);
             }
         }
-        "opt.highlight.edit" => apply_highlight_edit(app, texts, checks),
+        "opt.highlight.edit" => apply_highlight_edit(app, texts, checks, None),
         "assoc.add" => {
             let mask = texts.first().cloned().unwrap_or_default();
             let command = texts.get(1).cloned().unwrap_or_default();
@@ -2325,40 +2294,12 @@ fn edit_user_menu(app: &mut App) {
     if !fs::exists(&path) {
         let mut text = String::from("# label | command\n");
         for item in &app.config.user_menu {
-            text.push_str(&item.label);
-            text.push('|');
-            text.push_str(&item.command);
-            text.push('\n');
+            text.push_str(&crate::user_menu::serialize(item, "\n"));
         }
         let _ = fs::write_bytes(&path, text.as_bytes());
     }
     open_editor(app, &path);
-    app.config.user_menu = read_user_menu(&path);
-}
-
-fn read_user_menu(path: &Path) -> Vec<UserItem> {
-    let Ok(bytes) = fs::read_bytes(path) else {
-        return Config::default().user_menu;
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut items = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((label, command)) = line.split_once('|') {
-            items.push(UserItem {
-                label: label.trim().to_string(),
-                command: command.trim().to_string(),
-            });
-        }
-    }
-    if items.is_empty() {
-        Config::default().user_menu
-    } else {
-        items
-    }
+    app.config.user_menu = crate::user_menu::read(&path);
 }
 
 pub fn expand_template(tmpl: &str, file: &Path) -> String {
@@ -2406,7 +2347,7 @@ pub fn run_current_or_insert(app: &mut App) {
             } else {
                 entry.info.name.clone()
             };
-            app.cmdline.insert(&name);
+            crate::input::insert_command_text(app, &name);
         }
         _ => {}
     }
@@ -2428,12 +2369,14 @@ pub fn execute_cmdline(app: &mut App) {
         run_current_or_insert(app);
         return;
     }
-    let cwd = app.work_dir();
+    let cwd = app.command_directory();
     if let Err(error) = app.config.remember_command(&line, &cwd) {
         warn(app, "Command history", &error.to_string());
     }
-    app.shell = Some(ShellCmd { line, cwd });
     app.cmdline.clear();
+    #[cfg(target_os = "linux")]
+    if crate::cmdline::directory_command(app, &line, &cwd) { return; }
+    app.shell = Some(ShellCmd { line, cwd });
 }
 
 pub fn poll_job_prompt(app: &mut App) {
@@ -2539,38 +2482,21 @@ pub fn finish_if_done(app: &mut App, done: bool) {
 }
 
 pub fn search_dialog(app: &mut App) {
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         "search", "Search", "Find", "", "&Find", "&Cancel",
     )));
 }
 
 pub fn replace_dialog(app: &mut App) {
-    app.modal.push(Modal::Form(Form {
-        id: "replace".into(),
-        title: "Replace".into(),
-        warn: false,
-        width: 50,
-        fields: vec![
-            Field::Label("Find".into()),
-            edit_field(""),
-            Field::Label("Replace with".into()),
-            edit_field(""),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Replace".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new("replace", "Replace", 50);
+    dialog.edit("Find", "");
+    dialog.edit("Replace with", "");
+    dialog.ok_cancel_with("&Replace", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 pub fn goto_dialog(app: &mut App) {
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         "goto", "Go to", "Line", "1", "&Go", "&Cancel",
     )));
 }
@@ -2589,7 +2515,7 @@ pub fn save_as_dialog(app: &mut App) {
             _ => None,
         })
         .unwrap_or_default();
-    app.modal.push(Modal::Form(text_form(
+    app.modal.push(Modal::Dialog(text_dialog(
         "saveas",
         "Save as",
         "File name",
@@ -2630,8 +2556,7 @@ pub(crate) fn open_on_side(app: &mut App, side: SideId, path: PathBuf) {
     let mode = app.side(side).files.mode;
     let panel = app.side_mut(side);
     panel.files = FileList::open(Place::Dir(path.clone()), opt, mode);
-    panel.view = PanelView::Files;
-    panel.tree = TreePanel::default();
+    panel.change_view(PanelView::Files);
     app.push_folder_history(path);
 }
 
@@ -2692,132 +2617,95 @@ fn interface_settings(app: &mut App) {
     let use_mouse = app.config.use_mouse;
     let show_keybar = app.config.show_keybar;
     let ui = app.config.interface.clone();
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.interface".into(),
-        title: crate::lang::msg("MConfigInterfaceTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MConfigClock", show_clock),
-            check("MConfigMouse", use_mouse),
-            check("MConfigKeyBar", show_keybar),
-            check("MConfigMenuBar", ui.show_menu_bar),
-            check("MConfigSaver", ui.screen_saver),
-            edit_field(ui.screen_saver_time.to_string()),
-            Field::Label(crate::lang::msg("MConfigSaverMinutes")),
-            check("MConfigCopyTotal", ui.copy_show_total),
-            check("MConfigCopyTimeRule", ui.copy_time_rule != 0),
-            check("MConfigDeleteTotal", ui.del_show_total),
-            check("MConfigPgUpChangeDisk", ui.ctrl_pg_up),
-            check(
-                "MConfigUseVirtualTerminalForRendering",
-                ui.virtual_terminal_rendering,
-            ),
-            check(
-                "MConfigFullWidthAwareRendering",
-                ui.full_width_aware_rendering,
-            ),
-            check("MConfigClearType", ui.clear_type),
-            check("MConfigSetConsoleIcon", ui.set_icon),
-            edit_field(ui.icon_index.to_string()),
-            check("MConfigSetAdminConsoleIcon", ui.set_admin_icon),
-            Field::Label(crate::lang::msg("MConfigTitleAddons")),
-            edit_field(ui.title_addons),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.interface", &crate::lang::msg("MConfigInterfaceTitle"), 56);
+    dialog.checkbox(&crate::lang::msg("MConfigClock"), show_clock);
+    dialog.checkbox(&crate::lang::msg("MConfigMouse"), use_mouse);
+    dialog.checkbox(&crate::lang::msg("MConfigKeyBar"), show_keybar);
+    dialog.checkbox(&crate::lang::msg("MConfigMenuBar"), ui.show_menu_bar);
+    dialog.checkbox(&crate::lang::msg("MConfigSaver"), ui.screen_saver);
+    dialog.edit("", &ui.screen_saver_time.to_string());
+    dialog.label(&crate::lang::msg("MConfigSaverMinutes"));
+    dialog.checkbox(&crate::lang::msg("MConfigCopyTotal"), ui.copy_show_total);
+    dialog.checkbox(&crate::lang::msg("MConfigCopyTimeRule"), ui.copy_time_rule != 0);
+    dialog.checkbox(&crate::lang::msg("MConfigDeleteTotal"), ui.del_show_total);
+    dialog.checkbox(&crate::lang::msg("MConfigPgUpChangeDisk"), ui.ctrl_pg_up);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigUseVirtualTerminalForRendering"),
+        ui.virtual_terminal_rendering,
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MConfigFullWidthAwareRendering"),
+        ui.full_width_aware_rendering,
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigClearType"), ui.clear_type);
+    dialog.columns(
+        |dialog| { dialog.checkbox(&crate::lang::msg("MConfigSetConsoleIcon"), ui.set_icon); },
+        |dialog| { dialog.edit("", &ui.icon_index.to_string()); },
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigSetAdminConsoleIcon"), ui.set_admin_icon);
+    dialog.label(&crate::lang::msg("MConfigTitleAddons"));
+    dialog.edit("", &ui.title_addons);
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn tree_settings(app: &mut App) {
     let tree = &app.config.tree;
-    app.modal.push(Modal::Form(Form {
-        id: "opt.tree".into(),
-        title: crate::lang::msg("MConfigTreeTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            Field::Check {
-                label: crate::lang::msg("MConfigTreeAutoChange"),
-                value: tree.auto_change_folder,
-                disabled: false,
-            },
-            Field::Label(crate::lang::msg("MConfigTreeLabelMinFolder")),
-            edit_field(tree.min_tree_count.to_string()),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new("opt.tree", &crate::lang::msg("MConfigTreeTitle"), 56);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigTreeAutoChange"),
+        tree.auto_change_folder,
+    );
+    dialog.label(&crate::lang::msg("MConfigTreeLabelMinFolder"));
+    dialog.edit("", &tree.min_tree_count.to_string());
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn panel_settings(app: &mut App) {
     let panel = &app.config.panel;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.panel".into(),
-        title: crate::lang::msg("MConfigPanelTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MConfigHidden", panel.show_hidden),
-            check("MConfigHighlight", panel.highlight),
-            check("MConfigSelectFolders", panel.select_folders),
-            check("MConfigRightClickSelect", panel.right_click_select),
-            check("MConfigSortFolderExt", panel.sort_folder_ext),
-            check("MConfigAllowReverseSort", panel.reverse_sort),
-            check("MConfigAutoUpdateLimit", panel.auto_update_limit != 0),
-            Field::Label(crate::lang::msg("MConfigAutoUpdateLimit2")),
-            edit_field(panel.auto_update_limit.to_string()),
-            check(
-                "MConfigAutoUpdateRemoteDrive",
-                panel.auto_update_remote_drive,
-            ),
-            check("MConfigShowColumns", panel.column_titles),
-            check("MConfigShowStatus", panel.status_line),
-            check("MConfigDetailedJunction", panel.detailed_junction),
-            check("MConfigShowTotal", panel.total_info),
-            check("MConfigShowFree", panel.free_info),
-            check("MConfigShowScrollbar", panel.scrollbar),
-            check("MConfigShowScreensNumber", panel.screens_number),
-            check("MConfigShowSortMode", panel.sort_mode),
-            check("MConfigShowDotsInRoot", panel.show_dots_in_root),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.panel", &crate::lang::msg("MConfigPanelTitle"), 56);
+    dialog.checkbox(&crate::lang::msg("MConfigHidden"), panel.show_hidden);
+    dialog.checkbox(&crate::lang::msg("MConfigHighlight"), panel.highlight);
+    dialog.checkbox(&crate::lang::msg("MConfigSelectFolders"), panel.select_folders);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigRightClickSelect"),
+        panel.right_click_select,
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigSortFolderExt"), panel.sort_folder_ext);
+    dialog.checkbox(&crate::lang::msg("MConfigAllowReverseSort"), panel.reverse_sort);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigAutoUpdateLimit"),
+        panel.auto_update_limit != 0,
+    );
+    dialog.label(&crate::lang::msg("MConfigAutoUpdateLimit2"));
+    dialog.edit("", &panel.auto_update_limit.to_string());
+    dialog.checkbox(
+        &crate::lang::msg("MConfigAutoUpdateRemoteDrive"),
+        panel.auto_update_remote_drive,
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigShowColumns"), panel.column_titles);
+    dialog.checkbox(&crate::lang::msg("MConfigShowStatus"), panel.status_line);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigDetailedJunction"),
+        panel.detailed_junction,
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigShowTotal"), panel.total_info);
+    dialog.checkbox(&crate::lang::msg("MConfigShowFree"), panel.free_info);
+    dialog.checkbox(&crate::lang::msg("MConfigShowScrollbar"), panel.scrollbar);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigShowScreensNumber"),
+        panel.screens_number,
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigShowSortMode"), panel.sort_mode);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigShowDotsInRoot"),
+        panel.show_dots_in_root,
+    );
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn system_settings(app: &mut App) {
@@ -2835,7 +2723,11 @@ fn system_settings(app: &mut App) {
         ("MConfigRegisteredTypes", system.use_registered_types),
         ("MConfigUpdateEnvironment", system.update_environment),
     ] {
-        dialog.checkbox(&msg(id), checked);
+        if id == "MConfigSaveHistory" {
+            dialog.three_state_checkbox(&msg(id), (!system.isolate_command_history).then_some(checked));
+        } else {
+            dialog.checkbox(&msg(id), checked);
+        }
     }
     dialog.label(&msg("MConfigElevation"));
     for (id, bit) in [
@@ -2864,13 +2756,18 @@ fn system_settings(app: &mut App) {
 
 fn apply_system_settings(app: &mut App, result: crate::dialog::DialogResult) {
     let mut system = app.config.system.clone();
-    system.apply_dialog(&result.checks, result.combos[0]);
+    let state = result.three_state_checks[0];
+    let mut checks = result.checks;
+    checks.insert(4, state != Some(false));
+    system.apply_dialog(&checks, result.combos[0]);
+    system.isolate_command_history = state.is_none();
     let switching = system.save_history != app.config.system.save_history;
     let profile = app.config.live_history_db.as_deref();
     let db = profile.map_or_else(crate::configdb::ConfigDb::open, crate::configdb::ConfigDb::open_at);
     let written = db.and_then(|db| db.atomic(|| {
-        let history = if switching && system.save_history && profile.is_some() {
-            Some(db.command_history()?)
+        let history = if (switching || system.isolate_command_history != app.config.system.isolate_command_history) && system.save_history && profile.is_some() {
+            Some(db.command_records(|time| app.config.visible_command_time(system.isolate_command_history, time))?
+                .into_iter().map(|r| r.name).collect())
         } else { None };
         system.save_dialog(&db)?;
         Ok(history)
@@ -2884,7 +2781,8 @@ fn apply_system_settings(app: &mut App, result: crate::dialog::DialogResult) {
             app.config.switch_command_history(history);
             app.cmdline.reset_history_navigation();
         }
-        Ok(_) => {}
+        Ok(Some(names)) => { app.config.history_cmd = names; app.cmdline.reset_history_navigation(); }
+        Ok(None) => {}
     }
     let order = system.text_order();
     if order != app.config.system.text_order() {
@@ -2904,77 +2802,48 @@ fn apply_system_settings(app: &mut App, result: crate::dialog::DialogResult) {
 
 fn vmenu_settings(app: &mut App) {
     let vmenu = &app.config.vmenu;
-    let items = vmenu_click_items();
-    let combo = |label: &str, value: i64| Field::Combo {
-        label: crate::lang::msg(label),
-        value,
-        items: items.clone(),
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.vmenu".into(),
-        title: crate::lang::msg("MConfigVMenuTitle"),
-        warn: false,
-        width: 78,
-        fields: vec![
-            combo("MConfigVMenuLBtnClick", vmenu.l_btn_click),
-            combo("MConfigVMenuRBtnClick", vmenu.r_btn_click),
-            combo("MConfigVMenuMBtnClick", vmenu.m_btn_click),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.vmenu", &crate::lang::msg("MConfigVMenuTitle"), 78);
+    dialog.value_combo(
+        &crate::lang::msg("MConfigVMenuLBtnClick"),
+        vmenu_click_items(),
+        vmenu.l_btn_click,
+    );
+    dialog.value_combo(
+        &crate::lang::msg("MConfigVMenuRBtnClick"),
+        vmenu_click_items(),
+        vmenu.r_btn_click,
+    );
+    dialog.value_combo(
+        &crate::lang::msg("MConfigVMenuMBtnClick"),
+        vmenu_click_items(),
+        vmenu.m_btn_click,
+    );
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn info_panel_settings(app: &mut App) {
     let info = &app.config.info_panel;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    let combo = |label: &str, value: i64, items: Vec<(i64, String)>| Field::Combo {
-        label: crate::lang::msg(label),
-        value,
-        items,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.info".into(),
-        title: crate::lang::msg("MConfigInfoPanelTitle"),
-        warn: false,
-        width: 78,
-        fields: vec![
-            check("MConfigInfoPanelShowPowerStatus", info.show_power_status),
-            check("MConfigInfoPanelShowCDInfo", info.show_cd_info),
-            combo(
-                "MConfigInfoPanelCNTitle",
-                info.computer_name_format,
-                computer_name_items(),
-            ),
-            combo(
-                "MConfigInfoPanelUNTitle",
-                info.user_name_format,
-                user_name_items(),
-            ),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.info", &crate::lang::msg("MConfigInfoPanelTitle"), 78);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigInfoPanelShowPowerStatus"),
+        info.show_power_status,
+    );
+    dialog.checkbox(&crate::lang::msg("MConfigInfoPanelShowCDInfo"), info.show_cd_info);
+    dialog.value_combo(
+        &crate::lang::msg("MConfigInfoPanelCNTitle"),
+        computer_name_items(),
+        info.computer_name_format,
+    );
+    dialog.value_combo(
+        &crate::lang::msg("MConfigInfoPanelUNTitle"),
+        user_name_items(),
+        info.user_name_format,
+    );
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 const PANEL_MODE_MESSAGES: [(u8, &str); 10] = [
@@ -3007,43 +2876,24 @@ pub(crate) fn panel_modes_menu(db: Option<&crate::configdb::ConfigDb>) -> VMenu 
     )
 }
 
-pub(crate) fn panel_mode_form(mode: &config::PanelMode) -> Form {
-    let mut fields = vec![
-        Field::Label(crate::lang::msg("MEditPanelModeName")),
-        edit_field(&mode.name),
-        Field::Label(crate::lang::msg("MEditPanelModeTypes")),
-        edit_field(&mode.column_titles),
-        Field::Label(crate::lang::msg("MEditPanelModeWidths")),
-        edit_field(&mode.column_widths),
-        Field::Label(crate::lang::msg("MEditPanelModeStatusTypes")),
-        edit_field(&mode.status_column_titles),
-        Field::Label(crate::lang::msg("MEditPanelModeStatusWidths")),
-        edit_field(&mode.status_column_widths),
-    ];
+pub(crate) fn panel_mode_form(mode: &config::PanelMode) -> crate::dialog::Dialog {
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.modes.edit", &crate::lang::msg("MEditPanelModes"), 76);
+    dialog.label(&crate::lang::msg("MEditPanelModeName"));
+    dialog.edit("", &mode.name);
+    dialog.label(&crate::lang::msg("MEditPanelModeTypes"));
+    dialog.edit("", &mode.column_titles);
+    dialog.label(&crate::lang::msg("MEditPanelModeWidths"));
+    dialog.edit("", &mode.column_widths);
+    dialog.label(&crate::lang::msg("MEditPanelModeStatusTypes"));
+    dialog.edit("", &mode.status_column_titles);
+    dialog.label(&crate::lang::msg("MEditPanelModeStatusWidths"));
+    dialog.edit("", &mode.status_column_widths);
     for (id, on) in PANEL_MODE_CHECKS.iter().copied().zip(mode.checks()) {
-        fields.push(Field::Check {
-            label: crate::lang::msg(id),
-            value: on,
-            disabled: false,
-        });
+        dialog.checkbox(&crate::lang::msg(id), on);
     }
-    Form {
-        id: "opt.modes.edit".into(),
-        title: crate::lang::msg("MEditPanelModes"),
-        warn: false,
-        width: 76,
-        fields,
-        buttons: vec![
-            Button {
-                label: crate::lang::msg("MOk"),
-            },
-            Button {
-                label: crate::lang::msg("MCancel"),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }
+    dialog.ok_cancel();
+    dialog.build()
 }
 
 fn open_panel_modes(app: &mut App) {
@@ -3092,7 +2942,7 @@ fn panel_mode_command(app: &mut App, cmd: ModeCmd) {
                 menu.modes_insert = true;
             }
             app.modal
-                .push(Modal::Form(panel_mode_form(&config::PanelMode::default())));
+                .push(Modal::Dialog(panel_mode_form(&config::PanelMode::default())));
         }
         ModeCmd::Edit => {
             if let Some(menu) = modes_menu_mut(app) {
@@ -3104,7 +2954,7 @@ fn panel_mode_command(app: &mut App, cmd: ModeCmd) {
             let mode = existing_config_db()
                 .map(|db| config::load_panel_mode(&db, slot))
                 .unwrap_or_default();
-            app.modal.push(Modal::Form(panel_mode_form(&mode)));
+            app.modal.push(Modal::Dialog(panel_mode_form(&mode)));
         }
         ModeCmd::Delete => {
             let Some(config::PanelModeSlot::Custom(index)) = selected_mode_slot(app) else {
@@ -3173,7 +3023,7 @@ fn mask_group_command(app: &mut App, cmd: crate::widgets::MaskCmd) {
     match cmd {
         crate::widgets::MaskCmd::Insert => {
             app.modal
-                .push(Modal::Form(mask_group_form("opt.masks.insert", "", "")));
+                .push(Modal::Dialog(mask_group_form("opt.masks.insert", "", "")));
         }
         crate::widgets::MaskCmd::Edit => {
             let Some(name) = selected_mask_name(app) else {
@@ -3182,7 +3032,7 @@ fn mask_group_command(app: &mut App, cmd: crate::widgets::MaskCmd) {
             let value = existing_config_db()
                 .and_then(|db| db.get_string(config::MASKS_KEY, &name))
                 .unwrap_or_default();
-            app.modal.push(Modal::Form(mask_group_form(
+            app.modal.push(Modal::Dialog(mask_group_form(
                 "opt.masks.edit",
                 &name,
                 &value,
@@ -3224,41 +3074,23 @@ fn mask_group_command(app: &mut App, cmd: crate::widgets::MaskCmd) {
             let label = crate::lang::msg("MMaskGroupFindMask");
             let ok = crate::lang::msg("MOk");
             let cancel = crate::lang::msg("MCancel");
-            app.modal.push(Modal::Form(text_form(
-                "opt.masks.find",
-                &title,
-                &label,
-                "",
-                &ok,
-                &cancel,
-            )));
+            let mut dialog = crate::dialog::DialogBuilder::new("opt.masks.find", &title, 62);
+            dialog.label(&label);
+            dialog.edit("", "");
+            dialog.ok_cancel_with(&ok, &cancel);
+            app.modal.push(Modal::Dialog(dialog.build()));
         }
     }
 }
 
-fn mask_group_form(id: &str, name: &str, masks: &str) -> Form {
-    Form {
-        id: id.into(),
-        title: crate::lang::msg("MMaskGroupTitle"),
-        warn: false,
-        width: 72,
-        fields: vec![
-            Field::Label(crate::lang::msg("MMaskGroupName")),
-            edit_field(name),
-            Field::Label(crate::lang::msg("MMaskGroupMasks")),
-            edit_field(masks),
-        ],
-        buttons: vec![
-            Button {
-                label: crate::lang::msg("MOk"),
-            },
-            Button {
-                label: crate::lang::msg("MCancel"),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }
+fn mask_group_form(id: &str, name: &str, masks: &str) -> crate::dialog::Dialog {
+    let mut dialog = crate::dialog::DialogBuilder::new(id, &crate::lang::msg("MMaskGroupTitle"), 72);
+    dialog.label(&crate::lang::msg("MMaskGroupName"));
+    dialog.edit("", &name);
+    dialog.label(&crate::lang::msg("MMaskGroupMasks"));
+    dialog.edit("", &masks);
+    dialog.ok_cancel();
+    dialog.build()
 }
 
 fn apply_mask_filter(app: &mut App, typed: &str) {
@@ -3428,36 +3260,29 @@ fn autocomplete_settings(app: &mut App) {
 
 fn cmdline_settings(app: &mut App) {
     let cmdline = &app.config.cmdline;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.cmdline".into(),
-        title: crate::lang::msg("MConfigCmdlineTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MConfigCmdlineEditBlock", cmdline.edit_block),
-            check("MConfigCmdlineDelRemovesBlocks", cmdline.del_removes_blocks),
-            check("MConfigCmdlineAutoComplete", cmdline.auto_complete),
-            check("MConfigCmdlineUsePromptFormat", cmdline.use_prompt_format),
-            edit_field(cmdline.prompt_format.clone()),
-            check("MConfigCmdlineUseHomeDir", cmdline.use_home_dir),
-            edit_field(cmdline.home_dir.clone()),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.cmdline", &crate::lang::msg("MConfigCmdlineTitle"), 56);
+    dialog.checkbox(&crate::lang::msg("MConfigCmdlineEditBlock"), cmdline.edit_block);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigCmdlineDelRemovesBlocks"),
+        cmdline.del_removes_blocks,
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MConfigCmdlineAutoComplete"),
+        cmdline.auto_complete,
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MConfigCmdlineUsePromptFormat"),
+        cmdline.use_prompt_format,
+    );
+    dialog.edit("", &cmdline.prompt_format);
+    dialog.checkbox(
+        &crate::lang::msg("MConfigCmdlineUseHomeDir"),
+        cmdline.use_home_dir,
+    );
+    dialog.edit("", &cmdline.home_dir);
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn dialog_settings(app: &mut App) {
@@ -3481,37 +3306,33 @@ fn dialog_settings(app: &mut App) {
 
 fn plugins_manager_settings(app: &mut App) {
     let plug = &app.config.plugins_manager;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.plugman".into(),
-        title: crate::lang::msg("MPluginsManagerSettingsTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MPluginsManagerOEMPluginsSupport", plug.oem_plugins_support),
-            check("MPluginsManagerScanSymlinks", plug.scan_symlinks),
-            Field::Label(crate::lang::msg("MPluginConfirmationTitle")),
-            check("MPluginsManagerOFP", plug.open_file_plugin),
-            check("MPluginsManagerStdAssoc", plug.standard_association),
-            check("MPluginsManagerEvenOne", plug.even_if_only_one_plugin),
-            check("MPluginsManagerSFL", plug.set_find_list),
-            check("MPluginsManagerPF", plug.prefix),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new(
+        "opt.plugman",
+        &crate::lang::msg("MPluginsManagerSettingsTitle"),
+        56,
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MPluginsManagerOEMPluginsSupport"),
+        plug.oem_plugins_support,
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MPluginsManagerScanSymlinks"),
+        plug.scan_symlinks,
+    );
+    dialog.label(&crate::lang::msg("MPluginConfirmationTitle"));
+    dialog.checkbox(&crate::lang::msg("MPluginsManagerOFP"), plug.open_file_plugin);
+    dialog.checkbox(
+        &crate::lang::msg("MPluginsManagerStdAssoc"),
+        plug.standard_association,
+    );
+    dialog.checkbox(
+        &crate::lang::msg("MPluginsManagerEvenOne"),
+        plug.even_if_only_one_plugin,
+    );
+    dialog.checkbox(&crate::lang::msg("MPluginsManagerSFL"), plug.set_find_list);
+    dialog.checkbox(&crate::lang::msg("MPluginsManagerPF"), plug.prefix);
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 /// `wrap` stays `config.viewer_wrap`. Tab size and visible NUL come from `Viewer` rows.
@@ -3526,86 +3347,75 @@ pub(crate) fn configured_viewer(app: &App, path: &Path) -> Result<Viewer, String
 
 fn viewer_settings(app: &mut App) {
     let viewer = &app.config.viewer;
-    let check = |id: &str, value: bool, disabled: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled,
-    };
-    let save_codepage = if viewer.save_pos {
-        true
-    } else {
-        viewer.save_codepage
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.viewer".into(),
-        title: crate::lang::msg("MViewConfigTitle"),
-        warn: false,
-        width: 72,
-        fields: vec![
-            check("MViewConfigExternalF3", viewer.use_external_viewer, false),
-            Field::Label(crate::lang::msg("MViewConfigExternalCommand")),
-            edit_field(&viewer.external_viewer_name),
-            Field::Label(crate::lang::msg("MViewConfigInternal")),
-            check(
-                "MViewConfigPersistentSelection",
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.viewer", &crate::lang::msg("MViewConfigTitle"), 72);
+    dialog.checkbox(
+        &crate::lang::msg("MViewConfigExternalF3"),
+        viewer.use_external_viewer,
+    );
+    dialog.label(&crate::lang::msg("MViewConfigExternalCommand"));
+    dialog.edit("", &viewer.external_viewer_name);
+    dialog.separator_text(&crate::lang::msg("MViewConfigInternal"));
+    dialog.columns(
+        |dialog| {
+            dialog.checkbox(
+                &crate::lang::msg("MViewConfigPersistentSelection"),
                 viewer.persistent_blocks,
-                false,
-            ),
-            edit_field(viewer.tab_size.to_string()),
-            Field::Label(crate::lang::msg("MViewConfigTabSize")),
-            check("MViewConfigArrows", viewer.show_arrows, false),
-            check("MViewConfigVisible0x00", viewer.visible_0x00, false),
-            check("MViewConfigScrollbar", viewer.show_scrollbar, false),
-            check("MViewConfigSavePos", viewer.save_pos, false),
-            check("MViewConfigSaveCodepage", save_codepage, viewer.save_pos),
-            check("MViewConfigSaveShortPos", viewer.save_short_pos, false),
-            edit_field(viewer.max_line_size.to_string()),
-            Field::Label(crate::lang::msg("MViewConfigMaxLineSize")),
-            check("MViewConfigSaveViewMode", viewer.save_view_mode, false),
-            check("MViewConfigSaveWrapMode", viewer.save_wrap_mode, false),
-            check("MViewConfigDetectDumpMode", viewer.detect_dump_mode, false),
-            check(
-                "MViewAutoDetectCodePage",
+            );
+            dialog.edit("", &viewer.tab_size.to_string());
+            dialog.label(&crate::lang::msg("MViewConfigTabSize"));
+        },
+        |dialog| {
+            dialog.checkbox(&crate::lang::msg("MViewConfigArrows"), viewer.show_arrows);
+            dialog.checkbox(&crate::lang::msg("MViewConfigVisible0x00"), viewer.visible_0x00);
+            dialog.checkbox(&crate::lang::msg("MViewConfigScrollbar"), viewer.show_scrollbar);
+        },
+    );
+    dialog.separator();
+    dialog.columns(
+        |dialog| {
+            let position = dialog.checkbox(&crate::lang::msg("MViewConfigSavePos"), viewer.save_pos);
+            let codepage = dialog.checkbox(&crate::lang::msg("MViewConfigSaveCodepage"), viewer.save_codepage);
+            dialog.link_force_checked(position, codepage);
+            dialog.checkbox(
+                &crate::lang::msg("MViewConfigSaveShortPos"),
+                viewer.save_short_pos,
+            );
+            dialog.edit("", &viewer.max_line_size.to_string());
+            dialog.label(&crate::lang::msg("MViewConfigMaxLineSize"));
+        },
+        |dialog| {
+            dialog.checkbox(
+                &crate::lang::msg("MViewConfigSaveViewMode"),
+                viewer.save_view_mode,
+            );
+            dialog.checkbox(
+                &crate::lang::msg("MViewConfigSaveWrapMode"),
+                viewer.save_wrap_mode,
+            );
+            dialog.checkbox(
+                &crate::lang::msg("MViewConfigDetectDumpMode"),
+                viewer.detect_dump_mode,
+            );
+            dialog.checkbox(
+                &crate::lang::msg("MViewAutoDetectCodePage"),
                 viewer.auto_detect_code_page,
-                false,
-            ),
-            Field::Label(crate::lang::msg("MViewConfigDefaultCodePage")),
-            edit_field(viewer.default_code_page.to_string()),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+            );
+        },
+    );
+    dialog.label(&crate::lang::msg("MViewConfigDefaultCodePage"));
+    dialog.edit("", &viewer.default_code_page.to_string());
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn folder_info_settings(app: &mut App) {
-    app.modal.push(Modal::Form(Form {
-        id: "opt.folderinfo".into(),
-        title: crate::lang::msg("MSetFolderInfoTitle"),
-        warn: false,
-        width: 76,
-        fields: vec![
-            Field::Label(crate::lang::msg("MSetFolderInfoNames")),
-            edit_field(&app.config.system.folder_info_files),
-        ],
-        buttons: vec![
-            Button {
-                label: crate::lang::msg("MOk"),
-            },
-            Button {
-                label: crate::lang::msg("MCancel"),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.folderinfo", &crate::lang::msg("MSetFolderInfoTitle"), 76);
+    dialog.label(&crate::lang::msg("MSetFolderInfoNames"));
+    dialog.edit("", &app.config.system.folder_info_files);
+    dialog.ok_cancel();
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn diz_settings(app: &mut App) {
@@ -3649,77 +3459,30 @@ fn confirmations_settings(app: &mut App) {
         ("MSetConfirmHistoryClear", confirm.history_clear),
         ("MSetConfirmExit", confirm.exit),
     ];
-    let fields = rows
-        .into_iter()
-        .map(|(id, value)| Field::Check {
-            label: crate::lang::msg(id),
-            value,
-            disabled: false,
-        })
-        .collect();
-    app.modal.push(Modal::Form(Form {
-        id: "opt.confirm".into(),
-        title: crate::lang::msg("MSetConfirmTitle"),
-        warn: false,
-        width: 56,
-        fields,
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog =
+        crate::dialog::DialogBuilder::new("opt.confirm", &crate::lang::msg("MSetConfirmTitle"), 56);
+    for (id, value) in rows {
+        dialog.checkbox(&crate::lang::msg(id), value);
+    }
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn flags(app: &mut App, id: &str, title: &str, rows: Vec<(&str, bool)>) {
-    let fields = rows
-        .into_iter()
-        .map(|(label, value)| Field::Check {
-            label: label.into(),
-            value,
-            disabled: false,
-        })
-        .collect();
-    app.modal.push(Modal::Form(Form {
-        id: id.into(),
-        title: title.into(),
-        warn: false,
-        width: 52,
-        fields,
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new(id, title, 52);
+    for (label, value) in rows {
+        dialog.checkbox(label, value);
+    }
+    dialog.ok_cancel_with("&Ok", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
-fn text_form(id: &str, title: &str, label: &str, value: &str, ok: &str, cancel: &str) -> Form {
-    Form {
-        id: id.into(),
-        title: title.into(),
-        warn: false,
-        width: 62,
-        fields: vec![Field::Label(label.into()), edit_field(value)],
-        buttons: vec![
-            Button { label: ok.into() },
-            Button {
-                label: cancel.into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }
+fn text_dialog(id: &str, title: &str, label: &str, value: &str, ok: &str, cancel: &str) -> crate::dialog::Dialog {
+    let mut dialog = crate::dialog::DialogBuilder::new(id, title, 62);
+    dialog.label(&label.replace('&', "&&"));
+    dialog.edit("", value);
+    dialog.ok_cancel_with(ok, cancel);
+    dialog.build()
 }
 
 pub(crate) fn ask(app: &mut App, id: &str, title: &str, lines: Vec<String>, buttons: &[&str], warn_box: bool) {
@@ -3747,7 +3510,7 @@ pub fn user_menu(app: &mut App) {
     // Reload in case the user just edited the file.
     let path = platform::env::config_dir().join("usermenu.txt");
     if fs::exists(&path) {
-        app.config.user_menu = read_user_menu(&path);
+        app.config.user_menu = crate::user_menu::read(&path);
     }
     app.modal.push(Modal::List(menus::user_menu(app)));
 }
@@ -3788,16 +3551,16 @@ mod description_tests {
         let mut shortcut = Key::plain(BaseKey::Char('z'));
         shortcut.ctrl = true;
         crate::input::on_input(&mut app, Input::Key(shortcut));
-        let Some(Modal::Form(form)) = app.modal.last() else {
+        let Some(Modal::Dialog(form)) = app.modal.last() else {
             panic!("expected Describe");
         };
-        assert!(matches!(&form.fields[0], Field::Label(s) if s.contains("alpha")));
-        assert!(matches!(&form.fields[1], Field::Edit { value, .. } if value == "first"));
+        assert!(form.items().any(|(_, item)| item.label.contains("alpha")));
+        assert_eq!(form.first_edit_text(), Some("first"));
         app.modal.pop();
         on_form(&mut app, "describe", &["edited".into()], &[], &[]);
         assert_eq!(app.left.files.selected_snapshot(), ["beta"]);
         assert!(
-            matches!(app.modal.last(), Some(Modal::Form(form)) if matches!(&form.fields[0], Field::Label(s) if s.contains("beta")))
+            matches!(app.modal.last(), Some(Modal::Dialog(form)) if form.items().any(|(_, item)| item.label.contains("beta")))
         );
         crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Esc)));
         let mut read = crate::dizlist::DizList::new();

@@ -49,7 +49,7 @@ pub enum PanelView {
     Procs,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ProcList {
     pub rows: Vec<ProcessInfo>,
     pub cursor: usize,
@@ -88,6 +88,27 @@ pub struct Side {
 }
 
 impl Side {
+    pub(crate) fn change_view(&mut self, view: PanelView) {
+        if self.view == view {
+            return;
+        }
+        match self.view {
+            PanelView::Tree => self.tree = TreePanel::default(),
+            PanelView::Info | PanelView::Quick => self.auxiliary = Default::default(),
+            PanelView::Procs => self.procs = Default::default(),
+            PanelView::Files => {}
+        }
+        self.view = view;
+    }
+
+    pub(crate) fn restore_files(&mut self) {
+        if self.view != PanelView::Files {
+            self.change_view(PanelView::Files);
+            self.files.reload(None);
+            self.visible = true;
+        }
+    }
+
     fn displayed_directory(&self) -> Option<PathBuf> {
         if self.view == PanelView::Tree {
             self.tree.current().map(|row| row.path.clone())
@@ -160,14 +181,20 @@ pub struct App {
     pub right: Side,
     pub active: SideId,
     pub cmdline: CmdLine,
+    pub directory_stack: Vec<PathBuf>,
     pub modal: Vec<Modal>,
     pub screens: crate::manager::ScreenManager,
     pub job: Option<crate::jobs::Job>,
+    pub(crate) info_view_wrap: Option<bool>,
+    pub(crate) quick_view_wrap: Option<bool>,
     pub(crate) current_transfer: Option<CurrentTransferSource>,
     pub(crate) pending_tree_target: Option<crate::tree::OperationTarget>,
     pub shell: Option<ShellCmd>,
     pub fast: String,
     pub group: KeyGroup,
+    pub(crate) pressed_message: Option<(String, usize)>,
+    pub(crate) file_scroll: Option<crate::input::file_scroll::Capture>,
+    pub(crate) file_mouse_mark: Option<(SideId, bool)>,
     pub(crate) pressed_keybar: Option<(crate::keys::MouseButton, crate::keys::Key)>,
     pub quit: bool,
     pub last_menu: Option<String>,
@@ -211,15 +238,21 @@ impl App {
             right: Side::open(right_path, right_opt, config.right_mode),
             active: SideId::Left,
             cmdline: CmdLine::new(),
+            directory_stack: Vec::new(),
             modal: Vec::new(),
             screens: Default::default(),
             job: None,
+            info_view_wrap: None,
+            quick_view_wrap: None,
             current_transfer: None,
             pending_tree_target: None,
             shell: None,
             fast: String::new(),
             group: KeyGroup::Main,
+            file_mouse_mark: None,
+            file_scroll: None,
             pressed_keybar: None,
+            pressed_message: None,
             quit: false,
             last_menu: None,
             #[cfg(target_os = "linux")]
@@ -257,7 +290,7 @@ impl App {
     ) {
         let panel = self.side_mut(side);
         panel.files.set_provider(provider);
-        panel.view = PanelView::Files;
+        panel.change_view(PanelView::Files);
     }
 
     pub fn active_side(&self) -> &Side {
@@ -483,14 +516,19 @@ impl App {
     }
 
     pub(crate) fn change_dir(&mut self, path: PathBuf, remember: bool) {
+        if self.active_side().view == PanelView::Tree {
+            if crate::tree::set_cur_dir(self, self.active, &path) && remember {
+                self.push_folder_history(path);
+            }
+            return;
+        }
         if !fs::is_dir(&path) { return; }
         if remember { self.push_folder_history(path.clone()); }
         let side = self.active_side_mut();
         let opt = side.files.opt.clone();
         let mode = side.files.mode;
         side.files = FileList::open(Place::Dir(path.clone()), opt, mode);
-        side.view = PanelView::Files;
-        side.tree = TreePanel::default();
+        side.change_view(PanelView::Files);
         let _ = platform::env::set_current_dir(&path);
     }
 
@@ -577,6 +615,25 @@ impl App {
             side.files.opt.diz = diz.clone();
             side.files.reload(None);
         }
+    }
+
+    pub(crate) fn command_directory(&self) -> PathBuf {
+        if self.active_side().view == PanelView::Tree {
+            if let Some(path) = &self.active_side().tree.command_dir_override {
+                return path.clone();
+            }
+        }
+        self.work_dir()
+    }
+
+    pub fn terminal_title(&self) -> String {
+        let side = self.active_side();
+        if self.screens.last().is_none() && side.view == PanelView::Quick {
+            let name = side.auxiliary.screen_name();
+            let title = crate::lang::msg("MQuickViewTitle");
+            return if name.is_empty() { format!("{{{title}}}") } else { format!("{{{name} - {title}}}") };
+        }
+        format!("rustcommander - {}", platform::path::display(&self.work_dir()))
     }
 
     pub fn work_dir(&self) -> PathBuf {

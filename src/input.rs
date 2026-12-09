@@ -1,5 +1,8 @@
 //! Key and mouse dispatch for the panels, the open screen, and the modal on top.
 
+pub(crate) mod file_scroll;
+pub use file_scroll::poll as poll_file_scrollbar;
+
 use ratatui::layout::Rect;
 
 use crate::actions;
@@ -17,7 +20,11 @@ use crate::widgets::{Modal, WidgetOut};
 pub fn on_input(app: &mut App, input: Input) {
     let editing = matches!(app.screens.last(),Some(Screen::Editor(_)));
     if !matches!(input, Input::Mouse(_)) {
+        app.cmdline.reset_mouse();
+        app.pressed_message = None;
+        app.file_scroll = None;
         app.pressed_keybar = None;
+        app.file_mouse_mark = None;
         app.left.tree.clear_click();
         app.right.tree.clear_click();
         if let Some(Modal::Folder(picker)) = app.modal.last_mut() {
@@ -25,6 +32,11 @@ pub fn on_input(app: &mut App, input: Input) {
         }
     }
     match input {
+        Input::FocusChanged => {
+            app.group = KeyGroup::Main;
+            app.left.files.end_shift_selection();
+            app.right.files.end_shift_selection();
+        }
         Input::Resize(w, h) => {
             app.cols = w;
             app.rows = h;
@@ -35,8 +47,12 @@ pub fn on_input(app: &mut App, input: Input) {
                 *height = (*height).min(h.saturating_sub(8));
             }
             ensure_panel_cursors_visible(app);
-            if let Some(Modal::Folder(picker))=app.modal.last_mut() {
-                picker.tree.ensure(picker.height(h));
+            for modal in &mut app.modal {
+                match modal {
+                    Modal::Folder(picker) => picker.tree.ensure(picker.height(h)),
+                    Modal::Dialog(dialog) => dialog.resize(Rect::new(0, 0, w, h)),
+                    _ => {}
+                }
             }
         }
         Input::Paste(text) => paste(app, &text),
@@ -54,7 +70,17 @@ pub fn on_input(app: &mut App, input: Input) {
 
 fn pop_cancelled_modal(app: &mut App) {
     let source_prompt = match app.modal.pop() {
-        Some(Modal::Dialog(d)) => matches!(d.id.as_str(), "copy" | "move"),
+        Some(Modal::Dialog(d)) => {
+            if d.id == "describe" { app.pending_description = None; }
+            if let Some(Modal::List(menu)) = app.modal.last_mut() {
+                match (d.id.as_str(), menu.id.as_str()) {
+                    ("opt.modes.edit", "opt.modes") => menu.modes_insert = false,
+                    ("opt.highlight.edit", "opt.highlight") => menu.highlight_insert = false,
+                    _ => {}
+                }
+            }
+            matches!(d.id.as_str(), "copy" | "move")
+        }
         Some(Modal::Ask(ask)) => matches!(ask.id.as_str(), "delete" | "wipe" | "tree.delete.permanent"),
         _ => false,
     };
@@ -91,6 +117,26 @@ fn on_key(app: &mut App, key: Key) {
         return;
     }
 
+    if let Some(Modal::Menu(menu)) = app.modal.last() {
+        if key == Key::plain(BaseKey::F(1)) {
+            let topic = if !menu.submenu_open { Topic::Menus } else {
+                match menu.current {
+                    1 => Topic::FilesMenu,
+                    2 => Topic::CommandsMenu,
+                    3 => Topic::OptionsMenu,
+                    _ => Topic::LeftRightMenu,
+                }
+            };
+            app.modal.push(Modal::Help(crate::helptext::Help::open(topic)));
+            return;
+        }
+        if key.base == BaseKey::F(9) && key.alt && !key.ctrl && !key.shift {
+            actions::run_menu(app, "video");
+            return;
+        }
+    }
+
+    if crate::command_history::handle_key(app, key) { return; }
     if key.ctrl && !key.alt && matches!(key.base, BaseKey::Char('c') | BaseKey::Char('C')) {
         if app.job.is_some() {
             cancel_job(app);
@@ -104,6 +150,7 @@ fn on_key(app: &mut App, key: Key) {
 
     if let Some(modal) = app.modal.last_mut() {
         let out = match modal {
+            Modal::Dialog(dialog) => dialog.on_key_in_area(key, Rect::new(0, 0, app.cols, app.rows), &app.config.cmdline.word_dividers),
             Modal::Menu(menu) => menu.on_key_in_area(key, Rect::new(0, 0, app.cols, app.rows)),
             Modal::List(menu) => menu.on_key_with_rows(key, menu.viewport_rows(app.rows)),
             _ => modal.on_key(key),
@@ -111,7 +158,14 @@ fn on_key(app: &mut App, key: Key) {
         #[cfg(target_os = "linux")]
         if crate::file_attributes::finish(app, &out) { return; }
         match out {
+            WidgetOut::Rejected { title, message } => actions::warn(app, &title, &message),
             WidgetOut::Stay => {}
+            WidgetOut::Command(crate::dialog::DialogCommand::HighlightColors) => crate::dialog::highlight::components(app),
+            WidgetOut::Command(crate::dialog::DialogCommand::HighlightColor(i)) => crate::dialog::highlight::open(app, i),
+            WidgetOut::Command(crate::dialog::DialogCommand::EditHistory(key)) => crate::dialog::history::open(app, key),
+            WidgetOut::Command(crate::dialog::DialogCommand::EditCopyFilters) => {
+                crate::filtermenu::open_area(app, crate::filefilterparams::FilterArea::Copy);
+            }
             WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {
                 crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
             }
@@ -125,7 +179,7 @@ fn on_key(app: &mut App, key: Key) {
                     return;
                 }
                 if matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "describe.readonly")
-                    || matches!(app.modal.last(), Some(Modal::Form(form)) if form.id == "describe")
+                    || matches!(app.modal.last(), Some(Modal::Dialog(form)) if form.id == "describe")
                 {
                     app.pending_description = None;
                 }
@@ -152,6 +206,7 @@ fn on_key(app: &mut App, key: Key) {
                     crate::widgets::Done::Mask { .. }
                         | crate::widgets::Done::Mode { .. }
                         | crate::widgets::Done::Highlight { .. }
+                        | crate::widgets::Done::UserMenuEdit(_)
                         | crate::widgets::Done::Filter(_)
                 ) {
                     actions::on_done(app, done);
@@ -401,6 +456,11 @@ fn switch_view_file(app: &mut App, next: bool) {
 }
 
 fn panel_key(app: &mut App, key: Key) {
+    if !matches!(key.base, BaseKey::Char(' ') if key.ctrl)
+        && !(key.base == BaseKey::Tab && !app.left.visible && !app.right.visible)
+    {
+        app.complete.clear();
+    }
     let history_end = key.ctrl && !key.shift && !key.alt && key.base == BaseKey::End;
     if !history_end {
         app.cmdline.end_completion();
@@ -548,7 +608,7 @@ fn panel_key(app: &mut App, key: Key) {
             ))
             .id;
             app.active_side_mut().files.set_view_mode(mode);
-            app.active_side_mut().view = PanelView::Files;
+            app.active_side_mut().restore_files();
             ensure_active_file_visible(app);
         }
         (true, false, false, base @ (BaseKey::Left | BaseKey::Right))
@@ -576,8 +636,9 @@ fn panel_key(app: &mut App, key: Key) {
             app.active_side_mut().files.jump_prefix(&prefix);
             ensure_active_file_visible(app);
         }
+        (true, false, false, BaseKey::Char(' ')) => complete(app),
         (false, false, false, BaseKey::Tab) => {
-            if app.config.tab_complete && !app.cmdline.is_empty() {
+            if !app.left.visible && !app.right.visible && app.config.tab_complete && !app.cmdline.is_empty() {
                 complete(app);
             } else {
                 app.focus_other_panel();
@@ -592,7 +653,7 @@ fn panel_key(app: &mut App, key: Key) {
             } else if !app.cmdline.is_empty() {
                 app.cmdline.clear();
             } else if app.screens.last().is_none() && app.active_side().view != PanelView::Files {
-                app.active_side_mut().view = PanelView::Files;
+                app.active_side_mut().restore_files();
             }
         }
         (false, false, false, BaseKey::Enter) if !app.cmdline.is_empty() => {
@@ -811,6 +872,12 @@ fn command_edit_key(app: &mut App, key: Key) -> bool {
     if !hidden && app.cmdline.is_empty() {
         return false;
     }
+    if key.ctrl && !key.alt && !key.shift && matches!(key.base, BaseKey::Delete | BaseKey::Backspace) {
+        if app.config.cmdline.del_removes_blocks && app.cmdline.remove_marked_text() { return true; }
+        if !app.config.cmdline.edit_block { app.cmdline.clear_mark(); }
+        app.cmdline.delete_word(key.base == BaseKey::Backspace, &app.config.cmdline.word_dividers);
+        return true;
+    }
     let arrows = matches!(key.base, BaseKey::Left | BaseKey::Right);
     let ends = matches!(key.base, BaseKey::Home | BaseKey::End);
     let edit_move = if key.shift {
@@ -882,8 +949,7 @@ fn insert_name(app: &mut App, full: bool) {
     } else {
         text
     };
-    app.cmdline.insert(&text);
-    app.cmdline.insert(" ");
+    insert_command_text(app, &format!("{text} "));
 }
 
 fn complete(app: &mut App) {
@@ -940,6 +1006,10 @@ fn paste(app: &mut App, text: &str) {
 }
 
 fn on_mouse(app: &mut App, mouse: Mouse) {
+    if matches!(mouse.kind, MouseKind::Down(_) | MouseKind::Up(_)) {
+        app.file_mouse_mark = None;
+        app.file_scroll = None;
+    }
     if matches!(mouse.kind, MouseKind::Up(_)) {
         app.left.tree.release_arrow();
         app.right.tree.release_arrow();
@@ -964,6 +1034,35 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
                 }
                 return;
             }
+            Some(Modal::Ask(message)) => {
+                let (frame, buttons) = message.layout(area);
+                let hit = buttons.into_iter().find(|(_, r)| in_rect(mouse, *r)).map(|(index, _)| index);
+                let action = match mouse.kind {
+                    MouseKind::Down(button) if !in_rect(mouse, frame) => {
+                        app.pressed_message = None;
+                        match button {
+                            MouseButton::Left if app.config.dialog.mouse_button & 1 != 0 => Some(BaseKey::Esc),
+                            MouseButton::Right if app.config.dialog.mouse_button & 2 != 0 => Some(BaseKey::Enter),
+                            _ => None,
+                        }
+                    }
+                    MouseKind::Down(MouseButton::Left) => {
+                        app.pressed_message = hit.map(|index| {
+                            message.button = index;
+                            (message.id.clone(), index)
+                        });
+                        None
+                    }
+                    MouseKind::Up(MouseButton::Left) => {
+                        let pressed = app.pressed_message.take();
+                        hit.filter(|&index| pressed.as_ref().is_some_and(|(id, i)| id == &message.id && *i == index))
+                            .map(|_| BaseKey::Enter)
+                    }
+                    _ => None,
+                };
+                if let Some(key) = action { on_key(app, Key::plain(key)); }
+                return;
+            }
             Some(Modal::Dialog(dialog)) => {
                 dialog.on_mouse(mouse, area, app.config.dialog.mouse_button)
             }
@@ -972,16 +1071,66 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         #[cfg(target_os = "linux")]
         if crate::file_attributes::finish(app, &outcome) { return; }
         match outcome {
+            WidgetOut::Rejected { title, message } => actions::warn(app, &title, &message),
             WidgetOut::Stay => {}
+            WidgetOut::Command(crate::dialog::DialogCommand::HighlightColors) => crate::dialog::highlight::components(app),
+            WidgetOut::Command(crate::dialog::DialogCommand::HighlightColor(i)) => crate::dialog::highlight::open(app, i),
+            WidgetOut::Command(crate::dialog::DialogCommand::EditHistory(key)) => crate::dialog::history::open(app, key),
+            WidgetOut::Command(crate::dialog::DialogCommand::EditCopyFilters) => {
+                crate::filtermenu::open_area(app, crate::filefilterparams::FilterArea::Copy);
+            }
             WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {
                 crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
             }
             WidgetOut::Cancel => pop_cancelled_modal(app),
             WidgetOut::Done(done) => {
+                if let Some(error) = crate::filtermenu::validation_error(&app.config.mask_groups, &done) {
+                    actions::warn(app, "File filters", &error);
+                    return;
+                }
                 app.modal.pop();
                 actions::on_done(app, done);
             }
         }
+        return;
+    }
+    if app.modal.is_empty() && app.screens.is_empty() && mouse.y == 0 && !app.config.panel.column_titles {
+        if let MouseKind::Down(button) = mouse.kind {
+            for id in [app.active, app.active.other()] {
+                let Some(rect) = regions.panel(id).filter(|rect| in_rect(mouse, *rect)) else { continue };
+                match app.side(id).view {
+                    PanelView::Files if app.config.panel.sort_mode && mouse.x == rect.x + 1 => {
+                        if button == MouseButton::Left {
+                            app.modal.push(Modal::List(crate::menus::drive_menu(id)));
+                        } else {
+                            actions::open_sort_for(app, id);
+                        }
+                        return;
+                    }
+                    PanelView::Tree if button != MouseButton::Middle => {
+                        crate::tree::panel_mouse(app, id, rect, mouse);
+                        return;
+                    }
+                    PanelView::Info => {
+                        app.active = id;
+                        return;
+                    }
+                    PanelView::Quick => app.active = id,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if app.modal.is_empty() && app.screens.is_empty() && mouse.kind == MouseKind::Down(MouseButton::Middle) {
+        on_key(
+            app,
+            Key {
+                base: BaseKey::Enter,
+                ctrl: mouse.ctrl,
+                alt: mouse.alt,
+                shift: mouse.shift,
+            },
+        );
         return;
     }
     let hit = regions.keybar.filter(|r| in_rect(mouse, *r)).and_then(|r| {
@@ -1027,10 +1176,37 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         actions::run_menu(app, "history");
         return;
     }
+    if mouse.y == regions.cmd.y && matches!(mouse.kind,
+        MouseKind::Down(MouseButton::Left | MouseButton::Right)
+            | MouseKind::Drag(MouseButton::Left | MouseButton::Right))
+    {
+        let (_, field) = draw::command_field(app, regions.cmd);
+        if in_rect(mouse, field) {
+            app.cmdline.point(usize::from(mouse.x - field.x), usize::from(field.width),
+                mouse.kind == MouseKind::Down(MouseButton::Left),
+                app.config.cmdline.edit_block, &app.config.cmdline.word_dividers);
+        }
+        return;
+    }
+    if mouse.y != regions.cmd.y && matches!(mouse.kind, MouseKind::Down(_)) {
+        app.cmdline.reset_mouse();
+    }
+    let panel_hit = [app.active, app.active.other()].into_iter().find_map(|side| {
+        regions.panel(side).filter(|rect| in_rect(mouse, *rect)).map(|rect| (side, rect))
+    });
+    if file_scroll::input(app, mouse, &regions, panel_hit) { return; }
     if let MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) = mouse.kind {
         let header = u16::from(app.config.panel.column_titles);
-        for (id, rect) in [(SideId::Left, regions.left), (SideId::Right, regions.right)] {
-            let Some(rect) = rect else { continue };
+        if let Some((id, rect)) = panel_hit {
+            if app.side(id).view == PanelView::Info && mouse.x > rect.x && mouse.x + 1 < rect.right()
+                && mouse.y > rect.y && mouse.y + 1 < rect.bottom()
+            {
+                let inside = mouse.x > rect.x + 2 && mouse.x.saturating_add(3) < rect.right()
+                    && mouse.y.saturating_add(3) < rect.bottom();
+                crate::auxpanel::info_press(app, id, usize::from(mouse.y - rect.y - 1),
+                    button == MouseButton::Left, inside);
+                return;
+            }
             if app.config.panel.sort_mode
                 && app.side(id).view == PanelView::Files
                 && mouse.y == rect.y + header
@@ -1045,18 +1221,6 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
                 return;
             }
         }
-    }
-    if mouse.kind == MouseKind::Down(MouseButton::Middle) {
-        on_key(
-            app,
-            Key {
-                base: BaseKey::Enter,
-                ctrl: mouse.ctrl,
-                alt: mouse.alt,
-                shift: mouse.shift,
-            },
-        );
-        return;
     }
     if mouse.y == 0
         && matches!(
@@ -1073,19 +1237,17 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         }
         return;
     }
-    for (side, bounds) in [(SideId::Left, regions.left), (SideId::Right, regions.right)] {
-        if app.side(side).view != PanelView::Tree {
-            continue;
+    if let Some((side, rect)) = panel_hit {
+        if app.side(side).view == PanelView::Tree && !matches!(mouse.kind,
+            MouseKind::ScrollUp | MouseKind::ScrollDown | MouseKind::ScrollLeft | MouseKind::ScrollRight)
+        {
+            app.side_mut(side.other()).tree.clear_click();
+            crate::tree::panel_mouse(app, side, rect, mouse);
+            return;
         }
-        if let Some(rect) = bounds.filter(|rect| in_rect(mouse, *rect)) {
-            if !matches!(mouse.kind, MouseKind::ScrollUp | MouseKind::ScrollDown) {
-                app.side_mut(side.other()).tree.clear_click();
-                crate::tree::panel_mouse(app, side, rect, mouse);
-                return;
-            }
-        }
-        app.side_mut(side).tree.clear_click();
     }
+    app.left.tree.clear_click();
+    app.right.tree.clear_click();
     match mouse.kind {
         MouseKind::ScrollUp | MouseKind::ScrollDown if !app.left.visible && !app.right.visible => {
             history_step(app, mouse.kind == MouseKind::ScrollUp);
@@ -1095,21 +1257,24 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
                 .map_or(1, |rect| rect.height.saturating_sub(3) as usize);
             app.active_side_mut().tree.wheel(mouse, height);
         }
+        MouseKind::ScrollUp | MouseKind::ScrollDown if app.active_side().view == PanelView::Files => {
+            let rows = panel_page(app).saturating_mul(panel_stripes(app));
+            let step = if mouse.alt { 1 } else { 3 };
+            let delta = if mouse.kind == MouseKind::ScrollUp { -step } else { step };
+            app.fast.clear();
+            app.active_side_mut().files.scroll_by(delta, rows);
+        }
         MouseKind::ScrollUp => move_panel(app, -3, panel_page(app)),
         MouseKind::ScrollDown => move_panel(app, 3, panel_page(app)),
-        MouseKind::Down(MouseButton::Left) => {
-            if let Some(rect) = regions.left {
-                if in_rect(mouse, rect) {
-                    app.active = SideId::Left;
-                    click_panel(app, rect, mouse);
+        MouseKind::Down(MouseButton::Left | MouseButton::Right) | MouseKind::Drag(MouseButton::Right) => {
+            if let Some((side, rect)) = panel_hit {
+                if mouse.kind == MouseKind::Drag(MouseButton::Right)
+                    && !app.file_mouse_mark.is_some_and(|(owner, _)| owner == side)
+                {
                     return;
                 }
-            }
-            if let Some(rect) = regions.right {
-                if in_rect(mouse, rect) {
-                    app.active = SideId::Right;
-                    click_panel(app, rect, mouse);
-                }
+                app.active = side;
+                click_panel(app, rect, mouse);
             }
         }
         _ => {}
@@ -1141,6 +1306,16 @@ fn click_panel(app: &mut App, rect: Rect, mouse: Mouse) {
         let idx = files.scroll + stripe * inner_h + row;
         if idx < files.len_view() {
             files.cursor = idx;
+            if let Some(selected) = files.current().filter(|entry| !entry.is_up).map(|entry| entry.selected) {
+                if mouse.kind == MouseKind::Down(MouseButton::Right) {
+                    files.toggle_select(true);
+                    app.file_mouse_mark = Some((app.active, !selected));
+                } else if mouse.kind == MouseKind::Drag(MouseButton::Right)
+                    && app.file_mouse_mark.is_some_and(|(_, mark)| mark != selected)
+                {
+                    app.active_side_mut().files.toggle_select(true);
+                }
+            }
         }
     }
 }
@@ -1517,6 +1692,94 @@ mod command_history_tests {
     use super::*;
     use crate::platform::fs::TestScratchDir;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prompt_color_segments_render_without_consuming_edit_cells() {
+        use ratatui::{buffer::Buffer, style::{Color, Modifier}};
+        let scratch = TestScratchDir::new();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = "(T123456::bold)界X()$H$G".into();
+        let area = Rect::new(0, 0, 100, 30);
+        let y = draw::layout(&app, area).cmd.y;
+        let mut buf = Buffer::empty(area);
+        draw::render(&app, area, &mut buf);
+        assert_eq!(buf[(0,y)].symbol(), "界");
+        assert_eq!(buf[(0,y)].fg, Color::Rgb(0x12, 0x34, 0x56));
+        assert!(buf[(0,y)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(2,y)].symbol(), ">");
+        assert!(!buf[(2,y)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn command_history_lock_delete_clear_and_folder_info_follow_the_active_profile() {
+        for persistent in [false, true] {
+            let scratch = TestScratchDir::new();
+            let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+            let db = scratch.0.join("test.db");
+            app.config.live_history_db = Some(db.clone());
+            app.config.system.save_history = persistent;
+            for command in ["first", "keep"] {
+                app.config.remember_command(command, &scratch.0).unwrap();
+            }
+            actions::run_menu(&mut app, "history");
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::F(3))));
+            assert!(matches!(app.modal.last(), Some(Modal::Ask(m)) if m.lines.iter().any(|l| l.contains(scratch.0.to_str().unwrap()))));
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::Insert)));
+            on_input(&mut app, Input::Key(Key { shift: true, ..Key::plain(BaseKey::Delete) }));
+            assert!(matches!(app.modal.last(), Some(Modal::List(m)) if m.items[0].checked && m.items.len() == 2));
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::Delete)));
+            assert!(matches!(app.modal.last(), Some(Modal::Ask(m)) if m.id == "history.cmd.clear"));
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
+            assert_eq!(app.config.history_cmd, ["keep"]);
+            if persistent {
+                assert_eq!(crate::configdb::ConfigDb::open_at(&db).unwrap().command_history().unwrap(), ["keep"]);
+            } else { assert!(!db.exists()); }
+        }
+    }
+
+    #[test]
+    fn control_delete_and_backspace_use_configured_command_boundaries() {
+        let scratch = TestScratchDir::new();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.cmdline.word_dividers = "|".into();
+        app.cmdline.insert("écho|λ two");
+        let ctrl = |base| Input::Key(Key { ctrl: true, ..Key::plain(base) });
+        on_input(&mut app, ctrl(BaseKey::Backspace));
+        assert_eq!(app.cmdline.text, "écho|λ ");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Home)));
+        on_input(&mut app, ctrl(BaseKey::Delete));
+        assert_eq!(app.cmdline.text, "|λ ");
+        assert_eq!(app.cmdline.cursor, 0);
+    }
+
+    #[test]
+    fn internal_directory_commands_update_panels_and_preserve_compound_shell_commands() {
+        let scratch = TestScratchDir::new();
+        let root = &scratch.0;
+        let nested = root.join("nested & quoted");
+        crate::platform::fs::create_dir(&nested).unwrap();
+        let mut app = App::fresh(root.clone(), root.clone());
+        let submit = |app: &mut App, text: &str| {
+            app.cmdline.insert(text);
+            on_input(app, Input::Key(Key::plain(BaseKey::Enter)));
+        };
+        submit(&mut app, "PuShD 'nested & quoted'");
+        assert_eq!(app.work_dir(), nested);
+        assert!(app.shell.is_none());
+        submit(&mut app, "popd");
+        assert_eq!(app.work_dir(), *root);
+        submit(&mut app, "CD \"nested & quoted\"");
+        assert_eq!(app.work_dir(), nested);
+        submit(&mut app, "cd .. && pwd");
+        let shell = app.shell.take().unwrap();
+        assert_eq!(shell.cwd, nested);
+        assert_eq!(shell.line, "cd .. && pwd");
+        submit(&mut app, "chdir ..");
+        assert_eq!(app.work_dir(), *root);
+    }
+
     #[test]
     fn history_and_hidden_panel_keys_restore_typed_draft() {
         let scratch = TestScratchDir::new();
@@ -1634,6 +1897,52 @@ mod command_history_tests {
         assert_eq!(app.cmdline.text, "Mix_É!");
         on_input(&mut app, Input::Key(Key::plain(BaseKey::Enter)));
         assert_eq!(app.config.history_cmd.first().unwrap(), "Mix_É!");
+    }
+
+    #[test]
+    fn command_mouse_uses_displayed_cells_and_selects_a_word_or_line() {
+        let dir = TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = ">".into();
+        on_input(&mut app, Input::Resize(30, 12));
+        app.cmdline.insert("01234567890123456789 alpha/界é tail");
+        let row = draw::layout(&app, Rect::new(0, 0, 30, 12)).cmd.y;
+        let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 30, 12));
+        draw::render(&app, Rect::new(0, 0, 30, 12), &mut buf);
+        let wide_x = (0..30).find(|&x| buf[(x, row)].symbol() == "界").unwrap();
+        let click = |app: &mut App, x, button| {
+            for kind in [MouseKind::Down(button), MouseKind::Up(button)] {
+                on_input(app, Input::Mouse(Mouse { x, y: row, kind,
+                    ctrl: false, shift: false, alt: false }));
+            }
+        };
+        click(&mut app, wide_x + 1, MouseButton::Left);
+        assert_eq!(app.cmdline.cursor, 27);
+        assert_eq!(app.cmdline.selection(), None);
+        click(&mut app, wide_x + 1, MouseButton::Left);
+        assert_eq!(app.cmdline.selection(), Some(27..29));
+        click(&mut app, wide_x + 1, MouseButton::Left);
+        assert_eq!(app.cmdline.selection(), Some(0..34));
+        click(&mut app, wide_x, MouseButton::Right);
+        assert_eq!(app.cmdline.selection(), None);
+        assert_eq!(app.cmdline.cursor, 27);
+    }
+
+    #[test]
+    fn panel_name_insertion_replaces_the_marked_command_suffix() {
+        let dir = TestScratchDir::new();
+        crate::platform::fs::write_bytes(&dir.0.join("résumé file"), b"").unwrap();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.left.files.position_on("résumé file");
+        app.config.quote_names = true;
+        app.config.history_cmd = vec!["cat old".into()];
+        app.cmdline.insert("cat ");
+        let ctrl = |base| Input::Key(Key { ctrl: true, ..Key::plain(base) });
+        on_input(&mut app, ctrl(BaseKey::End));
+        on_input(&mut app, ctrl(BaseKey::Enter));
+        assert_eq!(app.cmdline.text, "cat \"résumé file\" ");
+        assert!(app.cmdline.selection().is_none());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::io::{self, stdout, Stdout, Write};
 use std::time::Duration;
 
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
     Event, KeyEvent, KeyEventKind, KeyboardEnhancementFlags, MouseEvent, MouseEventKind,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
@@ -36,7 +36,7 @@ pub fn suspend() {
     // Legacy consoles can reject the optional keyboard protocol. The remaining
     // modes still need to be restored on those consoles.
     let _ = execute!(out, PopKeyboardEnhancementFlags);
-    let _ = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
+    let _ = execute!(out, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, LeaveAlternateScreen);
     let _ = disable_raw_mode();
     let _ = out.flush();
 }
@@ -44,8 +44,8 @@ pub fn suspend() {
 pub fn resume() -> io::Result<()> {
     enable_raw_mode()?;
     let mut out = stdout();
-    if let Err(err) = execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste) {
-        let _ = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
+    if let Err(err) = execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableFocusChange, EnableBracketedPaste) {
+        let _ = execute!(out, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, LeaveAlternateScreen);
         let _ = disable_raw_mode();
         return Err(err);
     }
@@ -69,13 +69,17 @@ pub fn poll(timeout: Duration) -> io::Result<Option<Input>> {
     if !event::poll(timeout)? {
         return Ok(None);
     }
-    Ok(match event::read()? {
+    Ok(map_event(event::read()?))
+}
+
+fn map_event(event: Event) -> Option<Input> {
+    match event {
         Event::Key(key) => map_key(key).map(Input::Key),
         Event::Mouse(mouse) => map_mouse(mouse).map(Input::Mouse),
         Event::Paste(text) => Some(Input::Paste(text)),
         Event::Resize(w, h) => Some(Input::Resize(w, h)),
-        _ => None,
-    })
+        Event::FocusGained | Event::FocusLost => Some(Input::FocusChanged),
+    }
 }
 
 fn map_key(key: KeyEvent) -> Option<Key> {
@@ -117,10 +121,14 @@ fn map_key(key: KeyEvent) -> Option<Key> {
         }
         KeyCode::Char(c) if ctrl && key.state.contains(crossterm::event::KeyEventState::KEYPAD) => {
             match c {
+                '1' if !alt && !shift => BaseKey::End,
                 '2' if !alt => BaseKey::Down,
+                '3' if !alt && !shift => BaseKey::PageDown,
                 '4' if !alt && !shift => BaseKey::Left,
                 '5' if !shift => BaseKey::KeypadBegin,
                 '6' if !alt && !shift => BaseKey::Right,
+                '7' if !alt && !shift => BaseKey::Home,
+                '9' if !alt && !shift => BaseKey::PageUp,
                 '8' if !alt => BaseKey::Up,
                 _ => BaseKey::Char(c),
             }
@@ -162,7 +170,8 @@ fn map_mouse(mouse: MouseEvent) -> Option<crate::keys::Mouse> {
         MouseEventKind::Moved => MouseKind::Moved,
         MouseEventKind::ScrollDown => MouseKind::ScrollDown,
         MouseEventKind::ScrollUp => MouseKind::ScrollUp,
-        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => return None,
+        MouseEventKind::ScrollLeft => MouseKind::ScrollLeft,
+        MouseEventKind::ScrollRight => MouseKind::ScrollRight,
     };
     Some(crate::keys::Mouse {
         x: mouse.column,
@@ -192,14 +201,29 @@ mod tests {
     #[test]
     fn modified_keypad_geometry_keys_are_distinct_from_number_row() {
         use crossterm::event::KeyEventState;
-        for (digit, expected) in [('2', BaseKey::Down), ('4', BaseKey::Left),
-            ('5', BaseKey::KeypadBegin), ('6', BaseKey::Right), ('8', BaseKey::Up)] {
+        for (digit, expected) in [('1', BaseKey::End), ('2', BaseKey::Down), ('3', BaseKey::PageDown), ('4', BaseKey::Left),
+            ('5', BaseKey::KeypadBegin), ('6', BaseKey::Right), ('7', BaseKey::Home), ('8', BaseKey::Up), ('9', BaseKey::PageUp)] {
             let mut event = KeyEvent::new(KeyCode::Char(digit), KeyModifiers::CONTROL);
             assert_eq!(map_key(event).unwrap().base, BaseKey::Char(digit));
             event.state = KeyEventState::KEYPAD;
             assert_eq!(map_key(event).unwrap().base, expected);
             event.modifiers = KeyModifiers::empty();
             assert_eq!(map_key(event).unwrap().base, BaseKey::Char(digit));
+        }
+    }
+
+    #[test]
+    fn horizontal_wheel_selects_adjacent_shell_menus_through_terminal_input() {
+        use crate::{input, widgets::Modal, App};
+        let scratch = crate::platform::fs::TestScratchDir::new();
+        let mut app = App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.use_mouse = true;
+        input::on_input(&mut app, Input::Key(Key::plain(BaseKey::F(9))));
+        for (kind, expected) in [(MouseEventKind::ScrollLeft, 4), (MouseEventKind::ScrollRight, 0)] {
+            let event = MouseEvent { kind, column: 4, row: 0, modifiers: KeyModifiers::empty() };
+            let mouse = map_mouse(event).expect("terminal horizontal wheel event");
+            input::on_input(&mut app, Input::Mouse(mouse));
+            assert!(matches!(app.modal.last(), Some(Modal::Menu(menu)) if menu.current == expected));
         }
     }
 
@@ -215,5 +239,22 @@ mod tests {
         assert_eq!(enter.base, BaseKey::Enter);
         assert!(!enter.ctrl);
         assert_eq!(far_name(&enter), "Enter");
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    #[test]
+    fn terminal_focus_events_clear_stale_keybar_modifiers_without_running_commands() {
+        let scratch = crate::platform::fs::TestScratchDir::new();
+        let mut app = crate::App::fresh(scratch.0.clone(), scratch.0.clone());
+        for event in [Event::FocusLost, Event::FocusGained] {
+            crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::ModifierAlt)));
+            assert_eq!(app.group, crate::keys::KeyGroup::Alt);
+            crate::input::on_input(&mut app, map_event(event).unwrap());
+            assert_eq!(app.group, crate::keys::KeyGroup::Main);
+            assert!(app.modal.is_empty());
+        }
     }
 }

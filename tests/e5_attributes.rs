@@ -306,3 +306,91 @@ fn mixed_read_only_can_preserve_each_mode_or_make_all_files_writable() {
     assert_eq!(mode(&readonly), 0o640);
     assert_eq!(mode(&writable), 0o620);
 }
+
+#[test]
+fn recursive_attribute_changes_reach_children_and_leave_link_targets_alone() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let nested = f.0.join("branch/inner");
+    fs::create_dir_all(&nested).unwrap();
+    let child = f.file("branch/inner/file", 0o644);
+    let outside = f.file("other", 0o666);
+    symlink(&outside, nested.join("link")).unwrap();
+    let mut app = f.app();
+    app.left.files.position_on("branch");
+    open(&mut app);
+    key(&mut app, BaseKey::Char('+'));
+    for _ in 0..6 { key(&mut app, BaseKey::Tab); }
+    key(&mut app, BaseKey::Char('+'));
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(mode(&child), 0o444);
+    assert_eq!(mode(&outside), 0o666);
+    for path in [f.0.join("branch"), nested] {
+        let m = mode(&path);
+        fs::set_permissions(path, fs::Permissions::from_mode(m | 0o700)).unwrap();
+    }
+}
+
+#[test]
+fn invalid_owner_preserves_draft_and_validates_before_chmod() {
+    let f = Fixture::new();
+    let path = f.file("data", 0o644);
+    let mut app = f.app();
+    app.left.files.position_on("data");
+    open(&mut app);
+    key(&mut app, BaseKey::Char('+'));
+    for _ in 0..4 { key(&mut app, BaseKey::Tab); }
+    replace_edit(&mut app, "4294967295");
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(mode(&path), 0o644);
+    assert!(matches!(app.modal.last(),Some(Modal::Ask(msg)) if msg.lines[0].contains("Owner")));
+}
+
+#[test]
+fn group_change_updates_the_selected_link_inode_and_preserves_its_target() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let f = Fixture::new();
+    let target = f.file("target", 0o644);
+    let link = f.0.join("link");
+    symlink(&target, &link).unwrap();
+    let initial = fs::symlink_metadata(&link).unwrap().gid();
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    assert!(count >= 0);
+    let mut groups = vec![0; count as usize];
+    assert_eq!(unsafe { libc::getgroups(count, groups.as_mut_ptr()) }, count);
+    let Some(group) = groups.into_iter().find(|g| *g != initial) else { return };
+    let mut app = f.app();
+    app.left.files.position_on("link");
+    open(&mut app);
+    for _ in 0..3 { key(&mut app, BaseKey::Tab); }
+    replace_edit(&mut app, &group.to_string());
+    key(&mut app, BaseKey::Enter);
+    assert!(app.modal.is_empty());
+    assert_eq!(fs::symlink_metadata(&link).unwrap().gid(), group);
+    assert_eq!(fs::metadata(&target).unwrap().gid(), initial);
+}
+
+#[test]
+fn owner_name_is_resolved_before_applying_other_changes() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new();
+    let path = f.file("entry", 0o640);
+    let uid = fs::metadata(&path).unwrap().uid();
+    let passwd = fs::read_to_string("/etc/passwd").unwrap();
+    let name = passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        (fields.nth(1)?.parse::<u32>().ok()? == uid).then_some(name)
+    });
+    let Some(name) = name else { return };
+    let mut app = f.app();
+    app.left.files.position_on("entry");
+    open(&mut app);
+    key(&mut app, BaseKey::Char('+'));
+    for _ in 0..4 { key(&mut app, BaseKey::Tab); }
+    replace_edit(&mut app, name);
+    key(&mut app, BaseKey::Enter);
+    assert!(app.modal.is_empty());
+    assert_eq!(fs::metadata(&path).unwrap().uid(), uid);
+    assert_eq!(mode(&path), 0o440);
+}

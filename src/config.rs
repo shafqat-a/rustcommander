@@ -131,6 +131,14 @@ pub struct Config {
     pub history_cmd: Vec<String>,
     #[serde(skip)]
     inactive_command_history: Vec<String>,
+    #[serde(skip)]
+    pub(crate) command_metadata: Vec<crate::command_history::Record>,
+    #[serde(skip)]
+    inactive_command_metadata: Vec<crate::command_history::Record>,
+    #[serde(skip, default = "crate::configdb::history_ticks")]
+    history_started: i64,
+    #[serde(skip)]
+    own_command_times: std::collections::HashSet<i64>,
     pub history_folder: Vec<PathBuf>,
     pub history_view: Vec<PathBuf>,
     pub shortcuts: Vec<Option<PathBuf>>,
@@ -467,6 +475,7 @@ pub struct SystemSettings {
     pub copy_opened: bool,
     pub scan_junction: bool,
     pub save_history: bool,
+    pub(crate) isolate_command_history: bool,
     pub save_folders_history: bool,
     pub save_view_history: bool,
     pub use_registered_types: bool,
@@ -488,6 +497,7 @@ impl Default for SystemSettings {
             copy_opened: true,
             scan_junction: true,
             save_history: true,
+            isolate_command_history: false,
             save_folders_history: true,
             save_view_history: true,
             use_registered_types: true,
@@ -514,6 +524,7 @@ impl SystemSettings {
             copy_opened: db.get_bool(SYSTEM_KEY, "CopyOpened", true),
             scan_junction: db.get_bool(SYSTEM_KEY, "ScanJunction", true),
             save_history: db.get_bool(SYSTEM_KEY, "SaveHistory", true),
+            isolate_command_history: db.get_i64(SYSTEM_KEY, "SaveHistory", 1) == 2,
             save_folders_history: db.get_bool(SYSTEM_KEY, "SaveFoldersHistory", true),
             save_view_history: db.get_bool(SYSTEM_KEY, "SaveViewHistory", true),
             use_registered_types: db.get_bool(SYSTEM_KEY, "UseRegisteredTypes", true),
@@ -539,7 +550,7 @@ impl SystemSettings {
         db.set_bool(SYSTEM_KEY, "UseSystemCopy", self.use_system_copy)?;
         db.set_bool(SYSTEM_KEY, "CopyOpened", self.copy_opened)?;
         db.set_bool(SYSTEM_KEY, "ScanJunction", self.scan_junction)?;
-        db.set_bool(SYSTEM_KEY, "SaveHistory", self.save_history)?;
+        db.set_i64(SYSTEM_KEY, "SaveHistory", if self.save_history && self.isolate_command_history { 2 } else { i64::from(self.save_history) })?;
         db.set_bool(SYSTEM_KEY, "SaveFoldersHistory", self.save_folders_history)?;
         db.set_bool(SYSTEM_KEY, "SaveViewHistory", self.save_view_history)?;
         db.set_bool(SYSTEM_KEY, "UseRegisteredTypes", self.use_registered_types)?;
@@ -1192,7 +1203,7 @@ pub struct CmdlineSettings {
     pub home_dir: String,
 }
 
-const DEFAULT_WORD_DIVIDERS: &str = r#"~!%^&*()+|{}:"<>?`-=\[];',./"#;
+pub(crate) const DEFAULT_WORD_DIVIDERS: &str = r#"~!%^&*()+|{}:"<>?`-=\[];',./"#;
 
 impl Default for CmdlineSettings {
     fn default() -> Self {
@@ -1259,12 +1270,12 @@ impl CmdlineSettings {
 
     /// A clear `UsePromptFormat` is `platform::path::prompt`. A set flag expands `PromptFormat`.
     pub fn prompt(&self, path: &Path) -> String {
-        self.formatted_prompt(path).0
+        self.formatted_prompt(path, 0).0
     }
 
-    pub(crate) fn formatted_prompt(&self, path: &Path) -> (String, usize) {
+    pub(crate) fn formatted_prompt(&self, path: &Path, stack_depth: usize) -> (String, usize) {
         if self.use_prompt_format {
-            crate::platform::path::format_prompt(path, &self.prompt_format)
+            crate::platform::path::format_prompt(path, &self.prompt_format, stack_depth)
         } else {
             (crate::platform::path::prompt(path), 50)
         }
@@ -2017,6 +2028,10 @@ impl Default for Config {
             live_history_db: None,
             history_cmd: Vec::new(),
             inactive_command_history: Vec::new(),
+            command_metadata: Vec::new(),
+            inactive_command_metadata: Vec::new(),
+            history_started: crate::configdb::history_ticks(),
+            own_command_times: Default::default(),
             history_folder: Vec::new(),
             history_view: Vec::new(),
             shortcuts: vec![None; 10],
@@ -2588,20 +2603,31 @@ impl Config {
         Ok(())
     }
 
+    pub(crate) fn visible_command_time(&self, isolated: bool, time: i64) -> bool {
+        !isolated || time < self.history_started || self.own_command_times.contains(&time)
+    }
+
     pub(crate) fn remember_command(&mut self, line: &str, cwd: &Path) -> std::io::Result<()> {
         if line.trim().is_empty() { return Ok(()); }
         self.history_cmd.retain(|previous| !previous.eq_ignore_ascii_case(line));
         self.history_cmd.insert(0, line.to_owned());
         self.history_cmd.truncate(crate::configdb::command_history::LIMIT);
+        let locked = self.command_metadata.iter().any(|r| r.name.eq_ignore_ascii_case(line) && r.locked);
+        self.command_metadata.retain(|r| !r.name.eq_ignore_ascii_case(line) && self.history_cmd.contains(&r.name));
+        self.command_metadata.push(crate::command_history::Record {
+            name: line.to_owned(), directory: crate::platform::path::display(cwd), locked, ..Default::default()
+        });
         if self.system.save_history {
             if let Some(path) = &self.live_history_db {
-                crate::configdb::ConfigDb::open_at(path)?.add_command(line, &crate::platform::path::display(cwd))?;
+                let time = crate::configdb::ConfigDb::open_at(path)?.add_command(line, &crate::platform::path::display(cwd))?;
+                if self.system.isolate_command_history { self.own_command_times.insert(time); }
             }
         }
         Ok(())
     }
 
     pub(crate) fn switch_command_history(&mut self, persisted: Option<Vec<String>>) {
+        std::mem::swap(&mut self.command_metadata, &mut self.inactive_command_metadata);
         std::mem::swap(&mut self.history_cmd, &mut self.inactive_command_history);
         if let Some(names) = persisted { self.history_cmd = names; }
     }
@@ -3081,6 +3107,60 @@ mod tests {
         ConfigDb, StoredValue, DOCUMENT_NAME, IMPORT_KEY, IMPORT_MARKER, IMPORT_NAME, SCAFFOLD_KEY,
     };
 
+    // Normalize dialog controls for the existing settings-schema assertions.
+    fn option_fields(dialog: &crate::dialog::Dialog) -> crate::widgets::Form {
+        use crate::dialog::Control;
+        use crate::widgets::{Button, Field, Form};
+        let mut fields = Vec::new();
+        let mut buttons = Vec::new();
+        let mut button = 0;
+        for (id, item) in dialog.items() {
+            let label = item.label.clone();
+            fields.push(match &item.control {
+                Control::Label => Field::Label(label),
+                Control::Edit(edit) => Field::Edit {
+                    value: edit.text.clone(),
+                    cursor: edit.cursor,
+                },
+                Control::Checkbox(value) => Field::Check {
+                    label,
+                    value: *value,
+                    disabled: !dialog.enabled(id),
+                },
+                Control::Combo(choice) => Field::Combo {
+                    label,
+                    value: choice.value_at(choice.selected),
+                    items: choice
+                        .items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| (choice.value_at(i), s.clone()))
+                        .collect(),
+                },
+                Control::Separator if !label.is_empty() => Field::Label(label),
+                Control::Separator | Control::User(_) => continue,
+                Control::Button(_) => {
+                    if dialog.default_button() == Some(id) {
+                        button = buttons.len();
+                    }
+                    buttons.push(Button { label });
+                    continue;
+                }
+                control => panic!("unexpected settings control {control:?}"),
+            });
+        }
+        Form {
+            id: dialog.id.clone(),
+            title: dialog.title.clone(),
+            warn: false,
+            width: dialog.width,
+            fields,
+            buttons,
+            focus: 0,
+            button,
+        }
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -3395,6 +3475,26 @@ mod tests {
     }
 
     #[test]
+    fn third_command_history_state_filters_other_process_writes_but_keeps_previous_sessions() {
+        let scratch = Scratch::new("history-shared-profile");
+        let path = scratch.0.join("far.db");
+        let db = ConfigDb::open_at(&path).unwrap();
+        db.set_i64("System", "SaveHistory", 2).unwrap();
+        db.add_command("already present", "/before").unwrap();
+        let mut app = crate::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config = load_with(Some(&db), &scratch.0.join("config.json"));
+        app.config.live_history_db = Some(path);
+        db.add_command("other instance", "/outside").unwrap();
+        app.config.remember_command("this instance", &scratch.0).unwrap();
+        crate::actions::run_menu(&mut app, "history");
+        assert_eq!(app.config.history_cmd, ["this instance", "already present"]);
+        crate::actions::run_menu(&mut app, "opt.system");
+        crate::input::on_input(&mut app, crate::keys::Input::Key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)));
+        assert_eq!(db.get_i64("System", "SaveHistory", 0), 2);
+        assert_eq!(load_with(Some(&db), &scratch.0.join("config.json")).history_cmd.len(), 3);
+    }
+
+    #[test]
     fn save_history_switches_isolated_lists_and_setup_never_serializes_private_commands() {
         use crate::keys::{Input, Key, BaseKey};
         let scratch=Scratch::new("command-toggle");
@@ -3407,7 +3507,7 @@ mod tests {
         fn toggle(app: &mut crate::App) {
             crate::actions::run_menu(app,"opt.system");
             for _ in 0..4 { crate::input::on_input(app, Input::Key(Key::plain(BaseKey::Tab))); }
-            for key in [BaseKey::Char(' '),BaseKey::Enter] { crate::input::on_input(app, Input::Key(Key::plain(key))); }
+            for key in [BaseKey::Char(if app.config.system.save_history { '-' } else { '+' }),BaseKey::Enter] { crate::input::on_input(app, Input::Key(Key::plain(key))); }
         }
         assert_eq!(app.config.history_cmd,["saved"]);
         toggle(&mut app);
@@ -3539,7 +3639,7 @@ mod tests {
         assert_eq!(dialog.id, "opt.system");
         assert_eq!(dialog.title, crate::lang::msg("MConfigSystemTitle"));
         let rows: Vec<_> = dialog.items().filter_map(|(_, item)| {
-            if let Control::Checkbox(checked) = item.control {
+            if let Control::Checkbox(checked) | Control::ThreeStateCheckbox(Some(checked)) = item.control {
                 Some((item.label.clone(), checked, item.indent))
             } else { None }
         }).collect();
@@ -3568,6 +3668,106 @@ mod tests {
             unsupported
         );
         assert_eq!(crate::platform::elevate(1).unwrap_err().kind(), unsupported);
+    }
+
+    #[test]
+    fn options_commands_open_item_dialogs_and_cancel_each_draft() {
+        use crate::keys::{BaseKey, Input, Key};
+        let scratch = Scratch::new("option-dialogs");
+        let mut app = crate::App::fresh(scratch.0.clone(), scratch.0.clone());
+        for id in [
+            "opt.panel",
+            "opt.tree",
+            "opt.interface",
+            "opt.plugcfg",
+            "opt.plugman",
+            "opt.vmenu",
+            "opt.cmdline",
+            "opt.info",
+            "opt.confirm",
+            "opt.folderinfo",
+            "opt.viewer",
+            "opt.editor",
+        ] {
+            let before = serde_json::to_value(&app.config).unwrap();
+            crate::actions::run_menu(&mut app, id);
+            assert!(
+                matches!(app.modal.last(), Some(crate::widgets::Modal::Dialog(d)) if d.id == id),
+                "{id}"
+            );
+            for base in [BaseKey::Char(' '), BaseKey::Esc] {
+                crate::input::on_input(&mut app, Input::Key(Key::plain(base)));
+            }
+            // Space opens a combo dropdown. The first Escape closes that dropdown.
+            if !app.modal.is_empty() {
+                crate::input::on_input(&mut app, Input::Key(Key::plain(BaseKey::Esc)));
+            }
+            assert!(app.modal.is_empty(), "{id}");
+            assert_eq!(serde_json::to_value(&app.config).unwrap(), before, "{id}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn options_dialog_enter_applies_values_and_reopens_profile() {
+        use crate::keys::{BaseKey, Input, Key};
+        const CHILD: &str = "RC_TEST_OPTIONS_DIALOG_PROFILE";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = Scratch::new("options-accept");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "config::tests::options_dialog_enter_applies_values_and_reopens_profile",
+                ])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", &profile.0)
+                .env("XDG_CACHE_HOME", &profile.0)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        let scratch = Scratch::new("options-panel");
+        let mut app = crate::App::fresh(scratch.0.clone(), scratch.0.clone());
+        let key =
+            |app: &mut crate::App, base| crate::input::on_input(app, Input::Key(Key::plain(base)));
+        crate::actions::run_menu(&mut app, "opt.vmenu");
+        key(&mut app, BaseKey::Right);
+        key(&mut app, BaseKey::Enter);
+        assert!(app.modal.is_empty());
+        assert_eq!(app.config.vmenu.l_btn_click, 2);
+        app.config.info_panel.user_name_format = 999;
+        crate::actions::run_menu(&mut app, "opt.info");
+        key(&mut app, BaseKey::Char(' '));
+        key(&mut app, BaseKey::Enter);
+        assert!(app.modal.is_empty());
+        crate::actions::run_menu(&mut app, "opt.folderinfo");
+        for c in "notes.txt".chars() {
+            key(&mut app, BaseKey::Char(c));
+        }
+        key(&mut app, BaseKey::Enter);
+        crate::actions::run_menu(&mut app, "opt.colors");
+        key(&mut app, BaseKey::Enter);
+        key(&mut app, BaseKey::Enter);
+        assert!(matches!(app.modal.last(), Some(crate::widgets::Modal::Dialog(dialog)) if dialog.id == "colors.edit:Panel.Text"));
+        key(&mut app, BaseKey::Char('9'));
+        key(&mut app, BaseKey::Tab);
+        key(&mut app, BaseKey::Char('4'));
+        key(&mut app, BaseKey::Enter);
+        let db = ConfigDb::open().unwrap();
+        let persisted = load_with(Some(&db), &scratch.0.join("missing.json"));
+        assert_eq!(persisted.palette().panel, crate::palette::s(9, 4));
+        assert_eq!(persisted.vmenu.l_btn_click, 2);
+        assert_eq!(
+            persisted.info_panel.show_power_status,
+            app.config.info_panel.show_power_status
+        );
+        assert_eq!(persisted.info_panel.user_name_format, 999);
+        assert_eq!(persisted.system.folder_info_files, "notes.txt");
     }
 
     #[test]
@@ -3735,7 +3935,7 @@ mod tests {
             "opt.panel must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.panel must push a form, got {other:?}"),
         };
         assert_eq!(form.id, "opt.panel");
@@ -3937,7 +4137,7 @@ mod tests {
             "opt.tree must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.tree must push a form, got {other:?}"),
         };
         assert_eq!(form.id, "opt.tree");
@@ -4290,7 +4490,7 @@ mod tests {
             "opt.interface must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.interface must push a form, got {other:?}"),
         };
         assert_eq!(form.id, "opt.interface");
@@ -4648,7 +4848,7 @@ mod tests {
             "opt.plugman must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.plugman must push a form, got {other:?}"),
         };
         assert_eq!(form.id, "opt.plugman");
@@ -4722,7 +4922,7 @@ mod tests {
         app.config.plugin_hello = false;
         crate::actions::run_menu(&mut app, "opt.plugcfg");
         let cfg_form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.plugcfg must push a form, got {other:?}"),
         };
         assert_eq!(cfg_form.id, "opt.plugcfg");
@@ -5052,10 +5252,11 @@ mod tests {
                 .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
             "opt.vmenu must not push an info message"
         );
-        let mut form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+        let dialog = match app.modal.last() {
+            Some(crate::widgets::Modal::Dialog(dialog)) => dialog.clone(),
             other => panic!("opt.vmenu must push a form, got {other:?}"),
         };
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.vmenu");
         assert_eq!(form.title, crate::lang::msg("MConfigVMenuTitle"));
         assert_eq!(form.title, "Menu settings");
@@ -5105,28 +5306,23 @@ mod tests {
         assert!(!text.contains("Do nothing"), "{text}");
         assert!(!text.contains("Letters jump to hotkeys"), "{text}");
 
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
-        assert_eq!(form.combos(), vec![2, 1, 2]);
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
-        assert_eq!(form.combos(), vec![0, 1, 2]);
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
-        assert_eq!(form.combos(), vec![2, 1, 2]);
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
-        assert_eq!(form.combos(), vec![2, 2, 2]);
-        match form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) {
-            crate::widgets::WidgetOut::Done(crate::widgets::Done::Form {
-                id,
-                texts,
-                checks,
-                combos,
-                button,
-            }) => {
-                assert_eq!(id, "opt.vmenu");
-                assert!(texts.is_empty());
-                assert!(checks.is_empty());
-                assert_eq!(combos, vec![2, 2, 2]);
-                assert_eq!(button, 0);
+        let mut dialog = dialog;
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(option_fields(&dialog).combos(), vec![2, 1, 2]);
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(option_fields(&dialog).combos(), vec![0, 1, 2]);
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        assert_eq!(option_fields(&dialog).combos(), vec![2, 1, 2]);
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(option_fields(&dialog).combos(), vec![2, 2, 2]);
+        match dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) {
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Dialog(result)) => {
+                assert_eq!(result.id, "opt.vmenu");
+                assert!(result.texts.is_empty());
+                assert!(result.checks.is_empty());
+                assert_eq!(result.combo_values, vec![2, 2, 2]);
+                assert_eq!(Some(result.control), dialog.default_button());
             }
             other => panic!("Enter on a combo must submit the form, got {other:?}"),
         }
@@ -5150,7 +5346,7 @@ mod tests {
         app.config.vmenu.m_btn_click = 1;
         crate::actions::run_menu(&mut app, "opt.vmenu");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.vmenu must push a form, got {other:?}"),
         };
         assert_eq!(shown.id, "opt.vmenu");
@@ -5356,7 +5552,7 @@ mod tests {
             "opt.cmdline must not push an info message"
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.cmdline must push a form, got {other:?}"),
         };
         assert_eq!(form.id, "opt.cmdline");
@@ -5478,7 +5674,7 @@ mod tests {
         app.config.cmdline.home_dir = "/opt/far".into();
         crate::actions::run_menu(&mut app, "opt.cmdline");
         let shown_form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.cmdline must push a form, got {other:?}"),
         };
         assert_eq!(shown_form.id, "opt.cmdline");
@@ -5839,9 +6035,6 @@ mod tests {
             assert_eq!(booted.info_panel.user_name_format, 14);
         }
 
-        assert_eq!(crate::platform::power_status(), None);
-        assert_eq!(crate::platform::cd_info(), None);
-
         let computer = computer_name_items();
         let user = user_name_items();
         assert_eq!(computer.len(), 8);
@@ -5873,10 +6066,11 @@ mod tests {
             )),
             "opt.info must not push an info message"
         );
-        let mut form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+        let dialog = match app.modal.last() {
+            Some(crate::widgets::Modal::Dialog(dialog)) => dialog.clone(),
             other => panic!("opt.info must push a form, got {other:?}"),
         };
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.info");
         assert_eq!(form.title, crate::lang::msg("MConfigInfoPanelTitle"));
         assert_eq!(form.title, "InfoPanel settings");
@@ -5937,33 +6131,28 @@ mod tests {
         assert!(!text.contains("&power"), "{text}");
         assert!(!text.contains("&CD"), "{text}");
 
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
-        assert_eq!(form.combos(), vec![5, 0]);
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
-        assert_eq!(form.combos(), vec![3, 0]);
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        let mut dialog = dialog;
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+        assert_eq!(option_fields(&dialog).combos(), vec![5, 0]);
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        assert_eq!(option_fields(&dialog).combos(), vec![3, 0]);
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Tab));
         for _ in 0..4 {
-            form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
+            dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Right));
         }
-        assert_eq!(form.combos(), vec![3, 6]);
-        form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
-        assert_eq!(form.combos(), vec![3, 3]);
-        match form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) {
-            crate::widgets::WidgetOut::Done(crate::widgets::Done::Form {
-                id,
-                texts,
-                checks,
-                combos,
-                button,
-            }) => {
-                assert_eq!(id, "opt.info");
-                assert!(texts.is_empty());
-                assert_eq!(checks, vec![false, true]);
-                assert_eq!(combos, vec![3, 3]);
-                assert_eq!(button, 0);
+        assert_eq!(option_fields(&dialog).combos(), vec![3, 6]);
+        dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Left));
+        assert_eq!(option_fields(&dialog).combos(), vec![3, 3]);
+        match dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Enter)) {
+            crate::widgets::WidgetOut::Done(crate::widgets::Done::Dialog(result)) => {
+                assert_eq!(result.id, "opt.info");
+                assert!(result.texts.is_empty());
+                assert_eq!(result.checks, vec![false, true]);
+                assert_eq!(result.combo_values, vec![3, 3]);
+                assert_eq!(Some(result.control), dialog.default_button());
             }
             other => panic!("Enter on a combo must submit the form, got {other:?}"),
         }
@@ -5992,7 +6181,7 @@ mod tests {
         app.config.info_panel.user_name_format = 14;
         crate::actions::run_menu(&mut app, "opt.info");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.info must push a form, got {other:?}"),
         };
         assert_eq!(shown.id, "opt.info");
@@ -6116,7 +6305,7 @@ mod tests {
             crate::keys::Input::Key(key(crate::keys::BaseKey::Insert)),
         );
         let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("Ins must open an empty mask-group form, got {other:?}"),
         };
         assert_eq!(form.id, "opt.masks.insert");
@@ -6160,7 +6349,7 @@ mod tests {
             crate::keys::Input::Key(key(crate::keys::BaseKey::F(7))),
         );
         let find = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("F7 must open the find-mask form, got {other:?}"),
         };
         assert_eq!(find.id, "opt.masks.find");
@@ -6595,10 +6784,11 @@ mod tests {
                 .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
             "opt.confirm must not push an info message"
         );
-        let mut form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+        let dialog = match app.modal.last() {
+            Some(crate::widgets::Modal::Dialog(dialog)) => dialog.clone(),
             other => panic!("opt.confirm must push a form, got {other:?}"),
         };
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.confirm");
         assert_eq!(form.title, crate::lang::msg("MSetConfirmTitle"));
         assert_eq!(form.title, "Confirmations");
@@ -6655,7 +6845,8 @@ mod tests {
         assert!(text.contains("HotPlug-device removal"), "{text}");
         assert!(text.contains("Clear history list"), "{text}");
 
-        let cancel = form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc));
+        let mut dialog = dialog;
+        let cancel = dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc));
         assert!(matches!(cancel, crate::widgets::WidgetOut::Cancel));
         crate::input::on_input(
             &mut app,
@@ -6664,7 +6855,7 @@ mod tests {
         assert!(
             app.modal
                 .iter()
-                .all(|modal| !matches!(modal, crate::widgets::Modal::Form(form) if form.id == "opt.confirm")),
+                .all(|modal| !matches!(modal, crate::widgets::Modal::Dialog(form) if form.id == "opt.confirm")),
             "Esc closes the form"
         );
         assert!(app.config.confirm_overwrite, "Esc writes nothing");
@@ -6695,7 +6886,7 @@ mod tests {
         app.config.confirmations = ConfirmationSettings::default();
         crate::actions::run_menu(&mut app, "opt.confirm");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.confirm must push a form, got {other:?}"),
         };
         assert_eq!(shown.id, "opt.confirm");
@@ -6995,7 +7186,7 @@ mod tests {
             ));
 
             let loaded = super::load_panel_mode(&db, super::PanelModeSlot::Predefined(3));
-            let form = crate::actions::panel_mode_form(&loaded);
+            let form = option_fields(&crate::actions::panel_mode_form(&loaded));
             assert_eq!(form.id, "opt.modes.edit");
             assert_eq!(form.title, "Edit panel modes");
             assert_eq!(
@@ -7089,7 +7280,7 @@ mod tests {
                 crate::keys::Input::Key(key(crate::keys::BaseKey::Insert)),
             );
             let form = match app.modal.last() {
-                Some(crate::widgets::Modal::Form(form)) => form,
+                Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
                 other => panic!("Ins must open an empty edit form, got {other:?}"),
             };
             assert_eq!(form.id, "opt.modes.edit");
@@ -7101,7 +7292,7 @@ mod tests {
                 crate::keys::Input::Key(key(crate::keys::BaseKey::Esc)),
             );
             assert!(
-                matches!(app.modal.last(), Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.modes" && menu.items.len() == 13)
+                matches!(app.modal.last(), Some(crate::widgets::Modal::List(menu)) if menu.id == "opt.modes" && menu.items.len() == 13 && !menu.modes_insert)
             );
             assert!(
                 db.child_key(
@@ -7585,10 +7776,11 @@ mod tests {
                 .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(_))),
             "opt.folderinfo must not push an info message"
         );
-        let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+        let dialog = match app.modal.last() {
+            Some(crate::widgets::Modal::Dialog(dialog)) => dialog.clone(),
             other => panic!("opt.folderinfo must push a form, got {other:?}"),
         };
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.folderinfo");
         assert_eq!(form.title, crate::lang::msg("MSetFolderInfoTitle"));
         assert_eq!(form.title, "Folder description files");
@@ -7668,7 +7860,7 @@ mod tests {
         app.config.system.folder_info_files = "shown.txt,DirInfo".into();
         crate::actions::run_menu(&mut app, "opt.folderinfo");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.folderinfo must push a form, got {other:?}"),
         };
         assert_eq!(shown.edits(), vec!["shown.txt,DirInfo".to_string()]);
@@ -7995,10 +8187,11 @@ mod tests {
             )),
             "opt.viewer must not push an info message"
         );
-        let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+        let dialog = match app.modal.last() {
+            Some(crate::widgets::Modal::Dialog(dialog)) => dialog.clone(),
             other => panic!("opt.viewer must push a form, got {other:?}"),
         };
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.viewer");
         assert_eq!(form.title, crate::lang::msg("MViewConfigTitle"));
         assert_eq!(form.title, "Viewer");
@@ -8186,47 +8379,47 @@ mod tests {
         let tab_key = crate::keys::Key::plain(crate::keys::BaseKey::Tab);
         let back = crate::keys::Key::plain(crate::keys::BaseKey::BackTab);
         let space = crate::keys::Key::char(' ');
-        let mut form = form;
+        let mut dialog = dialog;
         // SaveCodepage's hotkey is C, which is also Cancel, so Space is the toggle.
         for _ in 0..8 {
-            form.on_key(tab_key);
+            dialog.on_key(tab_key);
         }
-        form.on_key(space);
+        dialog.on_key(space);
         assert!(
-            !form.checks()[7],
+            !dialog.checks()[7],
             "Tab skips the disabled SaveCodepage and toggles SaveShortPos"
         );
-        assert!(form.checks()[6]);
-        assert!(check_field(&form, &save_cp).1);
-        form.on_key(back);
-        form.on_key(space);
+        assert!(dialog.checks()[6]);
+        assert!(check_field(&option_fields(&dialog), &save_cp).1);
+        dialog.on_key(back);
+        dialog.on_key(space);
         assert!(
-            !form.checks()[5],
+            !dialog.checks()[5],
             "BackTab from SaveShortPos lands on SavePos"
         );
         assert_eq!(
-            check_field(&form, &save_cp),
+            check_field(&option_fields(&dialog), &save_cp),
             (true, false),
             "a clear SavePos enables SaveCodepage and leaves it checked"
         );
-        form.on_key(tab_key);
-        form.on_key(space);
+        dialog.on_key(tab_key);
+        dialog.on_key(space);
         assert_eq!(
-            check_field(&form, &save_cp),
+            check_field(&option_fields(&dialog), &save_cp),
             (false, false),
             "SaveCodepage can change while SavePos is clear"
         );
-        form.on_key(back);
-        form.on_key(space);
-        assert_eq!(check_field(&form, &save_pos), (true, false));
+        dialog.on_key(back);
+        dialog.on_key(space);
+        assert_eq!(check_field(&option_fields(&dialog), &save_pos), (true, false));
         assert_eq!(
-            check_field(&form, &save_cp),
+            check_field(&option_fields(&dialog), &save_cp),
             (true, true),
             "checking SavePos forces SaveCodepage checked and not focusable"
         );
 
         assert!(matches!(
-            form.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
+            dialog.on_key(crate::keys::Key::plain(crate::keys::BaseKey::Esc)),
             crate::widgets::WidgetOut::Cancel
         ));
         crate::input::on_input(
@@ -8272,7 +8465,7 @@ mod tests {
         app.config.viewer.save_wrap_mode = true;
         crate::actions::run_menu(&mut app, "opt.viewer");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.viewer must push a form, got {other:?}"),
         };
         assert_eq!(shown.id, "opt.viewer");
@@ -8688,10 +8881,11 @@ mod tests {
             )),
             "opt.editor must not push an info message"
         );
-        let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form.clone(),
+        let dialog = match app.modal.last() {
+            Some(crate::widgets::Modal::Dialog(dialog)) => dialog.clone(),
             other => panic!("opt.editor must push a form, got {other:?}"),
         };
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.editor");
         assert_eq!(form.title, crate::lang::msg("MEditConfigTitle"));
         assert_eq!(form.title, "Editor");
@@ -8895,7 +9089,7 @@ mod tests {
         assert!(text.contains("Persistent blocks"), "{text}");
         assert!(text.contains("Del removes blocks"), "{text}");
         assert!(text.contains("indent"), "{text}");
-        assert!(text.contains("Tab si&ze"), "{text}");
+        assert!(text.contains("Tab size"), "{text}");
         assert!(text.contains("white space"), "{text}");
         assert!(text.contains("Cursor beyond"), "{text}");
         assert!(text.contains("lect found"), "{text}");
@@ -8907,26 +9101,26 @@ mod tests {
         assert!(text.contains("opened for writing"), "{text}");
         assert!(text.contains("read-only"), "{text}");
         assert!(text.contains("Autodetect code page"), "{text}");
-        assert!(text.contains("Default code pa&ge:"), "{text}");
+        assert!(text.contains("Default code page:"), "{text}");
         assert!(text.contains("-1"), "{text}");
         assert!(!text.to_ascii_lowercase().contains("backup"), "{text}");
         assert!(!text.contains(".bak"), "{text}");
 
-        let mut cycling = form;
+        let mut cycling = dialog;
         let tab_key = crate::keys::Key::plain(crate::keys::BaseKey::Tab);
         let right = crate::keys::Key::plain(crate::keys::BaseKey::Right);
         cycling.on_key(tab_key);
         cycling.on_key(tab_key);
         cycling.on_key(right);
         assert_eq!(
-            cycling.combos(),
+            option_fields(&cycling).combos(),
             vec![2],
             "Right from Do not expand tabs selects Expand newly entered tabs, value 2"
         );
         cycling.on_key(right);
-        assert_eq!(cycling.combos(), vec![1]);
+        assert_eq!(option_fields(&cycling).combos(), vec![1]);
         cycling.on_key(right);
-        assert_eq!(cycling.combos(), vec![0]);
+        assert_eq!(option_fields(&cycling).combos(), vec![0]);
 
         crate::input::on_input(
             &mut app,
@@ -8971,7 +9165,7 @@ mod tests {
         app.config.editor_tab = 7;
         crate::actions::run_menu(&mut app, "opt.editor");
         let shown = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
+            Some(crate::widgets::Modal::Dialog(dialog)) => &option_fields(dialog),
             other => panic!("opt.editor must push a form, got {other:?}"),
         };
         assert_eq!(shown.id, "opt.editor");
@@ -9925,7 +10119,8 @@ mod tests {
             crate::widgets::WidgetOut::Stay
         ));
 
-        let mut form = crate::actions::highlight_form(&shown);
+        let mut dialog = crate::actions::highlight_form(&shown);
+        let form = option_fields(&dialog);
         assert_eq!(form.id, "opt.highlight.edit");
         assert_eq!(form.edits(), vec!["*.log".to_string(), "L".into(), "10".into()]);
         assert_eq!(form.checks(), vec![true]);
@@ -9951,7 +10146,7 @@ mod tests {
             0
         );
         assert!(matches!(
-            form.on_key(key(crate::keys::BaseKey::Esc)),
+            dialog.on_key(key(crate::keys::BaseKey::Esc)),
             crate::widgets::WidgetOut::Cancel
         ));
 
@@ -9959,19 +10154,9 @@ mod tests {
         app.modal.push(crate::widgets::Modal::List(
             crate::actions::highlight_rules_menu(&[shown]),
         ));
-        if let Some(crate::widgets::Modal::List(menu)) = app.modal.last_mut() {
-            menu.highlight_insert = true;
+        for base in [crate::keys::BaseKey::Insert, crate::keys::BaseKey::Char('Z'), crate::keys::BaseKey::Esc] {
+            crate::input::on_input(&mut app, crate::keys::Input::Key(key(base)));
         }
-        crate::actions::on_done(
-            &mut app,
-            crate::widgets::Done::Form {
-                id: "opt.highlight.edit".into(),
-                texts: vec!["nope".into(), "Z".into(), "4".into()],
-                checks: vec![true],
-                combos: Vec::new(),
-                button: 1,
-            },
-        );
         assert_eq!(
             db.get_value(group, "Mask"),
             Some(StoredValue::Text("*.log".into())),

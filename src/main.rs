@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::panic;
 use std::time::Duration;
 
-use rustcommander::platform::{self, console, path, process};
+use rustcommander::platform::{self, console, process};
 use rustcommander::{actions, draw, input, jobs, App};
 
 fn main() {
@@ -48,10 +48,18 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
             actions::finish_if_done(app, done);
         }
         actions::poll_job_prompt(app);
+        let file_scroll_busy = input::poll_file_scrollbar(app, std::time::Instant::now());
         let tree_busy = rustcommander::tree::poll(app);
+        let list_busy = match app.modal.last_mut() {
+            Some(rustcommander::widgets::Modal::Dialog(dialog)) => dialog.poll_list_scrollbar(
+                ratatui::layout::Rect::new(0, 0, app.cols, app.rows),
+                std::time::Instant::now(),
+            ),
+            _ => false,
+        };
         if let Some(cmd) = app.shell.take() {
             console::suspend();
-            match process::run_inherit(&cmd.line, &cmd.cwd) {
+            match process::run_with_directory_stack(&cmd.line, &cmd.cwd, app.directory_stack.last().map(|p| p.as_path())) {
                 Ok(code) => println!("\nExit code {code}"),
                 Err(err) => println!("\n{err}"),
             }
@@ -67,11 +75,10 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
         ui.draw(|frame| {
             draw::render(app, frame.area(), frame.buffer_mut());
         })?;
-        let title = format!("rustcommander - {}", path::display(&app.work_dir()));
-        console::set_title(&title);
+        console::set_title(&app.terminal_title());
         let timeout = if app.job.is_some() {
             Duration::from_millis(0)
-        } else if scanning || tree_busy {
+        } else if scanning || tree_busy || list_busy || file_scroll_busy {
             Duration::from_millis(20)
         } else if app.config.show_clock {
             Duration::from_millis(200)

@@ -56,6 +56,7 @@ fn open_left(app: &mut App, shortcut: char) {
     assert_eq!(app.active, SideId::Right);
     key(app, BaseKey::Tab, false);
 }
+fn panel_words(app: &App) -> String { panel(app).split_whitespace().collect::<Vec<_>>().join(" ") }
 fn panel(app: &App) -> String {
     let area = Rect::new(0, 0, 110, 30);
     let mut buf = Buffer::empty(area);
@@ -127,9 +128,9 @@ fn quick_updates_directory_counts_binary_failures_and_virtual_rows() {
     app.right.files.position_on("dir");
     open_left(&mut app, 'q');
     while auxpanel::advance(&mut app) {}
-    let screen = panel(&app);
+    let screen = panel_words(&app);
     assert!(
-        screen.contains("Folders: 1") && screen.contains("Files: 2") && screen.contains("Bytes: 6")
+        screen.contains("Folders: 1") && screen.contains("Files: 2") && screen.contains("Files size: 6")
     );
     app.right.files.position_on("bin");
     auxpanel::refresh(&mut app);
@@ -158,17 +159,12 @@ fn quick_title_follows_opposite_file_and_help_focus() {
     let mut app = f.app();
     app.right.files.position_on("a");
     open_left(&mut app, 'q');
-    assert!(panel(&app)
-        .lines()
-        .next()
-        .unwrap()
-        .contains("a - Quick view"));
+    let heading = |app: &App| panel(app).lines().next().unwrap().trim_matches(['╔', '╗', '═', ' ']).to_owned();
+    assert_eq!(heading(&app), "Quick view");
+    assert_eq!(app.terminal_title(), format!("{{{} - Quick view}}", f.0.join("right/a").display()));
     key(&mut app, Char('+'), false);
-    assert!(panel(&app)
-        .lines()
-        .next()
-        .unwrap()
-        .contains("b - Quick view"));
+    assert_eq!(heading(&app), "Quick view");
+    assert_eq!(app.terminal_title(), format!("{{{} - Quick view}}", f.0.join("right/b").display()));
     key(&mut app, F(1), false);
     assert!(
         matches!(app.screens.last(), Some(Screen::Help(h)) if h.current().title()=="Quick view panel")
@@ -372,7 +368,7 @@ fn info_and_quick_follow_opposite_tree_cursor() {
     assert_eq!(app.right.tree.current().unwrap().path, left.join("one"));
     key(&mut app, Char('q'), true);
     while rustcommander::auxpanel::advance(&mut app) {}
-    assert!(panel(&app).contains("Files: 1"));
+    assert!(panel_words(&app).contains("Files: 1"));
     key(&mut app, Char('l'), true);
     assert!(panel(&app).contains("First subtree"));
     key(&mut app, Down, false);
@@ -419,14 +415,14 @@ fn ctrl_shift_s_switches_file_totals_and_quick_directory_sizes() {
     app.right.files.position_on("folder");
     open_left(&mut app, 'q');
     while rustcommander::auxpanel::advance(&mut app) {}
-    assert!(panel(&app).contains("Bytes: 1 536"));
+    assert!(panel_words(&app).contains("Files size: 1 536"));
     toggle(&mut app);
-    assert!(panel(&app).contains("Bytes: 1.50 KB"));
+    assert!(panel_words(&app).contains("Files size: 1.50 KB"));
     key(&mut app, BaseKey::Char('o'), true);
     toggle(&mut app);
     key(&mut app, BaseKey::Char('o'), true);
     while rustcommander::auxpanel::advance(&mut app) {}
-    assert!(panel(&app).contains("Bytes: 1.50 KB"));
+    assert!(panel_words(&app).contains("Files size: 1.50 KB"));
 }
 
 #[test]
@@ -460,9 +456,322 @@ fn ctrl_shift_s_reformats_visible_info_without_changing_viewer_position() {
     assert_eq!(first_row(&scaled), first_row(&grouped));
     let disk = |text: &str| {
         text.lines()
-            .find(|line| line.contains("Disk:"))
+            .find(|line| line.contains("Disk space, total:"))
             .unwrap()
             .to_owned()
     };
     assert_ne!(disk(&scaled), disk(&grouped));
+}
+
+#[test]
+fn info_section_headings_toggle_with_a_click_and_restore_the_description() {
+    use rustcommander::keys::{Mouse, MouseButton, MouseKind};
+    let f = Fixture::new();
+    f.write("right/DirInfo", b"CLICKABLE DESCRIPTION");
+    let mut app = f.app();
+    input::on_input(&mut app, Input::Resize(110, 30));
+    open_left(&mut app, 'l');
+    key(&mut app, BaseKey::Tab, false);
+    let frame = panel(&app);
+    let heading = frame.lines().position(|line| line.contains("[-]") && line.contains("DirInfo"))
+        .expect("open section shows its description filename and collapse marker");
+    let click = |app: &mut App| input::on_input(app, Input::Mouse(Mouse {
+        x: 3, y: heading as u16, kind: MouseKind::Down(MouseButton::Left),
+        ctrl: false, shift: false, alt: false,
+    }));
+    let saved = app.config.info_panel.sections.clone();
+    click(&mut app);
+    assert_eq!(app.active, SideId::Left);
+    let collapsed = panel(&app);
+    assert!(collapsed.lines().nth(heading).unwrap().contains("[+]"));
+    assert!(!collapsed.contains("CLICKABLE DESCRIPTION"));
+    assert_eq!(app.config.info_panel.sections, saved);
+    click(&mut app);
+    assert!(panel(&app).contains("CLICKABLE DESCRIPTION"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn info_reports_linux_volume_memory_and_power_sections() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    app.config.info_panel.show_power_status = true;
+    open_left(&mut app, 'l');
+    let area = Rect::new(0, 0, 140, 48);
+    let mut buf = Buffer::empty(area);
+    draw::render(&app, area, &mut buf);
+    let left = (0..area.height)
+        .map(|y| (0..70).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for field in [
+        "Elevated:",
+        "Mount point:",
+        "Filesystem:",
+        "Disk space, total:",
+        "Disk space, available:",
+        "Disk space, used:",
+        "Physical memory, total:",
+        "Physical memory, available:",
+        "Commit limit, total:",
+        "AC power:",
+        "Battery:",
+        "Folder description file is absent",
+    ] {
+        assert!(left.contains(field), "{field}\n{left}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quick_directory_allocation_counts_linked_data_once_and_keeps_filename_footer() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new();
+    let dir = f.0.join("right/tree");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("first"), [1u8; 37]).unwrap();
+    std::fs::hard_link(dir.join("first"), dir.join("second")).unwrap();
+    std::fs::File::create(dir.join("sparse"))
+        .unwrap()
+        .set_len(1 << 20)
+        .unwrap();
+    let allocated = std::fs::metadata(dir.join("first")).unwrap().blocks() * 512
+        + std::fs::metadata(dir.join("sparse")).unwrap().blocks() * 512;
+    let mut app = f.app();
+    app.config.panel.show_bytes = true;
+    app.right.files.position_on("tree");
+    open_left(&mut app, 'q');
+    while rustcommander::auxpanel::advance(&mut app) {}
+    let frame = panel(&app);
+    let screen = panel_words(&app);
+    assert!(
+        screen.contains("Files: 3") && screen.contains("Files size: 1 048 650"),
+        "{screen}"
+    );
+    let count = rustcommander::interf::panel_size(allocated, true);
+    assert!(
+        screen.contains(&format!("Allocated size: {count} (")),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Cluster size:") && screen.contains("Files slack:"),
+        "{screen}"
+    );
+    let footer = frame.lines().collect::<Vec<_>>();
+    let last = footer
+        .iter()
+        .rposition(|line| line.contains("tree"))
+        .unwrap();
+    assert!(footer[last - 1].contains("────"), "{screen}");
+}
+
+#[test]
+fn quick_wrap_survives_switching_files_and_shift_numpad5_opens_current_file() {
+    use BaseKey::*;
+    let f = Fixture::new();
+    let row = "w".repeat(70) + "END OF WRAPPED LINE";
+    f.write("right/a", row.as_bytes());
+    f.write("right/b", row.as_bytes());
+    let mut app = f.app();
+    app.config.viewer_wrap = false;
+    app.right.files.position_on("a");
+    open_left(&mut app, 'q');
+    assert!(!panel(&app).contains("END OF WRAPPED LINE"));
+    key(&mut app, F(2), false);
+    assert!(panel(&app).contains("END OF WRAPPED LINE"));
+    key(&mut app, Char('+'), false);
+    assert!(panel(&app).contains("END OF WRAPPED LINE"));
+    assert!(!app.config.viewer_wrap);
+    input::on_input(
+        &mut app,
+        Input::Key(Key {
+            base: KeypadBegin,
+            shift: true,
+            ctrl: false,
+            alt: false,
+        }),
+    );
+    assert!(matches!(app.screens.last(),Some(Screen::Viewer(v)) if v.path==f.0.join("right/b")));
+}
+
+#[test]
+fn info_f4_creates_first_literal_in_opposite_directory_and_keypad_opens_saved_description() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    app.config.system.folder_info_files = "*.diz; \"new, file.txt\";fallback".into();
+    open_left(&mut app, 'l');
+    key(&mut app, BaseKey::F(4), false);
+    let path = f.0.join("right/new, file.txt");
+    assert!(matches!(app.screens.last(), Some(Screen::Editor(e)) if e.path==path));
+    assert!(!path.exists());
+    input::on_input(&mut app, Input::Paste("Created from Info".into()));
+    key(&mut app, BaseKey::F(2), false);
+    key(&mut app, BaseKey::Esc, false);
+    assert!(panel(&app).contains("Created from Info"));
+    for shift in [false, true] {
+        input::on_input(
+            &mut app,
+            Input::Key(Key {
+                base: BaseKey::KeypadBegin,
+                shift,
+                alt: false,
+                ctrl: false,
+            }),
+        );
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(v)) if v.path==path));
+        key(&mut app, BaseKey::Esc, false);
+    }
+    app.config.system.folder_info_files = "*.unknown;other?.diz".into();
+    key(&mut app, BaseKey::Char('r'), true);
+    key(&mut app, BaseKey::F(4), false);
+    assert!(app.screens.is_empty());
+}
+
+#[test]
+fn info_refresh_leaves_peer_listing_intact_and_reopens_with_its_own_wrap() {
+    let f = Fixture::new();
+    f.write(
+        "right/DirInfo",
+        ("a".repeat(69) + "wrapped suffix").as_bytes(),
+    );
+    let mut app = f.app();
+    app.config.viewer_wrap = false;
+    open_left(&mut app, 'l');
+    key(&mut app, BaseKey::F(2), false);
+    f.write("right/new-unlisted", b"");
+    key(&mut app, BaseKey::Char('r'), true);
+    assert!(!app
+        .right
+        .files
+        .entries
+        .iter()
+        .any(|e| e.info.name == "new-unlisted"));
+    assert!(panel(&app).contains("wrapped suffix"));
+    assert!(!app.config.viewer_wrap);
+}
+
+#[test]
+fn auxiliary_keybar_switches_between_viewer_and_panel_modes() {
+    use rustcommander::keys::{keybar::cells, KeyGroup};
+    let f = Fixture::new();
+    f.write("right/DirInfo", b"description");
+    f.write("right/bin", &[1, 0, 0xff]);
+    std::fs::create_dir(f.0.join("right/folder")).unwrap();
+    let label = |app: &App, n: usize| {
+        let area = Rect::new(0, 0, 144, 30);
+        let mut buf = Buffer::empty(area);
+        draw::render(app, area, &mut buf);
+        let cell = &cells(area.width)[n - 1];
+        (cell.start + n.to_string().len() as u16
+            ..cell.start + n.to_string().len() as u16 + cell.label_width)
+            .map(|x| buf[(x, 29)].symbol())
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let mut app = f.app();
+    open_left(&mut app, 'l');
+    assert_eq!(label(&app, 4), rustcommander::lang::msg("MViewF4"));
+    app.config.system.folder_info_files.clear();
+    key(&mut app, BaseKey::Char('r'), true);
+    app.group = KeyGroup::Main;
+    assert_eq!(label(&app, 2), rustcommander::lang::msg("MF2"));
+    assert!(label(&app, 3).is_empty());
+    assert!(!label(&app, 4).is_empty());
+    let mut app = f.app();
+    app.right.files.position_on("bin");
+    open_left(&mut app, 'q');
+    app.group = KeyGroup::Shift;
+    assert!(label(&app, 2).is_empty());
+    app.right.files.position_on("folder");
+    rustcommander::auxpanel::refresh(&mut app);
+    app.group = KeyGroup::Main;
+    assert!(label(&app, 4).is_empty());
+    app.group = KeyGroup::Alt;
+    assert_eq!(label(&app, 8), rustcommander::lang::msg("MAltF8"));
+    let db = rustcommander::configdb::ConfigDb::open_at(&f.0.join("labels.db")).unwrap();
+    db.set_string("KeyBarLabels.English.QView", "AltF8", "Folders")
+        .unwrap();
+    app.config.keybar_labels = rustcommander::keys::keybar::CustomLabels::load(&db, "English");
+    assert_eq!(label(&app, 8), "Folders");
+}
+
+#[test]
+fn auxiliary_rows_align_values_and_keep_the_quick_footer_inside_its_borders() {
+    let f = Fixture::new();
+    let dir = f.0.join("right/folder");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("data"), [1, 2]).unwrap();
+    let mut app = f.app();
+    open_left(&mut app, 'l');
+    let render = |app: &App| {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 110, 35));
+        draw::render(app, buf.area, &mut buf);
+        buf
+    };
+    let buf = render(&app);
+    let row = |buf: &Buffer, y| (0..55).map(|x| buf[(x, y)].symbol()).collect::<String>();
+    let line = (0..33)
+        .find(|&y| row(&buf, y).contains("Elevated:"))
+        .unwrap();
+    assert!(row(&buf, line).starts_with("║ Elevated:"));
+    assert!(row(&buf, line).ends_with(" ║"));
+    assert_ne!(buf[(52, line)].fg, buf[(3, line)].fg);
+    let mut app = f.app();
+    app.right.files.position_on("folder");
+    open_left(&mut app, 'q');
+    while rustcommander::auxpanel::advance(&mut app) {}
+    let buf = render(&app);
+    assert!(row(&buf, 2).starts_with("║ Folder"));
+    assert!(row(&buf, 4).starts_with("║ Folders:"));
+    assert!(row(&buf, 5).starts_with("║ Files:"));
+    let f_col = row(&buf, 4).chars().position(|c| c == '0').unwrap();
+    let i_col = row(&buf, 5).chars().position(|c| c == '1').unwrap();
+    assert_eq!(f_col, i_col);
+    assert_eq!(buf[(0, 30)].symbol(), "╟");
+    assert_eq!(buf[(54, 30)].symbol(), "╢");
+    assert!(row(&buf, 31).starts_with("║folder"));
+}
+
+#[test]
+fn info_without_an_on_screen_description_leaves_viewer_keys_to_the_shell() {
+    let f = Fixture::new();
+    f.write("right/DirInfo", b"a description");
+    let mut app = f.app();
+    open_left(&mut app, 'l');
+    input::on_input(&mut app, Input::Resize(80, 9));
+    key(&mut app, BaseKey::F(3), false);
+    assert!(app.screens.is_empty());
+    input::on_input(&mut app, Input::Resize(110, 32));
+    key(&mut app, BaseKey::F(3), false);
+    assert!(
+        matches!(app.screens.last(), Some(Screen::Viewer(v)) if v.path == f.0.join("right/DirInfo"))
+    );
+}
+
+#[test]
+fn info_without_a_description_returns_an_empty_current_name_in_the_screen_menu() {
+    let f = Fixture::new();
+    let mut app = f.app();
+    open_left(&mut app, 'l');
+    let menu = rustcommander::menus::screen_menu(&app);
+    assert!(!menu.items[0]
+        .label
+        .contains(&f.0.to_string_lossy().to_string()));
+    f.write("right/DirInfo", b"screen name");
+    key(&mut app, BaseKey::Char('r'), true);
+    let menu = rustcommander::menus::screen_menu(&app);
+    assert!(menu.items[0].label.contains("DirInfo"));
+}
+
+#[cfg(target_os="linux")]
+#[test]
+fn info_tries_the_next_description_when_a_matching_regular_file_cannot_be_previewed() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink("/proc/self/mem", f.0.join("right/unreadable")).unwrap();
+    f.write("right/DirInfo", b"fallback description");
+    let mut app = f.app();
+    app.config.system.folder_info_files = "unreadable,DirInfo".into();
+    open_left(&mut app, 'l');
+    assert!(panel(&app).contains("fallback description"));
 }

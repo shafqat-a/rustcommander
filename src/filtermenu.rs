@@ -13,7 +13,8 @@ use crate::filefilterparams::{
 };
 use crate::keys::{BaseKey, Key};
 use crate::state::{App, SideId};
-use crate::widgets::{edit_field, Button, Field, Form, Modal, VItem, VMenu};
+use crate::dialog::{Dialog, DialogBuilder};
+use crate::widgets::{Modal, VItem, VMenu};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -155,6 +156,12 @@ impl FilterEditor {
 }
 
 pub fn open(app: &mut App) {
+    if app.active_side().view == crate::state::PanelView::Files {
+        open_area(app, app.active_side().files.opt.filter_area);
+    }
+}
+
+pub(crate) fn open_area(app: &mut App, area: FilterArea) {
     let files = &app.active_side().files;
     let mut masks = BTreeMap::new();
     for mask in files
@@ -170,15 +177,15 @@ pub fn open(app: &mut App) {
                 .filters
                 .extensions
                 .iter()
-                .filter(|r| r.flags(files.opt.filter_area) != 0)
+                .filter(|r| r.flags(area) != 0)
                 .map(|r| r.mask.trim_matches('"').to_string()),
         )
     {
         masks.entry(mask.to_lowercase()).or_insert(mask);
     }
     let mut editor = FilterEditor {
-        draft: (*files.opt.filters).clone(),
-        area: files.opt.filter_area,
+        draft: (*app.config.panel_filters).clone(),
+        area,
         masks: masks.into_values().collect(),
         rows: vec![],
         changed: false,
@@ -299,7 +306,7 @@ pub fn command(app: &mut App, cmd: Command) {
             };
             let dialog = form(&rule, cmd == Command::Edit);
             editor.editing = Some(rule);
-            app.modal.push(Modal::Form(dialog));
+            app.modal.push(Modal::Dialog(dialog));
         }
     }
 }
@@ -345,18 +352,6 @@ pub fn delete(app: &mut App) {
     }
 }
 
-fn combo(label: &str, value: i64, items: &[&str]) -> Field {
-    Field::Combo {
-        label: label.into(),
-        value,
-        items: items
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (i as i64, (*s).into()))
-            .collect(),
-    }
-}
-
 fn date_text(t: Option<SystemTime>) -> String {
     t.map(|v| DateTime::<Utc>::from(v).to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
         .unwrap_or_default()
@@ -367,17 +362,12 @@ fn duration_text(d: Option<Duration>) -> String {
     })
 }
 
-fn form(r: &FileFilterParams, edit: bool) -> Form {
+fn form(r: &FileFilterParams, edit: bool) -> Dialog {
     let (relative, after, before) = match r.dates {
         FilterDates::Relative { after, before } => {
             (true, duration_text(after), duration_text(before))
         }
         FilterDates::Absolute { after, before } => (false, date_text(after), date_text(before)),
-    };
-    let check = |label: &str, value| Field::Check {
-        label: label.into(),
-        value,
-        disabled: false,
     };
     let folder = if r.attr_used && r.attr_set & attribute::DIRECTORY != 0 {
         2
@@ -386,61 +376,33 @@ fn form(r: &FileFilterParams, edit: bool) -> Form {
     } else {
         0
     };
-    Form {
-        id: if edit {
-            "panel.filter.edit"
-        } else {
-            "panel.filter.new"
-        }
-        .into(),
-        title: "Edit file filter".into(),
-        warn: false,
-        width: 76,
-        fields: vec![
-            Field::Label("Name".into()),
-            edit_field(&r.title),
-            check("Match file mask", r.mask_used),
-            edit_field(&r.mask),
-            combo(
-                "Entries",
-                folder,
-                &["Files and folders", "Files only", "Folders only"],
-            ),
-            check("Match size (minimum, maximum)", r.size_used),
-            edit_field(&r.size_above),
-            edit_field(&r.size_below),
-            check("Match date (after, before)", r.date_used),
-            combo(
-                "Timestamp",
-                r.date_type as i64,
-                &["Modified", "Created", "Accessed", "Changed"],
-            ),
-            combo(
-                "Bounds",
-                i64::from(relative),
-                &["UTC date or RFC3339", "Age (d/h/m/s)"],
-            ),
-            edit_field(after),
-            edit_field(before),
-            check(
-                "Other attributes (required / excluded, hex)",
-                r.attr_used && (r.attr_set | r.attr_clear) & !attribute::DIRECTORY != 0,
-            ),
-            edit_field(format!("{:X}", r.attr_set & !attribute::DIRECTORY)),
-            edit_field(format!("{:X}", r.attr_clear & !attribute::DIRECTORY)),
-            check("Match multiple hard links", r.hard_links_used),
-        ],
-        buttons: vec![
-            Button {
-                label: "&OK".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }
+    let id = if edit { "panel.filter.edit" } else { "panel.filter.new" };
+    let mut d = DialogBuilder::new(id, "Edit file filter", 76);
+    d.edit("&Name", &r.title);
+    let mask = d.checkbox("Match file &mask", r.mask_used);
+    let pattern = d.edit("Mask", &r.mask);
+    d.link_disable(mask, pattern);
+    let choices = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect();
+    d.combo("Entries", choices(&["Files and folders", "Files only", "Folders only"]), folder);
+    let size = d.checkbox("Match &size", r.size_used);
+    let low = d.edit("Minimum", &r.size_above);
+    let high = d.edit("Maximum", &r.size_below);
+    d.link_disable(size, low);
+    d.link_disable(size, high);
+    let date = d.checkbox("Match &date", r.date_used);
+    let timestamp = d.combo("Timestamp", choices(&["Modified", "Created", "Accessed", "Changed"]), r.date_type as usize);
+    let bounds = d.combo("Bounds", choices(&["UTC date or RFC3339", "Age (d/h/m/s)"]), usize::from(relative));
+    let after = d.edit("After", &after);
+    let before = d.edit("Before", &before);
+    for field in [timestamp, bounds, after, before] { d.link_disable(date, field); }
+    let attr = d.checkbox("Other &attributes", r.attr_used && (r.attr_set | r.attr_clear) & !attribute::DIRECTORY != 0);
+    let required = d.edit("Required (hex)", &format!("{:X}", r.attr_set & !attribute::DIRECTORY));
+    let excluded = d.edit("Excluded (hex)", &format!("{:X}", r.attr_clear & !attribute::DIRECTORY));
+    d.link_disable(attr, required);
+    d.link_disable(attr, excluded);
+    d.checkbox("Match multiple hard &links", r.hard_links_used);
+    d.ok_cancel();
+    d.build()
 }
 
 fn parse_date(s: &str) -> Result<Option<SystemTime>, String> {
@@ -558,16 +520,9 @@ fn set_conditions(
 }
 
 pub(crate) fn validation_error(groups: &crate::filemasks::MaskGroups, done: &crate::widgets::Done) -> Option<String> {
-    if let crate::widgets::Done::Form {
-        id,
-        texts,
-        checks,
-        combos,
-        button: 0,
-    } = done
-    {
-        if id == "panel.filter.new" || id == "panel.filter.edit" {
-            return set_conditions(groups, &mut FileFilterParams::default(), texts, checks, combos).err();
+    if let crate::widgets::Done::Dialog(result) = done {
+        if matches!(result.id.as_str(), "panel.filter.new" | "panel.filter.edit") {
+            return set_conditions(groups, &mut FileFilterParams::default(), &result.texts, &result.checks, &result.combo_values).err();
         }
     }
     None
@@ -669,7 +624,7 @@ mod tests {
         on_input(&mut app, Input::Paste("Logs".into()));
         key(&mut app, Tab);
         key(&mut app, Tab);
-        on_input(&mut app, Input::Paste(".log".into()));
+        on_input(&mut app, Input::Paste("*.log".into()));
         key(&mut app, Enter);
         key(&mut app, Char('+'));
         key(&mut app, Enter);
@@ -680,10 +635,7 @@ mod tests {
         key(&mut app, F(4));
         key(&mut app, Tab);
         key(&mut app, Tab);
-        for _ in 0..3 {
-            key(&mut app, Backspace);
-        }
-        on_input(&mut app, Input::Paste("txt".into()));
+        on_input(&mut app, Input::Paste("*.txt".into()));
         key(&mut app, Enter);
         key(&mut app, Esc);
         assert_eq!(entries(&app, SideId::Left), ["..", "a.log"]);
@@ -691,10 +643,7 @@ mod tests {
         key(&mut app, F(4));
         key(&mut app, Tab);
         key(&mut app, Tab);
-        for _ in 0..3 {
-            key(&mut app, Backspace);
-        }
-        on_input(&mut app, Input::Paste("txt".into()));
+        on_input(&mut app, Input::Paste("*.txt".into()));
         key(&mut app, Enter);
         fs::write_bytes(&dir.0.join("new.txt"), b"live refresh").unwrap();
         key(&mut app, Enter);
@@ -716,24 +665,19 @@ mod tests {
         let mut app = App::fresh(dir.0.clone(), dir.0.clone());
         ctrl_i(&mut app);
         key(&mut app, Insert);
-        let Some(Modal::Form(f)) = app.modal.last_mut() else {
-            panic!("no edit form")
-        };
-        if let Field::Check { value, .. } = &mut f.fields[5] {
-            *value = true;
-        }
-        f.fields[6] = edit_field("3ZZ");
-        f.fields[11] = edit_field("invalid disabled date");
+        assert!(matches!(app.modal.last(), Some(Modal::Dialog(_))));
+        let toggle_size = |app: &mut App| on_input(app, Input::Key(Key {
+            alt: true, ..Key::plain(Char('s'))
+        }));
+        toggle_size(&mut app);
+        key(&mut app, Tab);
+        on_input(&mut app, Input::Paste("3ZZ".into()));
         key(&mut app, Enter);
         assert!(matches!(app.modal.last(), Some(Modal::Ask(_))));
         key(&mut app, Enter);
-        let Some(Modal::Form(f)) = app.modal.last_mut() else {
-            panic!("form discarded")
-        };
-        assert_eq!(f.edits()[2], "3ZZ");
-        if let Field::Check { value, .. } = &mut f.fields[5] {
-            *value = false;
-        }
+        let Some(Modal::Dialog(draft)) = app.modal.last() else { panic!("lost filter draft") };
+        assert!(draft.items().any(|(_, item)| matches!(&item.control, crate::dialog::Control::Edit(e) if e.text == "3ZZ")));
+        toggle_size(&mut app);
         key(&mut app, Enter);
         assert!(matches!(app.modal.last(), Some(Modal::List(_))));
         key(&mut app, Enter);

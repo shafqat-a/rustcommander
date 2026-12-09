@@ -11,6 +11,7 @@ pub mod cmdline;
 pub mod config;
 pub mod configdb;
 pub mod draw;
+mod command_history;
 pub mod dialog;
 pub mod dizlist;
 pub mod editor;
@@ -36,6 +37,7 @@ pub mod platform;
 pub mod state;
 pub mod tree;
 pub mod viewer;
+mod user_menu;
 pub mod widgets;
 
 pub use state::App;

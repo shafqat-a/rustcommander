@@ -97,17 +97,29 @@ impl Change {
     }
 }
 
+pub(super) fn merge_branch(root: &Path, rows: &mut Vec<Row>, branch: &[Row]) {
+    let Some(first) = branch.first() else { return };
+    Change::Created(first.path.clone()).apply(root, rows, true);
+    if let Some(start) = rows.iter().position(|row| row.path == first.path) {
+        let children = rows[start + 1..]
+            .iter()
+            .take_while(|r| r.depth > first.depth)
+            .count();
+        rows.splice(start..start + children + 1, branch.iter().cloned());
+    }
+}
+
 impl TreePanel {
     pub(super) fn apply_change(&mut self, change: &Change) {
         let Some(at) = self.current().map(|r| change.cursor_after(&r.path)) else {
             return;
         };
-        if self
-            .work
-            .0
-            .as_ref()
-            .is_some_and(|t| matches!(t.kind, scan::Kind::Load | scan::Kind::Scan))
-        {
+        if self.work.0.as_ref().is_some_and(|t| {
+            matches!(
+                t.kind,
+                scan::Kind::Load | scan::Kind::Scan | scan::Kind::Branch
+            )
+        }) {
             self.pending_changes.push(change.clone());
         }
         if change.apply(&self.root, Arc::make_mut(&mut self.rows), self.indexed) {

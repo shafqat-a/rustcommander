@@ -456,8 +456,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `SetString`
 - [ ] `CommandLine::SetCurDir`
 - [ ] `CommandLine::SetString`
-- [ ] `CommandLine::InsertString`
-- [ ] `CommandLine::ProcessMouse`
+- [x] `CommandLine::InsertString`
+- [x] `CommandLine::ProcessMouse`
 - [ ] `CommandLine::GetPrompt`
 - [ ] `emplace_back`
 - [ ] `FOR_CONST_RANGE`
@@ -3141,11 +3141,11 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::dispose`
 - [ ] `FileList::~FileList`
 - [ ] `FileList::list_data::clear`
-- [ ] `FileList::ToBegin`
-- [ ] `FileList::ToEnd`
+- [x] `FileList::ToBegin`
+- [x] `FileList::ToEnd`
 - [x] `FileList::MoveCursor`
-- [ ] `FileList::MoveCursorAndShow`
-- [ ] `FileList::Scroll`
+- [x] `FileList::MoveCursorAndShow`
+- [x] `FileList::Scroll`
 - [x] `FileList::CorrectPosition`
 - [ ] `m_IgnorePaths`
 - [ ] `operator`
@@ -3180,7 +3180,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::OnSortingChange`
 - [ ] `FileList::InitCurDir`
 - [ ] `FileList::GoToFile`
-- [ ] `FileList::FindFile`
+- [x] `FileList::FindFile`
 - [ ] `FileList::FindFirst`
 - [ ] `FileList::FindNext`
 - [ ] `FileList::IsSelected`
@@ -3189,7 +3189,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::FindPartName`
 - [ ] `folder_size_display_type`
 - [ ] `FileList::GetPlainString`
-- [ ] `FileList::GetSelCount`
+- [x] `FileList::GetSelCount`
 - [x] `FileList::GetRealSelCount`
 - [x] `FileList::GetSelName`
 - [x] `FileList::ClearLastGetSelection`
@@ -3208,13 +3208,13 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::CopyFiles`
 - [ ] `FileList::CopyNames`
 - [ ] `FileList::RefreshTitle`
-- [ ] `FileList::GetFileCount`
+- [x] `FileList::GetFileCount`
 - [x] `FileList::ClearSelection`
 - [x] `FileList::SaveSelection`
 - [x] `FileList::RestoreSelection`
 - [x] `FileList::GetFileName`
 - [x] `FileList::GetFilteredExtensions`
-- [ ] `FileList::GetCurrentPos`
+- [x] `FileList::GetCurrentPos`
 - [x] `FileList::EditFilter`
 - [ ] `select_sort_layer`
 - [ ] `VMenu2::create`
@@ -3399,9 +3399,9 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FilePanels::create`
 - [ ] `PrepareOptFolder`
 - [ ] `FilePanels::Init`
-- [ ] `FilePanels::SetPanelPositions`
+- [x] `FilePanels::SetPanelPositions`
 - [ ] `SetPosition`
-- [ ] `FilePanels::SetScreenPosition`
+- [x] `FilePanels::SetScreenPosition`
 - [ ] `FilePanels::RedrawKeyBar`
 - [ ] `FilePanels::CreatePanel`
 - [x] `FilePanels::SetAnotherPanelFocus`
@@ -3414,20 +3414,20 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FilePanels::SetPassivePanelInternal`
 - [ ] `FilePanels::SetActivePanelInternal`
 - [ ] `FilePanels::ChangePanelToFilled`
-- [ ] `FilePanels::GetAnotherPanel`
+- [x] `FilePanels::GetAnotherPanel`
 - [ ] `FilePanels::ChangePanel`
 - [ ] `FilePanels::GetTypeAndName`
 - [ ] `FilePanels::DisplayObject`
 - [ ] `FilePanels::ProcessMouse`
 - [ ] `FilePanels::ShowConsoleTitle`
-- [ ] `FilePanels::ResizeConsole`
+- [x] `FilePanels::ResizeConsole`
 - [ ] `FilePanels::CanFastHide`
 - [ ] `FilePanels::GoToFile`
 - [ ] `FilePanels::GetMacroArea`
-- [ ] `FilePanels::IsKeyBarVisible`
+- [x] `FilePanels::IsKeyBarVisible`
 - [ ] `FilePanels::GetViewer`
 - [ ] `FilePanels::GetById`
-- [ ] `FilePanels::GetCmdLine`
+- [x] `FilePanels::GetCmdLine`
 - [ ] `FilePanels::Show`
 
 ## `old/far/filepanels.hpp`
@@ -3925,7 +3925,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `HMenu::UpdateSelectPos`
 - [ ] `end`
 - [ ] `HMenu::VMProcess`
-- [ ] `HMenu::ProcessPositioningKey`
+- [x] `HMenu::ProcessPositioningKey`
 - [ ] `HMenu::ProcessKey`
 - [ ] `HMenu::TestMouse`
 - [ ] `HMenu::ProcessMouse`
@@ -3986,7 +3986,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `InfoList::~InfoList`
 - [ ] `InfoList::Update`
 - [x] `InfoList::GetTitle`
-- [ ] `InfoList::DrawTitle`
+- [x] `InfoList::DrawTitle`
 - [ ] `InfoList::DisplayObject`
 - [ ] `SetScreen`
 - [ ] `os::GetUserNameEx`
@@ -4002,8 +4002,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `InfoList::ShowPluginDescription`
 - [ ] `InfoList::CloseFile`
 - [ ] `InfoList::OpenDizFile`
-- [ ] `InfoList::GetCurName`
-- [ ] `InfoList::UpdateKeyBar`
+- [x] `InfoList::GetCurName`
+- [x] `InfoList::UpdateKeyBar`
 - [ ] `InfoList::DynamicUpdateKeyBar`
 - [ ] `std::move`
 - [ ] `InfoList::power_listener::~power_listener`
@@ -4127,11 +4127,11 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `KeyBar::ClearKeyTitles`
 - [x] `KeyBar::SetLabels`
 - [ ] `FnGroup`
-- [ ] `KeyBar::SetCustomLabels`
-- [ ] `KeyBar::ProcessKey`
+- [x] `KeyBar::SetCustomLabels`
+- [x] `KeyBar::ProcessKey`
 - [ ] `control_state_to_key`
 - [x] `KeyBar::ProcessMouse`
-- [ ] `KeyBar::RedrawIfChanged`
+- [x] `KeyBar::RedrawIfChanged`
 - [ ] `KeyBar::Change`
 
 ## `old/far/keybar.hpp`
@@ -6216,7 +6216,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `QuickView::create`
 - [ ] `std::move`
 - [ ] `QuickView::~QuickView`
-- [ ] `QuickView::GetTitle`
+- [x] `QuickView::GetTitle`
 - [ ] `QuickView::DisplayObject`
 - [ ] `SetScreen`
 - [ ] `far::format`
@@ -6232,9 +6232,9 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `QuickView::QViewDelTempName`
 - [ ] `QuickView::PrintText`
 - [ ] `QuickView::UpdateIfChanged`
-- [ ] `QuickView::RefreshTitle`
+- [x] `QuickView::RefreshTitle`
 - [ ] `QuickView::GetCurName`
-- [ ] `QuickView::UpdateKeyBar`
+- [x] `QuickView::UpdateKeyBar`
 - [ ] `QuickView::DynamicUpdateKeyBar`
 - [ ] `QuickView::GetById`
 - [ ] `QuickView::OnDestroy`
@@ -6808,7 +6808,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `TreeList::SaveTreeFile`
 - [x] `TreeList::GetRoot`
 - [x] `TreeList::GetRootPanel`
-- [ ] `TreeList::SyncDir`
+- [x] `TreeList::SyncDir`
 - [ ] `TreeList::FillLastData`
 - [ ] `FOR_RANGE`
 - [ ] `TreeList::VMProcess`
@@ -6823,9 +6823,9 @@ Check it only after a Rust test locks that function's behavior.
 - [x] `TreeList::Down`
 - [x] `TreeList::Scroll`
 - [x] `TreeList::CorrectPosition`
-- [ ] `TreeList::SetCurDir`
+- [x] `TreeList::SetCurDir`
 - [x] `TreeList::SetDirPosition`
-- [ ] `TreeList::GetCurDir`
+- [x] `TreeList::GetCurDir`
 - [ ] `TreeList::ProcessMouse`
 - [ ] `while_mouse_button_pressed`
 - [ ] `TreeList::MoveToMouse`

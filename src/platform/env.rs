@@ -75,18 +75,20 @@ pub fn panel_host_name(format: i64) -> String {
 /// Use the local login when the requested directory-service format is unavailable.
 pub fn panel_user_name(format: i64) -> String {
     let login=user_name();
-    #[cfg(unix)]
-    if format==3 {
-        if let Ok(passwd)=std::fs::read_to_string("/etc/passwd") {
-            if let Some(name)=passwd.lines().filter_map(|line|{
-                let mut fields=line.split(':');
-                if fields.next()?!=login{return None}
-                fields.nth(3)?.split(',').next().filter(|s|!s.is_empty())
-            }).next(){return name.to_owned();}
-        }
+    if format == 3 {
+        if let Some(name) = panel_user_description() { return name; }
     }
-    let _=format;
     login
+}
+
+pub(crate) fn panel_user_description() -> Option<String> {
+    let login = user_name();
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        if fields.next()? != login { return None; }
+        fields.nth(3)?.split(',').next().filter(|name| !name.is_empty()).map(str::to_owned)
+    })
 }
 
 pub fn temp_dir() -> PathBuf {

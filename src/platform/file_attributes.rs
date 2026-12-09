@@ -14,6 +14,9 @@ pub(crate) struct Snapshot {
     ino: u64,
     pub mode: u32,
     pub symlink: bool,
+    pub directory: bool,
+    pub owner: u32,
+    pub group: u32,
     pub accessed: (i64, i64),
     pub modified: (i64, i64),
 }
@@ -30,6 +33,9 @@ impl Snapshot {
             ino: metadata.ino(),
             mode: metadata.mode() & 0o7777,
             symlink: metadata.file_type().is_symlink(),
+            directory: metadata.is_dir(),
+            owner: metadata.uid(),
+            group: metadata.gid(),
             accessed: (metadata.atime(), metadata.atime_nsec()),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
         })
@@ -50,15 +56,101 @@ impl Snapshot {
         Ok(file)
     }
 
-    pub fn apply(&self, changes: &Changes) -> io::Result<()> {
-        let file = self.pin()?;
-        // A link can accept timestamps even when a requested chmod is unsupported.
-        // Run the independent updates and retain both failure descriptions.
-        let permissions = self.apply_permissions(&file, changes);
-        let times = self.apply_times(&file, changes);
-        match (permissions, times) {
-            (Err(a), Err(b)) => Err(io::Error::other(format!("{a}; {b}"))),
-            (a, b) => a.and(b),
+    /// Open each child relative to its pinned parent. Apply directory edits after
+    /// visiting children so permission changes cannot cut off traversal.
+    pub fn apply(&self, changes: &Changes, recursive: bool, errors: &mut Vec<String>) {
+        enum Visit {
+            Open(PathBuf, Snapshot),
+            Children(PathBuf, Snapshot, File, std::fs::ReadDir),
+        }
+        let mut work = vec![Visit::Open(self.path.clone(), self.clone())];
+        let mut ancestors = std::collections::HashSet::new();
+        while let Some(visit) = work.pop() {
+            let (display, target, file) = match visit {
+                Visit::Open(display, target) => {
+                    let file = match target.pin() {
+                        Ok(file) => file,
+                        Err(error) => {
+                            errors.push(format!("{}: {error}", display.display()));
+                            continue;
+                        }
+                    };
+                    if recursive && target.directory {
+                        if ancestors.contains(&(target.dev, target.ino)) {
+                            continue;
+                        }
+                        match std::fs::read_dir(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+                            Ok(entries) => {
+                                ancestors.insert((target.dev, target.ino));
+                                work.push(Visit::Children(display, target, file, entries));
+                                continue;
+                            }
+                            Err(error) => errors.push(format!("{}: {error}", display.display())),
+                        }
+                    }
+                    (display, target, file)
+                }
+                Visit::Children(display, target, file, mut entries) => {
+                    if let Some(entry) = entries.next() {
+                        let child = match entry {
+                            Ok(entry) => {
+                                let path = display.join(entry.file_name());
+                                match Self::read(&entry.path()) {
+                                    Ok(child) => Some(Visit::Open(path, child)),
+                                    Err(error) => {
+                                        errors.push(format!("{}: {error}", path.display()));
+                                        None
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                errors.push(format!("{}: {error}", display.display()));
+                                None
+                            }
+                        };
+                        work.push(Visit::Children(display, target, file, entries));
+                        work.extend(child);
+                        continue;
+                    }
+                    ancestors.remove(&(target.dev, target.ino));
+                    (display, target, file)
+                }
+            };
+            for result in [
+                target.apply_owner(&file, changes),
+                target.apply_permissions(&file, changes),
+                target.apply_times(&file, changes),
+            ] {
+                if let Err(error) = result {
+                    errors.push(format!("{}: {error}", display.display()));
+                }
+            }
+        }
+    }
+
+    fn apply_owner(&self, file: &File, changes: &Changes) -> io::Result<()> {
+        if changes.owner.is_none() && changes.group.is_none() {
+            return Ok(());
+        }
+        let current = file.metadata()?;
+        if changes.owner.unwrap_or(current.uid()) == current.uid()
+            && changes.group.unwrap_or(current.gid()) == current.gid()
+        {
+            return Ok(());
+        }
+        let result = unsafe {
+            libc::fchownat(
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                changes.owner.unwrap_or(u32::MAX),
+                changes.group.unwrap_or(u32::MAX),
+                libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
         }
     }
 
@@ -126,6 +218,74 @@ impl Snapshot {
     }
 }
 
+/// Resolve a numeric ID or an account in the host's name service.
+pub(crate) fn account_id(value: &str, group: bool) -> io::Result<u32> {
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        return value
+            .parse::<u32>()
+            .ok()
+            .filter(|id| *id != u32::MAX)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ID must be between 0 and 4294967294",
+                )
+            });
+    }
+    let name = std::ffi::CString::new(value)?;
+    let mut buffer = vec![0u8; 1024];
+    loop {
+        // Both _r functions keep their strings in our buffer. Only copy the ID,
+        // and only read a record when the function reported a match.
+        let (status, id) = unsafe {
+            if group {
+                let mut entry = std::mem::MaybeUninit::<libc::group>::uninit();
+                let mut found = std::ptr::null_mut();
+                let status = libc::getgrnam_r(
+                    name.as_ptr(),
+                    entry.as_mut_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    &mut found,
+                );
+                (
+                    status,
+                    (status == 0 && !found.is_null()).then(|| (*found).gr_gid),
+                )
+            } else {
+                let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+                let mut found = std::ptr::null_mut();
+                let status = libc::getpwnam_r(
+                    name.as_ptr(),
+                    entry.as_mut_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    &mut found,
+                );
+                (
+                    status,
+                    (status == 0 && !found.is_null()).then(|| (*found).pw_uid),
+                )
+            }
+        };
+        match status {
+            0 => {
+                return id.filter(|id| *id != u32::MAX).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, format!("Unknown account {value}"))
+                })
+            }
+            libc::ERANGE => buffer.resize(
+                buffer
+                    .len()
+                    .checked_mul(2)
+                    .ok_or_else(|| io::Error::other("Account entry too large"))?,
+                0,
+            ),
+            _ => return Err(io::Error::from_raw_os_error(status)),
+        }
+    }
+}
+
 /// POSIX timestamps cannot encode a leap second. Check the host time_t too,
 /// before another edit in the same dialog can modify any selected item.
 pub(crate) fn timestamp(seconds: i64, nanos: u32) -> Option<(i64, i64)> {
@@ -135,6 +295,8 @@ pub(crate) fn timestamp(seconds: i64, nanos: u32) -> Option<(i64, i64)> {
 
 #[derive(Default)]
 pub(crate) struct Changes {
+    pub owner: Option<u32>,
+    pub group: Option<u32>,
     pub read_only: Option<bool>,
     pub permissions: Option<u32>,
     pub accessed: Option<(i64, i64)>,

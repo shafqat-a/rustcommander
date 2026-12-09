@@ -154,3 +154,45 @@ fn folder_picker_owns_its_visible_keybar_and_hides_it_when_zoomed() {
         assert!(matches!(app.modal.last(), Some(Modal::Folder(picker)) if picker.fullscreen));
     });
 }
+
+#[test]
+fn changing_language_reloads_custom_keybar_titles_before_next_draw() {
+    with_panel(|app| {
+        if std::env::var_os("RC_KEYBAR_LANGUAGE_TEST").is_none() {
+            let profile = app.work_dir();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "input::keybar_tests::changing_language_reloads_custom_keybar_titles_before_next_draw"])
+                .env("RC_KEYBAR_LANGUAGE_TEST", "1")
+                .env("XDG_CONFIG_HOME", &profile)
+                .env("XDG_DATA_HOME", &profile)
+                .env("XDG_CACHE_HOME", &profile)
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let db = crate::configdb::ConfigDb::open().unwrap();
+        db.set_string("KeyBarLabels.English.Shell", "F1", "Old")
+            .unwrap();
+        db.set_string("KeyBarLabels.German.Shell", "F1", "New")
+            .unwrap();
+        app.config.read_language(&db);
+        crate::actions::run_menu(app, "opt.language");
+        let Some(Modal::List(menu)) = app.modal.last_mut() else {
+            panic!("language menu");
+        };
+        menu.cursor = menu
+            .items
+            .iter()
+            .position(|item| item.id == "German")
+            .unwrap();
+        on_input(app, Input::Key(Key::plain(BaseKey::Enter)));
+        assert_eq!(app.config.language.main, "German");
+        let area = Rect::new(0, 0, app.cols, app.rows);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        draw::render(app, area, &mut buf);
+        let row: String = (0..app.cols)
+            .map(|x| buf[(x, app.rows - 1)].symbol())
+            .collect();
+        assert!(row.starts_with("1New"), "{row}");
+    });
+}

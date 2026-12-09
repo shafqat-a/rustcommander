@@ -7,6 +7,7 @@ pub enum Input {
     Mouse(Mouse),
     Paste(String),
     Resize(u16, u16),
+    FocusChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +99,8 @@ pub enum MouseKind {
     Drag(MouseButton),
     ScrollUp,
     ScrollDown,
+    ScrollLeft,
+    ScrollRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

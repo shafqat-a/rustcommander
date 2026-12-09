@@ -10,6 +10,10 @@ pub enum Topic {
     Keys,
     Panels,
     Menus,
+    LeftRightMenu,
+    FilesMenu,
+    CommandsMenu,
+    OptionsMenu,
     Viewer,
     Editor,
     Cmdline,
@@ -29,6 +33,10 @@ impl Topic {
             Self::Keys => "Keys",
             Self::Panels => "Panels",
             Self::Menus => "Menus",
+            Self::LeftRightMenu => "Left and right menus",
+            Self::FilesMenu => "Files menu",
+            Self::CommandsMenu => "Commands menu",
+            Self::OptionsMenu => "Options menu",
             Self::Viewer => "Viewer",
             Self::Editor => "Editor",
             Self::Cmdline => "Command line",
@@ -53,6 +61,10 @@ F2 or Ctrl+R rescans the tree. F5 toggles the full-screen picker.",
             Self::Keys => KEYS,
             Self::Panels => PANELS,
             Self::Menus => MENUS,
+            Self::LeftRightMenu => "Choose a view mode, switch to the Tree, Information or Quick view panel, change the sort order, or open a drive. The command applies to the side named by the menu.",
+            Self::FilesMenu => "Choose a command for the highlighted item or marked files. F3 views, F4 edits, F5 copies, F6 moves, F7 makes a directory and F8 deletes. The selection commands change the marked group.",
+            Self::CommandsMenu => "Find files or folders, open command and folder history, compare folders, switch screens, or work with plugins. The menu also opens the user menu and file associations for editing.",
+            Self::OptionsMenu => "Choose settings for the panels, dialogs, command line, viewer or editor. Save setup writes the current configuration.",
             Self::Viewer => VIEWER,
             Self::Editor => EDITOR,
             Self::Cmdline => CMDLINE,
@@ -78,6 +90,10 @@ F2 or Ctrl+R rescans the tree. F5 toggles the full-screen picker.",
             Self::QuickView,
             Self::TreePanel,
             Self::FindFolder,
+            Self::LeftRightMenu,
+            Self::FilesMenu,
+            Self::CommandsMenu,
+            Self::OptionsMenu,
         ]
     }
 }
@@ -175,7 +191,7 @@ active panel's directory, on the user screen, then waits for a key.\n\
 \n\
 Ctrl+Enter inserts the current name. Ctrl+F inserts the full path.\n\
 Ctrl+E and Ctrl+X walk command history. Esc clears the line.\n\
-Tab completes a file name when autocomplete is on.\n\
+Ctrl+Space completes a file name. Tab switches to the other visible panel.\n\
 \n\
 Apply command (Ctrl+G) and associations expand:\n\
   !.!  full path     !@  file name\n\

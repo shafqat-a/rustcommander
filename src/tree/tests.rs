@@ -629,6 +629,7 @@ fn below_minimum_and_search_only_scans_do_not_store_an_index() {
     }
     fs::create_dir(&left.0.join("dir35/unique")).unwrap();
     app.config.tree.min_tree_count = 1;
+    actions::run_menu(&mut app, "left.mode.0");
     f10(&mut app, true, false);
     key(&mut app, BaseKey::Char('u'));
     wait(&mut app);
@@ -920,7 +921,7 @@ fn tree_copy_refuses_a_nested_mount_without_touching_the_destination() {
 fn nested_picker_retains_tree_source_until_outer_keyboard_or_mouse_cancel() {
     use crate::keys::{Mouse, MouseButton, MouseKind};
     use ratatui::{buffer::Buffer, layout::Rect};
-    let (left, right, mut app) = scratch();
+    let (_left, right, mut app) = scratch();
     app.config.use_mouse = true;
     actions::run_menu(&mut app, "left.tree");
     wait(&mut app);
@@ -980,11 +981,13 @@ fn nested_picker_retains_tree_source_until_outer_keyboard_or_mouse_cancel() {
             "{method} left a stale transfer target"
         );
         assert!(app.job.is_none());
+        key(&mut app, BaseKey::Char('+'));
         f10(&mut app, true, false);
         assert!(
-            matches!(app.modal.last(),Some(Modal::Folder(p)) if p.tree.current().unwrap().path==left.0)
+            matches!(app.modal.last(),Some(Modal::Folder(p)) if p.tree.current().unwrap().path==right.0.join("beta"))
         );
         key(&mut app, BaseKey::Esc);
+        key(&mut app, BaseKey::Char('-'));
     }
 }
 
@@ -1522,4 +1525,245 @@ fn tree_sync_keeps_the_selected_directory_centered_when_cached_rows_arrive() {
     wait(&mut app);
     assert_eq!(app.left.tree.current().unwrap().name, "row-10");
     assert_eq!(app.left.tree.cursor - app.left.tree.scroll, 4);
+}
+
+#[test]
+fn standalone_picker_uses_the_tree_directory_and_returns_to_the_tree_on_accept() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    key(&mut app, BaseKey::Down);
+    f10(&mut app, true, false);
+    let Some(Modal::Folder(picker)) = app.modal.last() else {
+        panic!("picker")
+    };
+    assert_eq!(picker.tree.current().unwrap().path, right.0.join("alpha"));
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(app.left.view, PanelView::Tree);
+    assert_eq!(app.work_dir(), right.0.join("alpha/nested"));
+    assert_eq!(fs_dir(&app.right.files), Some(right.0.join("alpha/nested")));
+}
+
+#[test]
+fn empty_free_root_picker_accepts_its_root_but_an_empty_active_picker_waits() {
+    let (left, right, mut app) = scratch();
+    fs::create_dir(&left.0.join("src")).unwrap();
+    app.refresh_both();
+    app.left.files.position_on("src");
+    key(&mut app, BaseKey::F(5));
+    key(&mut app, BaseKey::F(10));
+    let Some(Modal::Folder(picker)) = app.modal.last_mut() else {
+        panic!("picker")
+    };
+    Arc::make_mut(&mut picker.tree.rows).clear();
+    key(&mut app, BaseKey::Enter);
+    assert!(matches!(app.modal.last(), Some(Modal::Folder(_))));
+    key(&mut app, BaseKey::Esc);
+    f10(&mut app, false, true);
+    let Some(Modal::Folder(picker)) = app.modal.last_mut() else {
+        panic!("free-root picker")
+    };
+    Arc::make_mut(&mut picker.tree.rows).clear();
+    key(&mut app, BaseKey::Enter);
+    let Some(Modal::Dialog(dialog)) = app.modal.last() else {
+        panic!("copy destination")
+    };
+    assert_eq!(Path::new(dialog.first_edit_text().unwrap()), right.0);
+}
+
+#[test]
+fn tree_picker_can_select_a_new_directory_without_submitting_a_command_draft() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    let path = right.0.join("created-externally");
+    fs::create_dir(&path).unwrap();
+    input::on_input(&mut app, Input::Paste("unfinished".into()));
+    f10(&mut app, true, false);
+    key(&mut app, BaseKey::Char('c'));
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(app.left.view, PanelView::Tree);
+    assert_eq!(app.work_dir(), path);
+    assert_eq!(app.cmdline.text, "unfinished");
+    assert_eq!(fs_dir(&app.right.files), Some(right.0.clone()));
+}
+
+#[test]
+fn passive_tree_supplies_its_selected_directory_to_the_file_copy_picker() {
+    let (left, _right, mut app) = scratch();
+    fs::create_dir(&left.0.join("selected")).unwrap();
+    fs::write_bytes(&left.0.join("source"), b"copy").unwrap();
+    app.refresh_both();
+    actions::run_menu(&mut app, "right.tree");
+    key(&mut app, BaseKey::Tab);
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::Tab);
+    app.left.files.position_on("source");
+    key(&mut app, BaseKey::F(5));
+    f10(&mut app, true, false);
+    let Some(Modal::Folder(picker)) = app.modal.last() else {
+        panic!("picker")
+    };
+    assert_eq!(picker.tree.current().unwrap().path, left.0.join("selected"));
+}
+
+#[test]
+fn sync_missing_file_panel_directory_rescans_its_subtree_and_reloads_volume_cache() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    rescan(&mut app);
+    wait(&mut app);
+    let discovered = right.0.join("external");
+    std::fs::create_dir_all(discovered.join("a/b/c")).unwrap();
+    fs::symlink(&right.0, &discovered.join("outside-link"), true).unwrap();
+    crate::actions::open_on_side(&mut app, SideId::Right, discovered.clone());
+    key(&mut app, BaseKey::ModifierCtrl);
+    wait(&mut app);
+    assert_eq!(app.left.tree.current().unwrap().path, discovered);
+    assert!(app
+        .left
+        .tree
+        .rows
+        .iter()
+        .any(|r| r.path == discovered.join("a/b/c")));
+    assert!(!app.left.tree.rows.iter().any(|r| r.name == "outside-link"));
+    let file = fs::read_bytes(&right.0.join("tree3.far")).unwrap();
+    let units = file
+        .chunks_exact(2)
+        .map(|u| u16::from_le_bytes([u[0], u[1]]))
+        .collect::<Vec<_>>();
+    assert!(String::from_utf16(&units)
+        .unwrap()
+        .contains("/external/a/b/c\n"));
+}
+
+#[test]
+fn sync_non_file_peer_uses_its_displayed_directory_without_scanning_on_a_miss() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    key(&mut app, BaseKey::Down);
+    actions::run_menu(&mut app, "right.tree");
+    assert_eq!(
+        app.right.tree.current().unwrap().path,
+        right.0.join("alpha")
+    );
+    key(&mut app, BaseKey::Down);
+    assert_eq!(
+        app.right.tree.current().unwrap().path,
+        right.0.join("alpha/nested")
+    );
+    wait(&mut app);
+    let unseen = right.0.join("external");
+    fs::create_dir(&unseen).unwrap();
+    crate::actions::open_on_side(&mut app, SideId::Right, unseen);
+    app.right.view = PanelView::Info;
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert_eq!(
+        app.left.tree.current().unwrap().path,
+        right.0.join("alpha/nested")
+    );
+    assert!(!app.left.tree.rows.iter().any(|r| r.name == "external"));
+}
+
+#[test]
+fn programmatic_tree_directory_change_rebuilds_empty_list_and_retains_requested_command_directory_on_failure(
+) {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    Arc::make_mut(&mut app.left.tree.rows).clear();
+    app.enter_dir(right.0.join("alpha"));
+    assert_eq!(app.left.view, PanelView::Tree);
+    assert_eq!(app.left.tree.current().unwrap().name, "alpha");
+    let missing = right.0.join("absent");
+    app.enter_dir(missing.clone());
+    assert_eq!(app.left.view, PanelView::Tree);
+    input::on_input(&mut app, Input::Paste("echo check".into()));
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(app.shell.take().unwrap().cwd, missing);
+    assert!(app.left.tree.current().is_some());
+    app.enter_dir(right.0.join("beta"));
+    assert_eq!(app.work_dir(), right.0.join("beta"));
+}
+
+#[test]
+fn set_tree_directory_retries_the_reloaded_cache_without_overriding_later_navigation() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    wait(&mut app);
+    // A second client published a cache that differs from the currently open Tree.
+    fs::write_bytes(
+        &right.0.join("tree3.far"),
+        &utf16("/\n/alpha\n/beta\n/cached-entry\n"),
+    )
+    .unwrap();
+    let cached = right.0.join("cached-entry");
+    app.enter_dir(cached.clone());
+    wait(&mut app);
+    assert_eq!(app.left.tree.current().unwrap().path, cached);
+
+    fs::write_bytes(
+        &right.0.join("tree3.far"),
+        &utf16("/\n/alpha\n/beta\n/another-cached-entry\n"),
+    )
+    .unwrap();
+    app.enter_dir(right.0.join("another-cached-entry"));
+    key(&mut app, BaseKey::Down);
+    wait(&mut app);
+    assert_eq!(app.left.tree.current().unwrap().path, right.0.join("alpha"));
+}
+
+#[test]
+fn sync_after_a_virtual_peer_uses_the_restored_disk_volume() {
+    use crate::filelist::provider::{MemoryPanel, PanelListing};
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    app.set_panel_provider(
+        SideId::Right,
+        Arc::new(MemoryPanel::new(
+            "feed",
+            PanelListing {
+                add_parent: false,
+                items: vec![],
+            },
+        )),
+    );
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert!(app.left.tree.current().is_none());
+    crate::actions::open_on_side(&mut app, SideId::Right, right.0.join("alpha"));
+    key(&mut app, BaseKey::ModifierCtrl);
+    assert_eq!(app.left.tree.root, right.0);
+    assert_eq!(app.left.tree.current().unwrap().name, "alpha");
+}
+
+#[test]
+fn passive_tree_history_selection_keeps_focus_and_command_directory_in_the_file_panel() {
+    use crate::widgets::{Done, HistoryPathAction};
+    let (left, _right, mut app) = scratch();
+    let target = left.0.join("history-folder");
+    fs::create_dir(&target).unwrap();
+    actions::run_menu(&mut app, "right.tree");
+    app.config.history_folder = vec![target.clone()];
+    actions::on_done(&mut app, Done::HistoryPath(HistoryPathAction::PassiveFolder, 0));
+    assert_eq!(app.right.view, PanelView::Tree);
+    assert_eq!(app.right.tree.current_dir(), Some(target.as_path()));
+    assert_eq!(app.active, SideId::Left);
+    assert_eq!(app.command_directory(), left.0);
+}
+
+#[test]
+fn d1_resize_updates_picker_under_help_before_it_regains_focus() {
+    let (left, _right, mut app) = scratch();
+    for n in 0..40 {
+        fs::create_dir(&left.0.join(format!("folder-{n:02}"))).unwrap();
+    }
+    input::on_input(&mut app, Input::Resize(100, 34));
+    f10(&mut app, true, false);
+    key(&mut app, BaseKey::End);
+    key(&mut app, BaseKey::F(1));
+    input::on_input(&mut app, Input::Resize(45, 12));
+    let Some(Modal::Folder(picker)) = app.modal.first() else { panic!("underlying picker"); };
+    assert!(picker.tree.cursor > 5);
+    assert!(picker.tree.cursor < picker.tree.scroll + picker.height(app.rows));
+    key(&mut app, BaseKey::Esc);
+    let Some(Modal::Folder(picker)) = app.modal.last() else { panic!("folder picker"); };
+    assert!(picker.tree.cursor < picker.tree.scroll + picker.height(app.rows));
 }

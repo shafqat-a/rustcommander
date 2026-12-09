@@ -350,7 +350,7 @@ fn provider_filter_edit_survives_return_to_disk_panel() {
     input::on_input(&mut app, Input::Paste("Logs".into()));
     press(&mut app, Tab);
     press(&mut app, Tab);
-    input::on_input(&mut app, Input::Paste(".log".into()));
+    input::on_input(&mut app, Input::Paste("*.log".into()));
     press(&mut app, Enter);
     press(&mut app, Char('+'));
     press(&mut app, Enter);
@@ -383,4 +383,129 @@ fn swap_follows_provider_focus_and_restores_disk_panel_on_the_new_side() {
     assert_eq!(app.active_side().files.current().unwrap().info.name, "selected.txt");
     assert_eq!(app.right.files.opt.filter_area, crate::filefilterparams::FilterArea::PanelRight);
     assert_eq!(app.work_dir(), left.0);
+}
+
+#[test]
+fn file_lookup_by_basename_returns_the_visible_provider_identity() {
+    let dir = fs::TestScratchDir::new();
+    let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+    app.set_panel_provider(
+        SideId::Left,
+        Arc::new(MemoryPanel::new(
+            "Lookup",
+            listing(
+                false,
+                vec![item(4, "first/REPORT", 2), item(7, "second/report", 2)],
+            ),
+        )),
+    );
+    let list = &mut app.left.files;
+    list.apply_sort_mode(SortBy::Unsorted);
+    assert_eq!(list.find_file("REPORT", false), None);
+    assert_eq!(list.find_file("report", true), Some(1));
+    assert_eq!(list.find_file("Report", true), Some(0));
+    list.position_on("SECOND/REPORT");
+    let copy = list.current().unwrap().clone();
+    let provider = copy.provider.unwrap();
+    assert_eq!(provider.key, 7);
+    assert_eq!(provider.user_data.as_deref(), Some(&[7][..]));
+}
+
+#[test]
+fn panel_navigation_draws_endpoints_and_keeps_the_visible_cursor_in_page_order() {
+    use BaseKey::*;
+    let dir = fs::TestScratchDir::new();
+    let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+    let items = (0..30)
+        .map(|i| item(i + 1, &format!("item{i:02}"), i))
+        .collect();
+    let provider = Arc::new(MemoryPanel::new("Navigation", listing(false, items)));
+    app.set_panel_provider(SideId::Left, provider.clone());
+    app.left.files.set_view_mode(3);
+    input::on_input(&mut app, Input::Resize(100, 12));
+    let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
+    let rect = draw::layout(&app, area).left.unwrap();
+    let rows = draw::file_rows(rect, &app.config.panel);
+    let press = |app: &mut App, base| input::on_input(app, Input::Key(Key::plain(base)));
+    let verify = |app: &App, position, first| {
+        let files = &app.left.files;
+        assert_eq!((files.cursor, files.scroll), (position, first));
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        draw::render(app, area, &mut buffer);
+        let y = draw::file_first_row(rect, &app.config.panel) + (position - first) as u16;
+        let line: String = (rect.x..rect.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        assert!(line.contains(&format!("item{position:02}")), "{line}");
+    };
+    assert_eq!(app.left.files.len_view(), 30);
+    press(&mut app, End);
+    verify(&app, 29, 30 - rows);
+    press(&mut app, Home);
+    verify(&app, 0, 0);
+    for _ in 0..rows {
+        press(&mut app, Down);
+    }
+    verify(&app, rows, 1);
+    press(&mut app, PageDown);
+    verify(&app, rows * 2 - 1, rows);
+    press(&mut app, PageUp);
+    verify(&app, rows, 1);
+
+    provider.replace(listing(false, vec![]));
+    app.refresh_both();
+    for base in [End, Home, Up, Down, PageUp, PageDown] {
+        press(&mut app, base);
+        let files = &app.left.files;
+        assert_eq!((files.len_view(), files.cursor, files.scroll), (0, 0, 0));
+    }
+}
+
+#[test]
+fn file_panel_wheel_scrolls_the_viewport_and_cursor_together_with_alt_single_rows() {
+    use crate::keys::{Mouse, MouseKind};
+    let dir = fs::TestScratchDir::new();
+    let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+    let items = (0..30)
+        .map(|i| item(i + 1, &format!("item{i:02}"), i))
+        .collect();
+    app.set_panel_provider(
+        SideId::Left,
+        Arc::new(MemoryPanel::new("Wheel", listing(false, items))),
+    );
+    app.left.files.set_view_mode(3);
+    input::on_input(&mut app, Input::Resize(100, 12));
+    let wheel = |app: &mut App, kind, alt| {
+        input::on_input(
+            app,
+            Input::Mouse(Mouse {
+                x: 12,
+                y: 4,
+                kind,
+                alt,
+                ctrl: false,
+                shift: false,
+            }),
+        )
+    };
+    let pos = |app: &App| (app.left.files.cursor, app.left.files.scroll);
+    wheel(&mut app, MouseKind::ScrollDown, false);
+    assert_eq!(pos(&app), (3, 3));
+    wheel(&mut app, MouseKind::ScrollDown, true);
+    assert_eq!(pos(&app), (4, 4));
+    wheel(&mut app, MouseKind::ScrollUp, true);
+    assert_eq!(pos(&app), (3, 3));
+    for _ in 0..12 {
+        wheel(&mut app, MouseKind::ScrollDown, false);
+    }
+    let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
+    let rect = draw::layout(&app, area).left.unwrap();
+    assert_eq!(
+        pos(&app),
+        (29, 30 - draw::file_rows(rect, &app.config.panel))
+    );
+    for _ in 0..12 {
+        wheel(&mut app, MouseKind::ScrollUp, false);
+    }
+    assert_eq!(pos(&app), (0, 0));
 }

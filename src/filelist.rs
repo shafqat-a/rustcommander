@@ -627,7 +627,8 @@ pub struct FileList {
     previous_panel: Option<Box<FileList>>,
     shift_selection: Option<bool>,
     selection_order: std::vec::IntoIter<usize>,
-    selection_start: Option<bool>,
+    selection_start: bool,
+    return_current_file: bool,
     last_selected: Option<usize>,
 }
 
@@ -749,7 +750,8 @@ impl FileList {
             previous_panel: None,
             shift_selection: None,
             selection_order: Default::default(),
-            selection_start: None,
+            selection_start: false,
+            return_current_file: false,
             last_selected: None,
             description_error: None,
             diz: DizList::new(),
@@ -789,7 +791,8 @@ impl FileList {
     pub fn reload(&mut self, keep_name: Option<&str>) {
         self.revision = self.revision.wrapping_add(1);
         self.selection_order = Default::default();
-        self.selection_start = None;
+        self.selection_start = false;
+        self.return_current_file = false;
         self.last_selected = None;
         let mut previous: HashMap<_, VecDeque<_>> = HashMap::new();
         for entry in self.entries.iter().filter(|e| !e.is_up) {
@@ -1068,7 +1071,10 @@ impl FileList {
 
     pub fn page(&mut self, rows: usize, down: bool) {
         let step = isize::try_from(rows.saturating_sub(1)).unwrap_or(isize::MAX);
-        let delta = if down { step } else { -step };
+        self.scroll_by(if down { step } else { -step }, rows);
+    }
+
+    pub(crate) fn scroll_by(&mut self, delta: isize, rows: usize) {
         self.scroll = self.scroll.saturating_add_signed(delta);
         self.move_by(delta);
         self.ensure_visible(rows);
@@ -1148,13 +1154,21 @@ impl FileList {
     }
 
     pub fn selected_count(&self) -> usize {
-        let count = self.real_selected_count();
-        if count == 0 { usize::from(self.current().is_some_and(|e| !e.is_up)) } else { count }
+        if self.use_current_selection() {
+            return usize::from(self.current().is_some_and(|e| !e.is_up));
+        }
+        self.view.iter().filter(|&&i| self.entries[i].selected && !self.entries[i].is_up).count()
+    }
+
+    fn use_current_selection(&self) -> bool {
+        self.return_current_file || self.real_selected_count() == 0
     }
 
     pub fn is_selected_name(&self, name: &str) -> bool {
-        self.entries.iter().any(|e| !e.is_up && e.info.name == name &&
-            (e.selected || (self.real_selected_count() == 0 && self.current().is_some_and(|c| std::ptr::eq(c, e)))))
+        self.find_file(name, false).is_some_and(|position| {
+            let entry = &self.entries[self.view[position]];
+            !entry.is_up && (entry.selected || (position == self.cursor && self.real_selected_count() == 0))
+        })
     }
 
     pub fn select_mask(&mut self, spec: &str, select: bool, select_folders: bool) -> bool {
@@ -1209,13 +1223,13 @@ impl FileList {
     /// Freeze the traversal order. Selection changes to rows still ahead are live.
     pub fn reset_selection(&mut self, return_current_file: bool) {
         self.last_selected = None;
-        self.selection_start = Some(return_current_file);
+        self.selection_start = true;
+        self.return_current_file = return_current_file;
         self.selection_order = self.view.clone().into_iter();
     }
 
     pub fn next_selected(&mut self) -> Option<&Entry> {
-        let fallback = self.selection_start.take()
-            .is_some_and(|current| current || self.real_selected_count() == 0);
+        let fallback = std::mem::take(&mut self.selection_start) && self.use_current_selection();
         let index = if fallback {
             self.selection_order = Default::default();
             *self.view.get(self.cursor)?
@@ -1308,12 +1322,29 @@ impl FileList {
         false
     }
 
+    pub fn find_file(&self, name: &str, only_part_name: bool) -> Option<usize> {
+        // Ordinal filename comparison maps one character at a time.
+        fn upper(ch: char) -> char {
+            let mut mapped = ch.to_uppercase();
+            let first = mapped.next().unwrap_or(ch);
+            if mapped.next().is_some() { ch } else { first }
+        }
+        let mut fallback = None;
+        for (position, &index) in self.view.iter().enumerate() {
+            let full = self.entries[index].info.name.as_str();
+            let candidate = if only_part_name { crate::platform::path::point_to_name(full) } else { full };
+            if candidate == name {
+                return Some(position);
+            }
+            if fallback.is_none() && candidate.chars().map(upper).eq(name.chars().map(upper)) {
+                fallback = Some(position);
+            }
+        }
+        fallback
+    }
+
     pub fn position_on(&mut self, name: &str) {
-        if let Some(pos) = self
-            .view
-            .iter()
-            .position(|&i| self.entries[i].info.name == name)
-        {
+        if let Some(pos) = self.find_file(name, false) {
             self.cursor = pos;
         }
     }

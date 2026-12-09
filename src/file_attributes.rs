@@ -13,7 +13,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 pub(crate) struct Pending {
     targets: Vec<Snapshot>,
     readonly: Option<bool>,
-    initial: [String; 3],
+    initial: [String; 5],
 }
 
 fn common<T: Eq + Copy>(values: impl IntoIterator<Item = T>) -> Option<T> {
@@ -71,7 +71,13 @@ pub(crate) fn open(app: &mut App) {
     let modified = common(targets.iter().map(|t| t.modified))
         .and_then(stamp)
         .unwrap_or_default();
-    let initial = [mode, accessed, modified];
+    let owner = common(targets.iter().map(|t| t.owner))
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let group = common(targets.iter().map(|t| t.group))
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let initial = [mode, accessed, modified, owner, group];
     let mut dialog = DialogBuilder::new("attr", "File attributes", 72);
     if let [one] = targets.as_slice() {
         dialog.label(&one.path.display().to_string());
@@ -90,6 +96,11 @@ pub(crate) fn open(app: &mut App) {
     dialog.label("Blank fields keep each item's value. Enter times in RFC 3339 format.");
     dialog.edit("Accessed", &initial[1]);
     dialog.edit("Modified", &initial[2]);
+    dialog.edit("Owner (name or UID)", &initial[3]);
+    dialog.edit("Group (name or GID)", &initial[4]);
+    if targets.iter().any(|t| t.directory) {
+        dialog.checkbox("Process sub&folders", false);
+    }
     dialog.ok_cancel_with("&Set", "&Cancel");
     app.pending_attributes = Some(Pending {
         targets,
@@ -135,7 +146,17 @@ impl Pending {
             Some(_) => Some(result.checks[0]),
             None => result.three_state_checks[0],
         };
+        let id = |i, label, group| {
+            changed(i)
+                .map(|value| {
+                    crate::platform::file_attributes::account_id(value, group)
+                        .map_err(|err| format!("{label}: {err}"))
+                })
+                .transpose()
+        };
         Ok(Changes {
+            owner: id(3, "Owner", false)?,
+            group: id(4, "Group", true)?,
             read_only: requested.filter(|&value| Some(value) != self.readonly),
             permissions: perm,
             accessed: time(1, "Accessed")?,
@@ -157,7 +178,11 @@ pub(crate) fn finish(app: &mut App, outcome: &WidgetOut) -> bool {
                 return false;
             };
             match pending.changes(result) {
-                Ok(changes) => Some(changes),
+                Ok(changes) => Some((
+                    changes,
+                    pending.targets.iter().any(|t| t.directory)
+                        && result.checks.last() == Some(&true),
+                )),
                 Err(err) => {
                     actions::warn(app, "File attributes", &err);
                     return true;
@@ -168,19 +193,19 @@ pub(crate) fn finish(app: &mut App, outcome: &WidgetOut) -> bool {
     };
     app.modal.pop();
     let pending = app.pending_attributes.take();
-    if let (Some(changes), Some(pending)) = (changes, pending) {
+    if let (Some((changes, recursive)), Some(pending)) = (changes, pending) {
         if changes.read_only.is_none()
             && changes.permissions.is_none()
             && changes.accessed.is_none()
             && changes.modified.is_none()
+            && changes.owner.is_none()
+            && changes.group.is_none()
         {
             return true;
         }
         let mut errors = Vec::new();
         for target in &pending.targets {
-            if let Err(err) = target.apply(&changes) {
-                errors.push(format!("{}: {err}", target.path.display()));
-            }
+            target.apply(&changes, recursive, &mut errors);
         }
         let paths: std::collections::HashSet<_> =
             pending.targets.iter().map(|t| t.path.as_path()).collect();
@@ -189,7 +214,9 @@ pub(crate) fn finish(app: &mut App, outcome: &WidgetOut) -> bool {
                 continue;
             }
             for entry in &mut side.files.entries {
-                if paths.contains(entry.info.path.as_path()) {
+                if paths.contains(entry.info.path.as_path())
+                    || (recursive && paths.iter().any(|p| entry.info.path.starts_with(p)))
+                {
                     let _ = crate::platform::fs::refresh_attribute_fields(&mut entry.info);
                 }
             }

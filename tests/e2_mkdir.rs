@@ -235,3 +235,23 @@ fn choosing_a_symbolic_link_never_replaces_an_existing_link() {
         );
     });
 }
+
+#[test]
+fn history_picker_can_replace_the_folder_name_or_return_to_its_draft() {
+    fixture(|app, dir| {
+        app.config.new_folder_history[0] = "earlier folder".into();
+        let history = |app: &mut App| on_input(app, Input::Key(Key {
+            base: BaseKey::Down, ctrl: true, alt: false, shift: false,
+        }));
+        open(app);
+        paste(app, "new draft");
+        history(app);
+        assert!(matches!(app.modal.last(), Some(Modal::List(_))));
+        press(app, BaseKey::Esc);
+        history(app);
+        press(app, BaseKey::Enter);
+        press(app, BaseKey::Enter);
+        assert!(dir.join("earlier folder").is_dir());
+        assert!(!dir.join("new draft").exists());
+    });
+}

@@ -237,3 +237,145 @@ fn tab_visits_selected_radios_and_arrows_browse_choices_before_space_selects() {
     d.on_key(Key::plain(BaseKey::BackTab));
     assert_eq!(d.focus(), Some(first[2]));
 }
+
+#[test]
+fn dialog_edits_use_profile_word_boundaries_and_delete_unicode_words() {
+    use rustcommander::{
+        dialog::DialogBuilder,
+        input,
+        keys::Input,
+        widgets::{Done, Modal},
+    };
+    let tmp = TestScratchDir::new();
+    let mut app = App::fresh(tmp.0.clone(), tmp.0.clone());
+    app.config.cmdline.word_dividers = "|".into();
+    let mut b = DialogBuilder::new("edit", "Edit", 45);
+    b.edit("", "猫.語|大阪");
+    b.ok_cancel();
+    app.modal.push(Modal::Dialog(b.build()));
+    let ctrl = |key| Key {
+        ctrl: true,
+        ..Key::plain(key)
+    };
+    for key in [
+        Key::plain(BaseKey::End),
+        ctrl(BaseKey::Left),
+        ctrl(BaseKey::Backspace),
+    ] {
+        input::on_input(&mut app, Input::Key(key));
+    }
+    let out = app
+        .modal
+        .last_mut()
+        .unwrap()
+        .on_key(Key::plain(BaseKey::Enter));
+    assert!(matches!(out, WidgetOut::Done(Done::Dialog(r)) if r.texts == ["大阪"]));
+    input::on_input(&mut app, Input::Key(ctrl(BaseKey::Delete)));
+    let out = app
+        .modal
+        .last_mut()
+        .unwrap()
+        .on_key(Key::plain(BaseKey::Enter));
+    assert!(matches!(out, WidgetOut::Done(Done::Dialog(r)) if r.texts == [""]));
+}
+
+#[test]
+fn ctrl_arrows_open_combo_and_page_navigation_keeps_the_draft_until_confirmation() {
+    use rustcommander::{
+        dialog::DialogBuilder,
+        input,
+        keys::Input,
+        widgets::{Done, Modal},
+    };
+    let tmp = TestScratchDir::new();
+    let mut app = App::fresh(tmp.0.clone(), tmp.0.clone());
+    app.rows = 5;
+    let mut b = DialogBuilder::new("combo", "Combo", 36);
+    b.combo("", (0..18).map(|i| i.to_string()).collect(), 1);
+    b.ok_cancel();
+    app.modal.push(Modal::Dialog(b.build()));
+    let ctrl = |base| Key {
+        ctrl: true,
+        ..Key::plain(base)
+    };
+    for key in [
+        ctrl(BaseKey::Up),
+        Key::plain(BaseKey::PageDown),
+        Key::plain(BaseKey::Esc),
+    ] {
+        input::on_input(&mut app, Input::Key(key));
+    }
+    assert!(app.modal.last().is_some(), "Escape dismisses the list");
+    for key in [
+        ctrl(BaseKey::Down),
+        Key::plain(BaseKey::PageDown),
+        Key::plain(BaseKey::Enter),
+    ] {
+        input::on_input(&mut app, Input::Key(key));
+    }
+    let out = app
+        .modal
+        .last_mut()
+        .unwrap()
+        .on_key(Key::plain(BaseKey::Enter));
+    assert!(matches!(out, WidgetOut::Done(Done::Dialog(r)) if r.combos == [6]));
+}
+
+#[test]
+fn fixed_editor_lines_split_join_and_leave_the_group_via_tab() {
+    use rustcommander::{dialog::DialogBuilder, widgets::Done};
+    use BaseKey::*;
+    let mut b = DialogBuilder::new("edit-lines", "Command lines", 45);
+    let lines = b.editor_lines(&["猫大阪", "third", ""]);
+    let after = b.checkbox("After", false);
+    b.ok_cancel();
+    let mut d = b.build();
+    for key in [Home, Right, Enter] {
+        assert!(matches!(d.on_key(Key::plain(key)), WidgetOut::Stay));
+    }
+    assert_eq!(d.focus(), Some(lines[1]));
+    let draft = |d: &mut rustcommander::dialog::Dialog| {
+        let WidgetOut::Done(Done::Dialog(value)) = d.on_key(Key {
+            ctrl: true,
+            ..Key::plain(Enter)
+        }) else {
+            panic!("expected editor line values");
+        };
+        value.texts
+    };
+    assert_eq!(draft(&mut d), ["猫", "大阪", "third"]);
+    d.on_key(Key::plain(Enter)); // no room for a fourth line
+    assert_eq!(draft(&mut d), ["猫", "大阪", "third"]);
+    d.on_key(Key::plain(Backspace));
+    assert_eq!(draft(&mut d), ["猫大阪", "third", ""]);
+    assert_eq!(d.focus(), Some(lines[0]));
+    d.on_key(Key::plain(End));
+    d.on_key(Key::plain(Delete));
+    assert_eq!(draft(&mut d), ["猫大阪third", "", ""]);
+    d.on_key(Key::plain(Tab));
+    assert_eq!(d.focus(), Some(after));
+    d.on_key(Key::plain(BackTab));
+    assert_eq!(d.focus(), Some(lines[0]));
+    d.on_key(Key::plain(PageDown));
+    assert_eq!(d.focus(), Some(lines[2]));
+    d.on_key(Key::plain(PageUp));
+    assert_eq!(d.focus(), Some(lines[0]));
+    d.on_key(Key {
+        ctrl: true,
+        ..Key::char('y')
+    });
+    assert_eq!(draft(&mut d), ["", "", ""]);
+}
+
+#[test]
+fn dialog_paste_preserves_all_lines_in_a_single_edit() {
+    use rustcommander::{dialog::DialogBuilder, widgets::Done};
+    let mut b = DialogBuilder::new("paste", "Edit", 30);
+    b.edit("", "old");
+    b.ok_cancel();
+    let mut dialog = b.build();
+    dialog.paste("\r\n雪\r\n\n  second\nthird\r");
+    assert!(
+        matches!(dialog.on_key(Key::plain(BaseKey::Enter)), WidgetOut::Done(Done::Dialog(result)) if result.texts == ["雪   second third"])
+    );
+}

@@ -511,3 +511,113 @@ fn shifted_transfer_cancel_and_changed_source_leave_regular_selection_intact() {
     assert_eq!(fs::read_bytes(&dst.0.join("marked")).unwrap(), b"mark");
     assert_eq!(app.left.files.real_selected_count(), 0);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn file_lookup_prefers_exact_spelling_then_first_case_match_in_visible_order() {
+    let dir = Scratch::new("lookup-order");
+    for name in ["Étage", "éTAGE", "straße", "other"] {
+        fs::write_bytes(&dir.0.join(name), b"x").unwrap();
+    }
+    let mut list = FileList::open(Place::Dir(dir.0.clone()), ListOpt::default(), 3);
+    list.position_on("other");
+    list.position_on("STRASSE");
+    assert_eq!(list.current().unwrap().info.name, "other");
+    list.position_on("étage");
+    assert_eq!(list.current().unwrap().info.name, "Étage");
+    list.change_sort_order(true);
+    list.position_on("étage");
+    assert_eq!(list.current().unwrap().info.name, "éTAGE");
+    list.position_on("Étage");
+    assert_eq!(list.current().unwrap().info.name, "Étage");
+    list.toggle_select(false);
+    assert!(!list.is_selected_name("étage"));
+    assert!(list.is_selected_name("Étage"));
+
+    let mut rule = crate::filefilterparams::FileFilterParams::default();
+    rule.set_mask(true, "other");
+    rule.set_flags(list.opt.filter_area, crate::filefilterparams::FFF_INCLUDE);
+    std::sync::Arc::make_mut(&mut list.opt.filters)
+        .rules
+        .push(rule);
+    list.rebuild_view();
+    list.position_on("other");
+    list.position_on("Étage");
+    assert_eq!(list.current().unwrap().info.name, "other");
+    assert!(!list.is_selected_name("Étage"));
+}
+
+#[test]
+fn duplicate_names_use_the_first_visible_row_for_selection_queries() {
+    let dir = Scratch::new("selected-name");
+    let mut list = FileList::open(Place::Dir(dir.0.clone()), ListOpt::default(), 3);
+    list.entries = vec![dummy("same", false, 1), dummy("same", false, 2)];
+    list.entries[1].selected = true;
+    list.view = vec![0, 1];
+    assert!(!list.is_selected_name("same"));
+    list.view.reverse();
+    assert!(list.is_selected_name("same"));
+}
+
+#[test]
+fn selection_count_tracks_the_current_only_mode_and_visible_enumerated_rows() {
+    let dir = Scratch::new("selection-count");
+    for name in ["a", "b", "c"] {
+        fs::write_bytes(&dir.0.join(name), b"x").unwrap();
+    }
+    let mut list = FileList::open(Place::Dir(dir.0.clone()), ListOpt::default(), 3);
+    list.select_mask("a,b", true, false);
+    list.position_on("c");
+    list.reset_selection(true);
+    assert_eq!(list.selected_count(), 1);
+    assert_eq!(list.next_selected().unwrap().info.name, "c");
+    assert_eq!(list.selected_count(), 1);
+    list.position_on("..");
+    assert_eq!(list.selected_count(), 0);
+
+    list.reset_selection(false);
+    assert_eq!(list.selected_count(), 2);
+    let mut rule = crate::filefilterparams::FileFilterParams::default();
+    rule.set_mask(true, "b");
+    rule.set_flags(list.opt.filter_area, crate::filefilterparams::FFF_INCLUDE);
+    std::sync::Arc::make_mut(&mut list.opt.filters)
+        .rules
+        .push(rule);
+    list.rebuild_view();
+    assert_eq!(list.selected_count(), 1);
+    assert_eq!(list.job_targets()[0].info.name, "b");
+    list.select_mask("b", false, false);
+    list.position_on("b");
+    assert_eq!(list.selected_count(), 0);
+    assert!(list.job_targets().is_empty());
+}
+
+#[test]
+fn file_scrollbar_renders_and_dragging_to_the_end_selects_the_last_file() {
+    use crate::keys::{Mouse, MouseButton, MouseKind};
+    use ratatui::{layout::Rect, buffer::Buffer};
+    let dir = Scratch::new("border-scrollbar");
+    for i in 0..80 { fs::write_bytes(&dir.0.join(format!("item-{i:02}")), b"x").unwrap(); }
+    let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+    app.config.panel.scrollbar = true;
+    app.config.use_mouse = true;
+    input::on_input(&mut app, Input::Resize(100, 20));
+    let area = Rect::new(0,0,100,20);
+    let left = crate::draw::layout(&app, area).left.unwrap();
+    let top = crate::draw::file_first_row(left, &app.config.panel);
+    let height = crate::draw::file_rows(left, &app.config.panel) as u16;
+    let mut buf = Buffer::empty(area);
+    crate::draw::render(&app, area, &mut buf);
+    let x = left.right()-1;
+    assert_eq!(buf[(x,top)].symbol(), "▲");
+    assert_eq!(buf[(x,top+height-1)].symbol(), "▼");
+    let mouse = |app: &mut App, kind, x, y| input::on_input(app, Input::Mouse(Mouse {
+        x, y, kind, alt:false, ctrl:false, shift:false,
+    }));
+    mouse(&mut app, MouseKind::Down(MouseButton::Left), x, top+height-1);
+    assert_eq!(app.left.files.cursor,1);
+    mouse(&mut app, MouseKind::Up(MouseButton::Left), x, top+height-1);
+    mouse(&mut app, MouseKind::Down(MouseButton::Left), x, top+1);
+    mouse(&mut app, MouseKind::Drag(MouseButton::Left), x+2, top+height);
+    assert_eq!(app.left.files.cursor, app.left.files.len_view()-1);
+}

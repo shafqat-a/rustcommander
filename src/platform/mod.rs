@@ -16,6 +16,7 @@ pub(crate) mod fs_move;
 #[cfg(target_os = "linux")]
 pub(crate) mod file_attributes;
 pub mod path;
+pub(crate) mod panel_info;
 pub mod process;
 pub mod security;
 
@@ -106,12 +107,12 @@ pub fn memory_status() -> Option<String> {
     Some(format!("Memory: {} / {} MiB available", available >> 20, total >> 20))
 }
 
-/// Info-panel battery line. Linux returns nothing rather than a made-up status.
+/// Present power supply status, when the kernel exposes the supply interface.
 pub fn power_status() -> Option<String> {
-    None
+    std::path::Path::new("/sys/class/power_supply").is_dir().then(|| panel_info::power_rows().join("\n"))
 }
 
-/// Info-panel disc line. Linux returns nothing rather than a made-up title.
+/// Model of the first optical drive reported by the kernel.
 pub fn cd_info() -> Option<String> {
-    None
+    std::fs::read_dir("/sys/class/block").ok()?.flatten().find_map(|entry| panel_info::optical_model(&entry.path()))
 }

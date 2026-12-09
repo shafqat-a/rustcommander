@@ -33,7 +33,12 @@ pub fn shell_flag() -> &'static str {
 }
 
 pub fn run_inherit(command: &str, cwd: &Path) -> io::Result<i32> {
+    run_with_directory_stack(command, cwd, None)
+}
+
+pub fn run_with_directory_stack(command: &str, cwd: &Path, stack_top: Option<&Path>) -> io::Result<i32> {
     let mut cmd = Command::new(shell_program());
+    if let Some(top) = stack_top { cmd.env("FARDIRSTACK", top); }
     cmd.arg(shell_flag()).arg(command).current_dir(cwd);
     let status = cmd.status()?;
     Ok(status.code().unwrap_or(1))

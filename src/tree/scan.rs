@@ -3,7 +3,7 @@ use super::{cache::Cache, Row};
 use crate::platform::{fs, path};
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc,
@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Load,
+    Branch,
     Scan,
     Save,
 }
@@ -20,6 +21,10 @@ pub(super) enum Kind {
 pub(super) enum Result {
     Cache(Option<Vec<Row>>),
     Index(Vec<Row>),
+    Branch {
+        rows: Vec<Row>,
+        cache: Option<Vec<Row>>,
+    },
     Saved,
     Error(String),
 }
@@ -67,40 +72,40 @@ impl Task {
     }
     pub fn scan(root: PathBuf, mounts: Vec<PathBuf>) -> Self {
         Self::start(Kind::Scan, move |stop, count| {
-            let mut stack = vec![(root.clone(), 0)];
-            let mut rows = Vec::new();
-            while let Some((dir, depth)) = stack.pop() {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                if !fs::tree_directory_is_current(&root, &dir) {
-                    continue;
-                }
-                let mut row = Row::child(dir.clone(), depth);
-                if depth == 0 {
-                    row.name = path::display(&dir);
-                }
-                row.loaded = true;
-                rows.push(row);
-                count.store(rows.len(), Ordering::Relaxed);
-                if depth > 0 && mounts.contains(&dir) {
-                    continue;
-                }
-                match fs::tree_children_until(&dir, || stop.load(Ordering::Relaxed)) {
-                    Ok(children) => {
-                        stack.extend(children.into_iter().rev().map(|p| (p, depth + 1)))
+            scan_rows(&root, &root, &mounts, stop, count).map_or_else(Result::Error, Result::Index)
+        })
+    }
+    pub fn discover(
+        root: PathBuf,
+        dir: PathBuf,
+        mounts: Vec<PathBuf>,
+        cache: Option<Cache>,
+    ) -> Self {
+        Self::queued_task(Kind::Branch, move |stop, count| {
+            let rows = match scan_rows(&root, &dir, &mounts, stop, count) {
+                Ok(rows) => rows,
+                Err(error) => return Result::Error(error),
+            };
+            if stop.load(Ordering::Relaxed)
+                || rows.is_empty()
+                || !fs::tree_directory_is_current(&root, &dir)
+            {
+                return Result::Saved;
+            }
+            let mut reloaded = None;
+            if let Some(cache) = cache {
+                if let Some(mut snapshot) = cache.read(&mounts) {
+                    super::change::merge_branch(&root, &mut snapshot, &rows);
+                    if let Err(err) = cache.write(&snapshot, &mounts) {
+                        return Result::Error(format!("Tree cache: {err}"));
                     }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
-                    Err(e)
-                        if depth > 0
-                            && matches!(
-                                e.kind(),
-                                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-                            ) => {}
-                    Err(e) => return Result::Error(format!("{}: {e}", dir.display())),
+                    reloaded = Some(snapshot);
                 }
             }
-            Result::Index(rows)
+            Result::Branch {
+                rows,
+                cache: reloaded,
+            }
         })
     }
     pub fn save(cache: Cache, mounts: Vec<PathBuf>, rows: Arc<Vec<Row>>) -> Self {
@@ -113,6 +118,12 @@ impl Task {
         })
     }
     fn queued(kind: Kind, run: impl FnOnce() -> Result + Send + 'static) -> Self {
+        Self::queued_task(kind, move |_, _| run())
+    }
+    fn queued_task(
+        kind: Kind,
+        run: impl FnOnce(&AtomicBool, &AtomicUsize) -> Result + Send + 'static,
+    ) -> Self {
         type Write = Box<dyn FnOnce() + Send>;
         static WRITER: std::sync::OnceLock<mpsc::Sender<Write>> = std::sync::OnceLock::new();
         let writer = WRITER.get_or_init(|| {
@@ -125,8 +136,10 @@ impl Task {
             sender
         });
         let (task, done) = Self::channel(kind);
+        let stop = task.stop.clone();
+        let count = task.count.clone();
         let _ = writer.send(Box::new(move || {
-            let _ = done.send(run());
+            let _ = done.send(run(&stop, &count));
         }));
         task
     }
@@ -151,6 +164,50 @@ impl Task {
             }
         }
     }
+}
+
+fn scan_rows(
+    root: &Path,
+    start: &Path,
+    mounts: &[PathBuf],
+    stop: &AtomicBool,
+    count: &AtomicUsize,
+) -> std::result::Result<Vec<Row>, String> {
+    let mut stack = vec![(
+        start.to_owned(),
+        start.strip_prefix(root).unwrap().components().count(),
+    )];
+    let mut rows = Vec::new();
+    while let Some((dir, depth)) = stack.pop() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !fs::tree_directory_is_current(root, &dir) {
+            continue;
+        }
+        let mut row = Row::child(dir.clone(), depth);
+        if depth == 0 {
+            row.name = path::display(&dir);
+        }
+        row.loaded = true;
+        rows.push(row);
+        count.store(rows.len(), Ordering::Relaxed);
+        if depth > 0 && mounts.contains(&dir) {
+            continue;
+        }
+        match fs::tree_children_until(&dir, || stop.load(Ordering::Relaxed)) {
+            Ok(children) => stack.extend(children.into_iter().rev().map(|p| (p, depth + 1))),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
+            Err(e)
+                if depth > 0
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                    ) => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Ok(rows)
 }
 
 #[derive(Default, Debug)]

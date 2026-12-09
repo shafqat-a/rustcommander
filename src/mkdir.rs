@@ -53,7 +53,7 @@ pub fn open(app: &mut App) {
     let history = &app.config.new_folder_history;
     let use_history = app.config.dialog.edit_history;
     dialog.label(&msg("MCreateFolder"));
-    dialog.edit("", if use_history { &history[0] } else { "" });
+    dialog.history_edit("", if use_history { &history[0] } else { "" }, "NewFolder", use_history);
     dialog.separator();
     let kind = dialog.combo(
         &msg("MMakeFolderLinkType"),
@@ -66,9 +66,10 @@ pub fn open(app: &mut App) {
         .into(),
         0,
     );
-    let target = dialog.edit(
+    let target = dialog.history_edit(
         &msg("MMakeFolderLinkTarget"),
         if use_history { &history[1] } else { "" },
+        "NewFolderLinkTarget", use_history,
     );
     dialog.link_disable(kind, target);
     dialog.checkbox(&msg("MMultiMakeDir"), app.config.multi_make_dir);

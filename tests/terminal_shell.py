@@ -56,6 +56,17 @@ def verify(binary, root):
             for mode in (b"\x1b[>", b"\x1b[?2004h", b"\x1b[?1049h"):
                 assert mode in resumed, f"panel mode missing {mode!r}"
             assert not termios.tcgetattr(master)[3] & termios.ICANON
+        nested = left / "child folder"
+        nested.mkdir()
+        os.write(master, b"\x1b[200~pushd 'child folder'\x1b[201~\r")
+        until(b"rustcommander - " + os.fsencode(nested))
+        os.write(master, b"\x1b[200~printf '%s' \"$FARDIRSTACK\" > stack.txt\x1b[201~\r")
+        until(b"Press Enter to return")
+        assert (nested / "stack.txt").read_text() == str(left)
+        os.write(master, b"\n")
+        until(b"rustcommander - " + os.fsencode(nested))
+        os.write(master, b"popd\r")
+        until(b"rustcommander - " + os.fsencode(left) + b"\x07")
         os.write(master, b"\x1b[21~")
         until(b"want to quit")
         os.write(master, b"\r")
@@ -75,4 +86,4 @@ def verify(binary, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rustcommander-shell-") as directory:
         verify(str(Path(sys.argv[1]).resolve()), Path(directory))
-    print("Two shell commands inherited cooked input and restored panel keyboard and paste modes.")
+    print("Verified shell handoff, panel restoration, pushd/popd and FARDIRSTACK.")

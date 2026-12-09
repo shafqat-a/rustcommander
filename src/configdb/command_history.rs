@@ -24,9 +24,61 @@ impl ConfigDb {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io_err)
     }
 
-    pub(crate) fn add_command(&self, name: &str, directory: &str) -> io::Result<()> {
+    pub(crate) fn command_records(&self, visible: impl Fn(i64) -> bool) -> io::Result<Vec<crate::command_history::Record>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id,time,name,data,lock FROM history WHERE {COMMAND_SCOPE} ORDER BY time DESC,id DESC"
+        )).map_err(io_err)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(crate::command_history::Record {
+                    id: row.get(0)?,
+                    time: row.get(1)?,
+                    name: row.get(2)?,
+                    directory: row.get(3)?,
+                    locked: row.get(4)?,
+                })
+            })
+            .map_err(io_err)?;
+        rows.filter(|row| row.as_ref().map_or(true, |r| visible(r.time))).take(LIMIT)
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(io_err)
+    }
+
+    pub(crate) fn edit_command(
+        &self,
+        record: Option<&crate::command_history::Record>,
+        edit: crate::command_history::Edit,
+    ) -> io::Result<()> {
+        use crate::command_history::Edit;
+        match edit {
+            Edit::Clear => {
+                self.conn
+                    .execute(
+                        &format!("DELETE FROM history WHERE {COMMAND_SCOPE} AND lock=0"),
+                        [],
+                    )
+                    .map_err(io_err)?;
+            }
+            Edit::Flip | Edit::Delete => {
+                if let Some(r) = record {
+                    let query = match edit {
+                        Edit::Flip => "UPDATE history SET lock=NOT lock WHERE",
+                        _ => "DELETE FROM history WHERE lock=0 AND",
+                    };
+                    self.conn
+                        .execute(
+                            &format!("{query} {COMMAND_SCOPE} AND id=?1 AND time=?2 AND name=?3"),
+                            params![r.id, r.time, r.name],
+                        )
+                        .map_err(io_err)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_command(&self, name: &str, directory: &str) -> io::Result<i64> {
         if name.trim().is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
             .map_err(io_err)?;
@@ -50,7 +102,8 @@ impl ConfigDb {
             .map_err(io_err)?;
         tx.execute(INSERT, params![lock, name, ticks, directory])
             .map_err(io_err)?;
-        tx.commit().map_err(io_err)
+        tx.commit().map_err(io_err)?;
+        Ok(ticks)
     }
 
     pub(crate) fn migrate_command_history(&self) -> io::Result<()> {

@@ -47,8 +47,13 @@ struct Click {
 #[derive(Clone, Debug, Default)]
 pub struct TreePanel {
     root: PathBuf,
+    free_picker: bool,
     synced_dir: PathBuf,
     pub(crate) work_dir: PathBuf,
+    pub(crate) command_dir_override: Option<PathBuf>,
+    // The user may navigate while a missed SetCurDir is retrying against the cache.
+    retry_on_load: Option<(Option<PathBuf>, PathBuf)>,
+    missing_branches: std::collections::VecDeque<PathBuf>,
     pub rows: Arc<Vec<Row>>,
     pub cursor: usize,
     pub scroll: usize,
@@ -94,6 +99,11 @@ impl TreePanel {
     pub fn current(&self) -> Option<&Row> {
         self.rows.get(self.cursor)
     }
+    pub(crate) fn current_dir(&self) -> Option<&Path> {
+        self.current()
+            .map(|row| row.path.as_path())
+            .or_else(|| (self.free_picker && self.rows.is_empty()).then_some(self.root.as_path()))
+    }
     fn for_dir(dir: &Path, mounts: Vec<PathBuf>) -> Self {
         let root = volume_root(dir, &mounts);
         let mut tree = Self::from_root(&root);
@@ -122,6 +132,23 @@ impl TreePanel {
         self.cursor = index;
         self.work_dir = self.rows[index].path.clone();
         true
+    }
+    fn sync_file_directory(&mut self, dir: &Path, height: usize) -> bool {
+        if self.rows.is_empty() {
+            self.rows = Self::from_root(&self.root).rows;
+        }
+        let mut found = self.position_on(dir);
+        if !found && fs::tree_directory_is_current(&self.root, dir) {
+            self.apply_change(&Change::Created(dir.to_owned()));
+            found = self.position_on(dir);
+            if found && !self.missing_branches.iter().any(|path| path == dir) {
+                self.missing_branches.push_back(dir.to_owned());
+            }
+        }
+        if found {
+            self.center_cursor(height);
+        }
+        found
     }
     fn center_cursor(&mut self, height: usize) {
         self.scroll = self.cursor.saturating_sub(height.div_ceil(2));
@@ -217,8 +244,10 @@ impl TreePanel {
         let synced = self.synced_dir.clone();
         let cache = self.cache.take();
         let min_count = self.min_count;
+        let free_picker = self.free_picker;
         *self = Self::for_dir(&current, std::mem::take(&mut self.mounts));
         self.synced_dir = synced;
+        self.free_picker = free_picker;
         self.cache = cache;
         self.min_count = min_count;
     }
@@ -274,10 +303,15 @@ impl TreePanel {
         self.work
             .0
             .as_ref()
-            .is_some_and(|w| w.kind == scan::Kind::Scan)
+            .is_some_and(|w| matches!(w.kind, scan::Kind::Scan | scan::Kind::Branch))
     }
     pub fn status(&self) -> Option<String> {
-        if let Some(w) = self.work.0.as_ref().filter(|w| w.kind == scan::Kind::Scan) {
+        if let Some(w) = self
+            .work
+            .0
+            .as_ref()
+            .filter(|w| matches!(w.kind, scan::Kind::Scan | scan::Kind::Branch))
+        {
             return Some(format!(
                 "Reading tree: {} folders (Esc to cancel)",
                 w.count()
@@ -296,14 +330,45 @@ impl TreePanel {
         }
         true
     }
+    fn has_work(&self) -> bool {
+        self.work.0.is_some() || !self.missing_branches.is_empty()
+    }
     fn poll(&mut self, height: usize) {
+        if self.work.0.is_none() {
+            if let Some(dir) = self.missing_branches.pop_front() {
+                self.work.0 = Some(scan::Task::discover(
+                    self.root.clone(),
+                    dir,
+                    self.mounts.clone(),
+                    self.cache.clone(),
+                ));
+            }
+        }
         let Some(task) = &self.work.0 else { return };
         let Some(result) = task.poll() else { return };
         let cancelled = task.cancelled();
         self.work.0 = None;
         let from_scan = matches!(result, scan::Result::Index(_));
+        let retry = self.retry_on_load.take().filter(|(before, _)| {
+            matches!(result, scan::Result::Cache(Some(_)))
+                && before.as_deref() == self.current_dir()
+        });
         let pending = std::mem::take(&mut self.pending_changes);
+        let mut full_index = !cancelled;
         let mut rows = match result {
+            scan::Result::Branch { rows, cache } => {
+                let current = self.current_dir();
+                if let Some(cached) =
+                    cache.filter(|cached| cached.iter().any(|r| Some(r.path.as_path()) == current))
+                {
+                    cached
+                } else {
+                    let mut listing = self.rows.as_ref().clone();
+                    change::merge_branch(&self.root, &mut listing, &rows);
+                    full_index = self.indexed;
+                    listing
+                }
+            }
             scan::Result::Cache(Some(rows)) | scan::Result::Index(rows) => rows,
             scan::Result::Cache(None) | scan::Result::Saved => return,
             scan::Result::Error(error) => {
@@ -321,15 +386,24 @@ impl TreePanel {
         let index = current
             .as_ref()
             .and_then(|p| rows.iter().position(|r| r.path == *p));
-        if !from_scan && index.is_none() {
+        let retry_index =
+            retry.and_then(|(_, requested)| rows.iter().position(|r| r.path == requested));
+        if !from_scan && index.is_none() && retry_index.is_none() {
             return;
         }
         let cursor_row = self.cursor.saturating_sub(self.scroll);
         self.rows = Arc::new(rows);
         self.cursor = index.unwrap_or_else(|| self.cursor.min(self.rows.len() - 1));
         self.scroll = self.cursor.saturating_sub(cursor_row);
-        self.indexed = !cancelled;
-        self.ensure(height);
+        self.indexed = full_index;
+        if let Some(i) = retry_index {
+            self.cursor = i;
+            self.work_dir = self.rows[i].path.clone();
+            self.command_dir_override = None;
+            self.center_cursor(height);
+        } else {
+            self.ensure(height);
+        }
         if from_scan && !cancelled && self.persist_scan && self.rows.len() >= self.min_count {
             if let Some(cache) = self.cache.clone() {
                 self.work.0 = Some(scan::Task::save(
@@ -362,7 +436,7 @@ impl TreePanel {
         true
     }
     fn chosen(&mut self, height: usize) -> Option<PathBuf> {
-        let path = self.current()?.path.clone();
+        let path = self.current_dir()?.to_owned();
         if fs::tree_directory_is_current(&self.root, &path) {
             Some(path)
         } else {
@@ -420,6 +494,9 @@ impl OperationTarget {
 }
 
 fn panel_dir(app: &App, side: SideId) -> Option<PathBuf> {
+    if app.side(side).view == PanelView::Tree {
+        return app.side(side).tree.current_dir().map(Path::to_owned);
+    }
     match &app.side(side).files.place {
         Place::Dir(p) => Some(p.clone()),
         _ => None,
@@ -452,43 +529,81 @@ pub(crate) fn open_panel(app: &mut App, side: SideId) {
         return;
     }
     tree.load_cache(app.tree_cache_dir.clone(), app.config.tree.min_tree_count);
-    app.side_mut(side).view = PanelView::Tree;
+    app.side_mut(side).change_view(PanelView::Tree);
     tree.center_cursor(panel_height(app, side));
     app.side_mut(side).tree = tree;
 }
 
+/// Apply a programmatic directory change to a Tree. Far refreshes its root from the
+/// peer before retrying a missed row, and gives the focused command line the
+/// requested path even when no row matches.
+pub(crate) fn set_cur_dir(app: &mut App, side: SideId, dir: &Path) -> bool {
+    let height = panel_height(app, side);
+    app.side_mut(side).tree.retry_on_load = None;
+    let mut found = app.side_mut(side).tree.position_on(dir);
+    if !found {
+        let peer_dir =
+            panel_dir(app, side.other()).unwrap_or_else(|| app.side(side).tree.root.clone());
+        let mounts = app.side(side).tree.mounts.clone();
+        let mut refreshed = TreePanel::for_dir(&peer_dir, mounts);
+        refreshed.load_cache(app.tree_cache_dir.clone(), app.config.tree.min_tree_count);
+        found = refreshed.position_on(dir);
+        if !found {
+            refreshed.retry_on_load =
+                Some((refreshed.current_dir().map(Path::to_owned), dir.to_owned()));
+        }
+        app.side_mut(side).tree = refreshed;
+    }
+    let focused = app.active == side;
+    let tree = &mut app.side_mut(side).tree;
+    tree.center_cursor(height);
+    if focused {
+        tree.command_dir_override = (!found).then(|| dir.to_owned());
+    }
+    found
+}
+
 pub(crate) fn sync_panels(app: &mut App) {
-    for side in [SideId::Left, SideId::Right] {
+    for side in [app.active.other(), app.active] {
         if app.side(side).view != PanelView::Tree {
             continue;
         }
-        let Place::Dir(dir) = &app.side(side.other()).files.place else {
-            app.side_mut(side).tree = TreePanel::default();
+        let peer_view = app.side(side.other()).view;
+        let Some(dir) = panel_dir(app, side.other()) else {
+            if peer_view == PanelView::Files {
+                let tree = &mut app.side_mut(side).tree;
+                *tree = TreePanel {
+                    mounts: std::mem::take(&mut tree.mounts),
+                    ..TreePanel::default()
+                };
+            }
             continue;
         };
-        if &app.side(side).tree.synced_dir == dir {
+        if app.side(side).tree.synced_dir == dir {
             continue;
         }
-        let dir = dir.clone();
         let height = panel_height(app, side);
         let profile = app.tree_cache_dir.clone();
         let min_count = app.config.tree.min_tree_count;
         let tree = &mut app.side_mut(side).tree;
         if tree.root == volume_root(&dir, &tree.mounts) {
-            let mut found = tree.position_on(&dir);
-            if !found && fs::tree_directory_is_current(&tree.root, &dir) {
-                tree.apply_change(&Change::Created(dir.clone()));
-                found = tree.position_on(&dir);
+            let matched = if peer_view == PanelView::Files {
+                tree.sync_file_directory(&dir, height)
+            } else if tree.position_on(&dir) {
+                tree.center_cursor(height);
+                true
+            } else {
+                false
+            };
+            if matched {
+                tree.command_dir_override = None;
             }
             tree.synced_dir = dir;
-            if !found {
-                continue;
-            }
         } else {
             *tree = TreePanel::for_dir(&dir, tree.mounts.clone());
             tree.load_cache(profile, min_count);
+            tree.center_cursor(height);
         }
-        tree.center_cursor(height);
     }
 }
 
@@ -498,6 +613,7 @@ fn activate(app: &mut App, height: usize) {
         return;
     }
     if let Some(path) = app.active_side_mut().tree.chosen(height) {
+        set_cur_dir(app, app.active, &path);
         crate::actions::open_on_side(app, other, path);
     }
 }
@@ -891,6 +1007,7 @@ pub(crate) fn picker_mouse(app: &mut App, mouse: crate::keys::Mouse) -> bool {
                 }
             }
         }
+        MouseKind::ScrollLeft | MouseKind::ScrollRight => {}
         MouseKind::ScrollDown | MouseKind::ScrollUp => {
             picker.tree.wheel(mouse, height);
             picker.pending_find = None;
@@ -907,10 +1024,13 @@ pub(crate) enum PickerRoot {
 }
 
 fn picker_panel_dir(app: &App, side: SideId) -> Option<PathBuf> {
-    if side == app.active && app.side(side).view == PanelView::Tree {
-        if let Some(target) = &app.pending_tree_target {
-            return Some(target.entry.info.path.clone());
+    if app.side(side).view == PanelView::Tree {
+        if side == app.active {
+            if let Some(target) = &app.pending_tree_target {
+                return Some(target.entry.info.path.clone());
+            }
         }
+        return app.side(side).tree.current_dir().map(Path::to_owned);
     }
     panel_dir(app, side)
 }
@@ -919,6 +1039,7 @@ pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
     if app.config.tree.turn_off_completely {
         return;
     }
+    let free_picker = matches!(mode, PickerRoot::Free(_));
     let root = match mode {
         PickerRoot::Active => picker_panel_dir(app, app.active),
         PickerRoot::Passive => picker_panel_dir(
@@ -947,6 +1068,7 @@ pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
         return;
     }
     tree.load_cache(app.tree_cache_dir.clone(), app.config.tree.min_tree_count);
+    tree.free_picker = free_picker;
     let mut picker = FolderPicker {
         tree,
         fullscreen: false,
@@ -960,6 +1082,7 @@ pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
 pub(crate) fn destination_buttons(
     dialog: &mut crate::dialog::DialogBuilder,
     tree_enabled: bool,
+    filter: Option<crate::dialog::ItemId>,
     accept: &str,
     cancel: &str,
 ) {
@@ -972,6 +1095,10 @@ pub(crate) fn destination_buttons(
             &crate::lang::msg("MCopyDlgTree"),
             ButtonRole::Command(DialogCommand::ChooseFolder),
         );
+    }
+    if let Some(filter) = filter {
+        let button = dialog.button(&crate::lang::msg("MCopySetFilter"), ButtonRole::Command(DialogCommand::EditCopyFilters));
+        dialog.link_disable(filter, button);
     }
     dialog.button(cancel, ButtonRole::Cancel);
 }
@@ -1045,6 +1172,11 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
                             chosen = format!("{old};{chosen}");
                         }
                         dialog.replace_first_edit(&chosen);
+                    }
+                } else if app.active_side().view == PanelView::Tree {
+                    let height = panel_height(app, app.active);
+                    if set_cur_dir(app, app.active, &path) && app.cmdline.is_empty() {
+                        activate(app, height);
                     }
                 } else {
                     crate::actions::open_on_side(app, app.active, path);
@@ -1120,16 +1252,18 @@ pub fn poll(app: &mut App) -> bool {
     }
     for id in [SideId::Left, SideId::Right] {
         let side = app.side(id);
-        if side.tree.work.0.is_none() {
+        if !side.tree.has_work() {
             continue;
         }
         if side.view == PanelView::Tree && side.visible {
             let height = panel_height(app, id);
             let tree = &mut app.side_mut(id).tree;
             tree.poll(height);
-            busy |= tree.work.0.is_some();
+            busy |= tree.has_work();
         } else {
-            app.side_mut(id).tree.work.0 = None;
+            let tree = &mut app.side_mut(id).tree;
+            tree.work.0 = None;
+            tree.missing_branches.clear();
         }
     }
     for modal in &mut app.modal {
@@ -1144,7 +1278,7 @@ pub fn poll(app: &mut App) -> bool {
                     picker.tree.ensure(height);
                 }
             }
-            busy |= picker.tree.work.0.is_some();
+            busy |= picker.tree.has_work();
         }
     }
     busy

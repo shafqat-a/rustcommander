@@ -21,6 +21,12 @@ pub struct Regions {
     pub keybar: Option<Rect>,
 }
 
+impl Regions {
+    pub(crate) fn panel(&self, side: SideId) -> Option<Rect> {
+        match side { SideId::Left => self.left, SideId::Right => self.right }
+    }
+}
+
 pub fn layout(app: &App, area: Rect) -> Regions {
     let show_keybar = match app.modal.last() {
         Some(Modal::Folder(picker)) => !picker.fullscreen,
@@ -32,15 +38,13 @@ pub fn layout(app: &App, area: Rect) -> Regions {
     let max_gap = area.height.saturating_sub(8);
     let [left_h, right_h] = app.config.height_decrements.map(|gap| cmd_y.saturating_sub(gap.min(max_gap) + menu_h));
     let left_w = (i32::from(area.width.div_ceil(2)) - app.width_decrement(area.width)) as u16;
-    let left_wants_full = app.left.visible
+    let left_full = app.left.visible
         && app.left.view == PanelView::Files
         && app.left.files.panel_mode().full_screen;
-    let right_wants_full = app.right.visible
+    let right_full = app.right.visible
         && app.right.view == PanelView::Files
         && app.right.files.panel_mode().full_screen;
-    let left_full = left_wants_full && (!right_wants_full || app.active == SideId::Left);
-    let right_full = right_wants_full && !left_full;
-    let left = if app.left.visible && !right_full && left_h > 0 && left_w > 0 {
+    let left = if app.left.visible && !(right_full && app.active == SideId::Right) && left_h > 0 && left_w > 0 {
         Some(Rect {
             x: area.x,
             y: area.y + menu_h,
@@ -51,7 +55,7 @@ pub fn layout(app: &App, area: Rect) -> Regions {
         None
     };
     let right =
-        if app.right.visible && !left_full && right_h > 0 && (right_full || left_w < area.width) {
+        if app.right.visible && !(left_full && app.active == SideId::Left) && right_h > 0 && (right_full || left_w < area.width) {
             Some(Rect {
                 x: if right_full { area.x } else { area.x + left_w },
                 y: area.y + menu_h,
@@ -108,11 +112,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
         let row = pad_fit(&text, area.width as usize, false);
         interf::put_clip(buf, area.x, area.y, area.width, &row, pal.hmenu);
     }
-    if let Some(rect) = regions.left {
-        draw_side(app, &app.left, SideId::Left, rect, buf, &pal);
-    }
-    if let Some(rect) = regions.right {
-        draw_side(app, &app.right, SideId::Right, rect, buf, &pal);
+    for side in [app.active.other(), app.active] {
+        if let Some(rect) = regions.panel(side) {
+            draw_side(app, app.side(side), side, rect, buf, &pal);
+        }
     }
     if regions.left.is_none() && regions.right.is_none() {
         interf::put_clip(
@@ -194,9 +197,9 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
     interf::box_double(buf, rect, border);
     let title = match side.view {
         PanelView::Files => side.files.place.title(),
-        PanelView::Info => "Information".into(),
+        PanelView::Info => crate::lang::msg("MInfoTitle"),
         PanelView::Tree => "Tree".into(),
-        PanelView::Quick => side.auxiliary.quick_title(),
+        PanelView::Quick => crate::lang::msg("MQuickViewTitle"),
         PanelView::Procs => "Processes".into(),
     };
     let title_style = if active {
@@ -204,12 +207,14 @@ fn draw_side(app: &App, side: &Side, id: SideId, rect: Rect, buf: &mut Buffer, p
     } else {
         pal.panel_title
     };
-    interf::title_on_top(
-        buf,
-        rect,
-        &truncate(&title, rect.width.saturating_sub(4) as usize),
-        title_style,
-    );
+    if matches!(side.view, PanelView::Info | PanelView::Quick) && rect.width >= 4 {
+        let caption = format!(" {title} ");
+        let width = UnicodeWidthStr::width(caption.as_str()).min(usize::from(rect.width - 2));
+        let shown = fit_name_cell(&caption, width, true);
+        interf::put_clip(buf, rect.x + (rect.width - width as u16) / 2, rect.y, width as u16, &shown, title_style);
+    } else {
+        interf::title_on_top(buf, rect, &truncate(&title, rect.width.saturating_sub(4) as usize), title_style);
+    }
     match side.view {
         PanelView::Files => draw_files(
             &side.files,
@@ -378,6 +383,11 @@ fn draw_files(
         let x = rect.x + rect.width.saturating_sub(w + 2);
         interf::put_clip(buf, x, y, w, &sel, pal.panel_sel_info);
     }
+    if panel.scrollbar {
+        let stripes = list.columns_count(inner_w).max(1);
+        draw_scrollbar(buf, rect.right()-1, file_first_row(rect, panel), rows,
+            list.scroll.div_ceil(stripes), list.len_view().div_ceil(stripes), pal.panel_box);
+    }
     if let Some(err) = list.error.as_ref().or(list.description_error.as_ref()) {
         interf::put_clip(
             buf,
@@ -433,17 +443,119 @@ fn draw_auxiliary(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette, show
         usize::from(rect.height.saturating_sub(2)),
         usize::from(rect.width.saturating_sub(2)),
     );
-    paint_lines(&lines, rect, 0, buf, pal.panel);
+    if rect.width < 4 {
+        return;
+    }
+    let visible = usize::from(rect.height.saturating_sub(2));
+    let room = rect.width - 2;
+    for (i, line) in lines.iter().take(visible).enumerate() {
+        let y = rect.y + i as u16 + 1;
+        let inside = rect.x + 1;
+        if side.view == PanelView::Quick && i + 2 == visible {
+            interf::hline_single(buf, inside, y, room, pal.panel_box);
+            interf::put(buf, rect.x, y, "╟", pal.panel_box);
+            interf::put(buf, rect.right() - 1, y, "╢", pal.panel_box);
+            if let Some(kind) = side.auxiliary.quick_type() {
+                let caption = format!(" {kind} ");
+                let size = UnicodeWidthStr::width(caption.as_str()).min(usize::from(room)) as u16;
+                let shown = fit_name_cell(&caption, usize::from(size), true);
+                interf::put_clip(
+                    buf,
+                    rect.x + (rect.width - size) / 2,
+                    y,
+                    size,
+                    &shown,
+                    pal.panel_sel_info,
+                );
+            }
+        } else if i < side.auxiliary.system_row_count() {
+            if let Some((label, value)) = line.split_once(": ") {
+                let label = format!("{label}:");
+                interf::put_clip(buf, inside + 1, y, room - 1, &label, pal.panel);
+                let limit =
+                    usize::from(room).saturating_sub(UnicodeWidthStr::width(label.as_str()) + 3);
+                let width = UnicodeWidthStr::width(value).min(limit);
+                if width > 0 {
+                    let shown = if UnicodeWidthStr::width(value) > width {
+                        format!("…{}", fit_name_cell(value, width - 1, true))
+                    } else {
+                        value.to_owned()
+                    };
+                    interf::put_clip(
+                        buf,
+                        rect.right() - 2 - width as u16,
+                        y,
+                        width as u16,
+                        &shown,
+                        pal.panel_info,
+                    );
+                }
+            }
+        } else if side.auxiliary.quick_directory() && i + 2 < visible {
+            let x = inside + 1;
+            interf::put_clip(buf, x, y, room.saturating_sub(2), line, pal.panel);
+            if matches!(i, 3..=6 | 8..=9) {
+                if let Some((label, rest)) = line.split_once(':') {
+                    let value = rest.trim_start();
+                    let offset = UnicodeWidthStr::width(label) + 1 + rest.len() - value.len();
+                    if offset < usize::from(room.saturating_sub(2)) {
+                        interf::put_clip(
+                            buf,
+                            x + offset as u16,
+                            y,
+                            room - 2 - offset as u16,
+                            value,
+                            pal.panel_info,
+                        );
+                    }
+                }
+            }
+        } else {
+            interf::put_clip(buf, inside, y, room, line, pal.panel);
+        }
+    }
+    for (row, label, expanded) in side
+        .auxiliary
+        .headings()
+        .take_while(|(row, _, _)| *row < usize::from(rect.height.saturating_sub(2)))
+    {
+        let y = rect.y + row as u16 + 1;
+        interf::hline_single(buf, rect.x + 1, y, rect.width - 2, pal.panel_box);
+        interf::put(buf, rect.x, y, "╟", pal.panel_box);
+        interf::put(buf, rect.right() - 1, y, "╢", pal.panel_box);
+        let room = usize::from(rect.width - 4);
+        let title = format!(" {label} ");
+        let caption = if UnicodeWidthStr::width(title.as_str()) > room && room > 0 {
+            format!("…{}", fit_name_cell(&title, room - 1, true))
+        } else {
+            title
+        };
+        let size = UnicodeWidthStr::width(caption.as_str()).min(room) as u16;
+        interf::put_clip(
+            buf,
+            rect.x + (rect.width - size) / 2,
+            y,
+            size,
+            &caption,
+            pal.panel,
+        );
+        interf::put_clip(
+            buf,
+            rect.x + 1,
+            y,
+            rect.width - 2,
+            if expanded { "[-]" } else { "[+]" },
+            pal.panel,
+        );
+    }
 }
 
-fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, pal: &Palette, scrollbar: bool) {
-    let height = rect.height.saturating_sub(3) as usize;
-    let count = tree.rows.len();
-    if scrollbar && rect.width > 1 && height >= 2 && count > height {
+fn draw_scrollbar(buf: &mut Buffer, x: u16, y: u16, height: usize, scroll: usize, count: usize, style: Style) {
+    if height >= 2 && count > height {
         let track = height - 2;
         let thumb = (height * track).div_ceil(count).clamp(1, track.max(1));
         let limit = count - height;
-        let start = tree.scroll.min(limit) * track.saturating_sub(thumb) / limit;
+        let start = scroll.min(limit) * track.saturating_sub(thumb) / limit;
         for row in 0..height {
             let glyph = if row == 0 {
                 "▲"
@@ -454,8 +566,16 @@ fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, p
             } else {
                 "░"
             };
-            interf::put_clip(buf, rect.right() - 1, rect.y + 1 + row as u16, 1, glyph, pal.panel_box);
+            interf::put_clip(buf, x, y + row as u16, 1, glyph, style);
         }
+    }
+}
+
+fn draw_tree_rows(tree: &crate::tree::TreePanel, rect: Rect, buf: &mut Buffer, pal: &Palette, scrollbar: bool) {
+    let height = rect.height.saturating_sub(3) as usize;
+    let count = tree.rows.len();
+    if scrollbar && rect.width > 1 {
+        draw_scrollbar(buf, rect.right()-1, rect.y+1, height, tree.scroll, count, pal.panel_box);
     }
     if rect.height >= 3 {
         if let Some(status) = tree.status() {
@@ -530,64 +650,33 @@ fn draw_procs(side: &Side, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     }
 }
 
-fn paint_lines(lines: &[String], rect: Rect, scroll: usize, buf: &mut Buffer, style: Style) {
-    let rows = rect.height.saturating_sub(2) as usize;
-    for (i, line) in lines.iter().skip(scroll).take(rows).enumerate() {
-        interf::put_clip(
-            buf,
-            rect.x + 1,
-            rect.y + 1 + i as u16,
-            rect.width.saturating_sub(2),
-            line,
-            style,
-        );
-    }
+pub(crate) fn command_field(app: &App, rect: Rect) -> (Vec<ratatui::text::Span<'static>>, Rect) {
+    let width = rect.width.saturating_sub(1);
+    let dir = app.command_directory();
+    let (mut spans, percent) = if app.config.cmdline.use_prompt_format {
+        crate::cmdline::prompt::segments(&dir, &app.config.cmdline.prompt_format, app.directory_stack.len())
+    } else { (vec![ratatui::text::Span::raw(crate::platform::path::prompt(&dir))], 50) };
+    let prompt_width = crate::cmdline::prompt::clip(&mut spans, usize::from(width) * percent / 100) as u16;
+    (spans, Rect::new(rect.x + prompt_width, rect.y, width - prompt_width, 1))
 }
 
 fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
-    interf::fill(buf, rect, pal.cmdline);
-    let Some(width) = rect.width.checked_sub(1) else { return };
-    interf::put(buf, rect.x + width, rect.y, "↑", pal.cmdline);
     use unicode_segmentation::UnicodeSegmentation;
-    let (prompt, percent) = app.config.cmdline.formatted_prompt(&app.work_dir());
-    let prompt_limit = usize::from(width) * percent / 100;
-    let prompt = if UnicodeWidthStr::width(prompt.as_str()) > prompt_limit {
-        fit_name_cell(&prompt, prompt_limit, true)
-    } else {
-        prompt
-    };
-    interf::put_clip(buf, rect.x, rect.y, width, &prompt, pal.cmdline);
-    let x = rect.x + UnicodeWidthStr::width(prompt.as_str()) as u16;
-    let room = usize::from(rect.x + width - x);
-    if room == 0 {
-        return;
+    interf::fill(buf, rect, pal.cmdline);
+    if rect.width == 0 { return; }
+    let (prompt, field) = command_field(app, rect);
+    let mut x = rect.x;
+    for span in prompt {
+        let cells = span.width() as u16;
+        interf::put_clip(buf, x, rect.y, cells, &span.content, pal.cmdline.patch(span.style));
+        x += cells;
     }
-
+    interf::put(buf, rect.right() - 1, rect.y, "↑", pal.cmdline);
+    let x = field.x;
+    let room = usize::from(field.width);
+    if room == 0 { return; }
     let edit = &app.cmdline;
-    let mut cursor = 0;
-    let mut caret_byte = edit.text.len();
-    let mut caret_width = 1;
-    for (byte, glyph) in edit.text.grapheme_indices(true) {
-        let next = cursor + glyph.chars().count();
-        if edit.cursor < next {
-            caret_byte = byte;
-            caret_width = UnicodeWidthStr::width(glyph).max(1);
-            break;
-        }
-        cursor = next;
-    }
-
-    let mut first_byte = caret_byte;
-    let mut first_char = cursor;
-    let mut used = caret_width;
-    for (byte, glyph) in edit.text[..caret_byte].grapheme_indices(true).rev() {
-        used += UnicodeWidthStr::width(glyph);
-        if used > room {
-            break;
-        }
-        first_byte = byte;
-        first_char -= glyph.chars().count();
-    }
+    let (first_byte, first_char) = edit.visible_start(room);
     let selected = edit.selection();
     let mut column = 0;
     let mut index = first_char;
@@ -604,7 +693,7 @@ fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
         index = next;
         column += cells;
     }
-    if caret_byte == edit.text.len() && column < room {
+    if edit.cursor == index && column < room {
         interf::put(buf, x + column as u16, rect.y, " ", pal.cmdline_sel);
     }
 }
@@ -626,7 +715,11 @@ fn draw_keybar(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     };
     let mut labels = group_labels(area, app.group);
     use crate::keys::KeyGroup;
-    let auxiliary_viewer = app.active_side().auxiliary.viewer();
+    let auxiliary = &app.active_side().auxiliary;
+    let auxiliary_viewer = auxiliary.viewer().filter(|_| {
+        let height = layout(app, buf.area).panel(app.active).map_or(0, |r| r.height);
+        auxiliary.viewer_rows(height) > 0
+    });
     let no_preview = matches!(area, KeyArea::Info | KeyArea::Quick) && auxiliary_viewer.is_none();
     if no_preview {
         match app.group {
@@ -653,10 +746,13 @@ fn draw_keybar(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
             if v.hex {
                 labels[1] = crate::lang::msg("MViewF4Dump");
                 labels[3] = crate::lang::msg("MViewF4Text");
-            } else if v.wrap {
-                labels[1] = crate::lang::msg("MViewF2Unwrap");
+            } else {
+                labels[1] = crate::lang::msg(if v.wrap { "MViewF2Unwrap" } else { "MViewF2" });
+                labels[3] = crate::lang::msg("MViewF4");
             }
             labels[7] = v.encoding.toggle().label().to_string();
+        } else if app.group == KeyGroup::Shift {
+            labels[1] = if v.hex { String::new() } else { crate::lang::msg("MViewShiftF2") };
         }
     }
     app.config.keybar_labels.apply(area, app.group, &mut labels);
@@ -1122,17 +1218,8 @@ fn focus_len(form: &Form) -> usize {
 }
 
 fn draw_message(msg: &Message, area: Rect, buf: &mut Buffer, pal: &Palette) {
-    let width = msg
-        .lines
-        .iter()
-        .map(|l| UnicodeWidthStr::width(l.as_str()))
-        .max()
-        .unwrap_or(20)
-        .max(msg.title.len()) as u16
-        + 4;
-    let width = width.clamp(24, area.width.saturating_sub(2));
-    let height = (msg.lines.len() as u16 + 4).min(area.height.saturating_sub(1));
-    let rect = interf::center(area, width, height);
+    let (rect, buttons) = msg.layout(area);
+    if rect.width < 4 || rect.height < 3 { return; }
     let bg = if msg.warn { pal.warn } else { pal.dialog };
     let hot = if msg.warn {
         pal.warn_hot
@@ -1157,11 +1244,7 @@ fn draw_message(msg: &Message, area: Rect, buf: &mut Buffer, pal: &Palette) {
             hot,
         );
     }
-    let y = rect.y + rect.height - 2;
-    let labels: Vec<String> = msg.buttons.iter().map(|b| format!(" {b} ")).collect();
-    let total: u16 = labels.iter().map(|s| s.len() as u16 + 2).sum();
-    let mut x = rect.x + rect.width.saturating_sub(total) / 2;
-    for (i, label) in labels.iter().enumerate() {
+    for (i, bounds) in buttons {
         let selected = i == msg.button;
         let style = if msg.warn {
             if selected {
@@ -1185,11 +1268,8 @@ fn draw_message(msg: &Message, area: Rect, buf: &mut Buffer, pal: &Palette) {
         } else {
             pal.dialog_btn_hot
         };
-        interf::put(buf, x, y, "[", style);
-        x += 1;
-        x = interf::put_hotkey(buf, x, y, 30, label, style, hstyle);
-        interf::put(buf, x, y, "]", style);
-        x += 2;
+        let label = format!("[ {} ]", msg.buttons[i]);
+        interf::put_hotkey(buf, bounds.x, bounds.y, bounds.width, &label, style, hstyle);
     }
 }
 

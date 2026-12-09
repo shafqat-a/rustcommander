@@ -406,3 +406,82 @@ fn list_outside_clicks_obey_settings_and_apply_the_selected_folder_history_entry
         assert_eq!(crate::state::fs_dir(&app.left.files), Some(next));
     });
 }
+
+#[test]
+fn header_navigation_ignores_modified_arrows_and_tabs_and_wraps_plain_keys() {
+    fixture(|app| {
+        key(app, BaseKey::F(9));
+        let current = |app: &App| match app.modal.last() {
+            Some(Modal::Menu(menu)) => menu.current,
+            _ => panic!("shell menu"),
+        };
+        for (base, ctrl, alt, shift) in [
+            (BaseKey::Right, true, false, false),
+            (BaseKey::Left, false, false, true),
+            (BaseKey::Tab, false, true, false),
+            (BaseKey::End, true, false, true),
+        ] {
+            on_input(app, Input::Key(Key {base, ctrl, alt, shift}));
+            assert_eq!(current(app), 0);
+        }
+        key(app, BaseKey::Left);
+        assert_eq!(current(app), 4);
+        key(app, BaseKey::Right);
+        assert_eq!(current(app), 0);
+        key(app, BaseKey::Right);
+        key(app, BaseKey::Tab);
+        assert_eq!(current(app), 4);
+        key(app, BaseKey::Esc);
+        key(app, BaseKey::Tab);
+        key(app, BaseKey::F(9));
+        key(app, BaseKey::Left);
+        key(app, BaseKey::Tab);
+        assert_eq!(current(app), 0);
+    });
+}
+
+#[test]
+fn shell_menu_help_and_video_mode_return_to_the_same_menu_and_command() {
+    fixture(|app| {
+        key(app, BaseKey::F(9));
+        key(app, BaseKey::F(1));
+        assert!(
+            matches!(app.modal.last(), Some(Modal::Help(help)) if help.current().title() == "Menus")
+        );
+        key(app, BaseKey::Esc);
+        for (index, topic) in [
+            "Left and right menus",
+            "Files menu",
+            "Commands menu",
+            "Options menu",
+            "Left and right menus",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            key(app, BaseKey::Down);
+            key(app, BaseKey::F(1));
+            assert!(
+                matches!(app.modal.last(), Some(Modal::Help(help)) if help.current().title() == topic)
+            );
+            key(app, BaseKey::Esc);
+            on_input(
+                app,
+                Input::Key(Key {
+                    base: BaseKey::F(9),
+                    alt: true,
+                    ctrl: false,
+                    shift: false,
+                }),
+            );
+            assert!(render(app).contains("Video mode"));
+            assert!(matches!(app.modal.last(), Some(Modal::Ask(_))));
+            key(app, BaseKey::Esc);
+            assert!(
+                matches!(app.modal.last(), Some(Modal::Menu(menu)) if menu.current == index && menu.submenu_open)
+            );
+            key(app, BaseKey::Esc);
+            key(app, BaseKey::Right);
+        }
+    });
+}

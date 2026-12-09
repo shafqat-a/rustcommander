@@ -86,7 +86,7 @@ pub(crate) fn open(app: &mut App) {
             .replace("{2}", &msg("MCMLTargetIN"))
     };
     d.label(&label);
-    d.edit("", &dest);
+    d.history_edit("", &dest, "Copy", app.config.dialog.edit_history);
     d.separator();
     d.combo(
         &msg("MLinkType"),
@@ -99,6 +99,7 @@ pub(crate) fn open(app: &mut App) {
     crate::tree::destination_buttons(
         &mut d,
         !app.config.tree.turn_off_completely,
+        Some(filter),
         &msg("MCopyDlgLink"),
         &msg("MCopyDlgCancel"),
     );
@@ -126,15 +127,7 @@ pub(crate) fn submit(app: &mut App, result: DialogResult) {
     };
     let kind = result.combos[0];
     app.config.multi_copy = result.checks[0];
-    if app.config.dialog.edit_history && !input.is_empty() {
-        let saved = app
-            .config
-            .live_history_db
-            .as_ref()
-            .and_then(|p| crate::configdb::ConfigDb::open_at(p).ok())
-            .is_some_and(|db| db.save_dialog_history("Copy", input).is_ok());
-        app.config.pending_copy_history = (!saved).then(|| input.clone());
-    }
+    crate::dialog::history::remember_copy(app, input);
     let base = env::current_dir().join(source_directory(app, &first.info));
     let names = crate::mkdir::names(&env::expand_percent(input), app.config.multi_copy);
     if names.is_empty() {

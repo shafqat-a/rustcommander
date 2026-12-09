@@ -18,6 +18,7 @@ pub struct Palette {
     pub panel_title_sel: Style,
     pub panel_col: Style,
     pub panel_total: Style,
+    pub panel_info: Style,
     pub panel_sel_info: Style,
     pub panel_box: Style,
     pub panel_box_sel: Style,
@@ -85,6 +86,7 @@ fn far_default() -> Palette {
         panel_title_sel: s(0, 3),
         panel_col: s(14, 1),
         panel_total: s(11, 1),
+        panel_info: s(14, 1),
         panel_sel_info: s(14, 3),
         panel_box: s(11, 1),
         panel_box_sel: s(15, 1),
@@ -140,6 +142,7 @@ fn black() -> Palette {
     p.panel_total = panel;
     p.panel_cursor = s(0, 7);
     p.panel_cursor_sel = s(14, 7);
+    p.panel_info = s(14, 0);
     p.panel_sel = s(14, 0);
     p.dir = s(15, 0);
     p.exec = s(10, 0);
@@ -173,6 +176,7 @@ fn white() -> Palette {
     p.panel_total = s(0, 15);
     p.panel_cursor = s(15, 1);
     p.panel_cursor_sel = s(14, 1);
+    p.panel_info = s(4, 15);
     p.panel_sel = s(4, 15);
     p.dir = s(1, 15);
     p.exec = s(2, 15);
@@ -246,6 +250,7 @@ pub fn drawn_rows(pal: &Palette) -> Vec<(&'static str, u8, u8)> {
     push("HMenu.Highlight.Selected", pal.hmenu_hot_sel);
     push("Panel.Text", pal.panel);
     push("Panel.Text.Selected", pal.panel_sel);
+    push("Panel.Text.Info", pal.panel_info);
     push("Panel.Cursor", pal.panel_cursor);
     push("Panel.Cursor.Selected", pal.panel_cursor_sel);
     push("Panel.Title", pal.panel_title);

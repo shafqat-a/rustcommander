@@ -3,7 +3,7 @@
 use crate::interf::{hotkey_char, strip_hotkey};
 use crate::keys::{BaseKey, Key};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VItem {
     pub id: String,
     pub label: String,
@@ -26,6 +26,9 @@ impl VItem {
             disabled: false,
             hidden: false,
         }
+    }
+    pub(crate) fn selectable(&self) -> bool {
+        !self.hidden && !self.disabled && !self.separator
     }
     pub fn sep() -> Self {
         Self {
@@ -63,6 +66,7 @@ pub struct VMenu {
     pub modes_insert: bool,
     /// `opt.highlight` Ins. The edit form id stays `opt.highlight.edit` either way.
     pub highlight_insert: bool,
+    pub(crate) command_records: Vec<crate::command_history::Record>,
     pub(crate) filter_editor: Option<Box<crate::filtermenu::FilterEditor>>,
 }
 
@@ -79,6 +83,7 @@ impl VMenu {
             modes_insert: false,
             highlight_insert: false,
             filter_editor: None,
+            command_records: Vec::new(),
         };
         menu.skip_to_enabled(1);
         menu
@@ -131,6 +136,13 @@ impl VMenu {
         if self.filter_editor.is_some() {
             if let Some(cmd) = crate::filtermenu::from_key(key) {
                 return WidgetOut::Done(Done::Filter(cmd));
+            }
+        }
+        if cfg!(target_os = "linux") && self.id == "usermenu" && !key.ctrl && !key.alt {
+            match key.base {
+                BaseKey::Insert if !key.shift => return WidgetOut::Done(Done::UserMenuEdit(true)),
+                BaseKey::F(4) => return WidgetOut::Done(Done::UserMenuEdit(false)),
+                _ => {}
             }
         }
         if self.id == "opt.masks" {
@@ -283,7 +295,7 @@ impl VMenu {
         let Some(item) = self.items.get(self.cursor) else {
             return WidgetOut::Cancel;
         };
-        if item.separator || item.disabled || item.hidden {
+        if !item.selectable() {
             return WidgetOut::Stay;
         }
         WidgetOut::Done(Done::Pick {
@@ -306,7 +318,7 @@ impl VMenu {
                 i = 0;
             }
             let it = &self.items[i as usize];
-            if !it.separator && !it.disabled && !it.hidden {
+            if it.selectable() {
                 self.cursor = i as usize;
                 return;
             }
@@ -320,7 +332,7 @@ impl VMenu {
         if self
             .items
             .get(self.cursor)
-            .map(|i| !i.separator && !i.disabled && !i.hidden)
+            .map(VItem::selectable)
             .unwrap_or(false)
         {
             return;
@@ -638,6 +650,13 @@ impl HMenu {
             mouse.kind,
             MouseKind::Down(MouseButton::Left | MouseButton::Right)
         );
+        if !mouse.ctrl && !mouse.alt && !mouse.shift {
+            match mouse.kind {
+                MouseKind::ScrollLeft => return self.on_key_in_area(Key::plain(BaseKey::Left), area),
+                MouseKind::ScrollRight => return self.on_key_in_area(Key::plain(BaseKey::Right), area),
+                _ => {}
+            }
+        }
         let tracking = matches!(mouse.kind, MouseKind::Moved | MouseKind::Drag(_));
         if mouse.y == area.y && (down || tracking) {
             self.first_visible = 0;
@@ -720,6 +739,12 @@ impl HMenu {
             (true, false, false, BaseKey::PageDown) => BaseKey::End,
             _ => key.base,
         };
+        let plain = !key.ctrl && !key.alt && !key.shift;
+        if (matches!(base, BaseKey::Left | BaseKey::Right | BaseKey::Tab) && !plain)
+            || (matches!(base, BaseKey::Home | BaseKey::End) && (key.alt || key.shift))
+        {
+            return WidgetOut::Stay;
+        }
         match base {
             BaseKey::Esc | BaseKey::F(10) if !key.ctrl => {
                 if !self.submenu_open {
@@ -1077,40 +1102,6 @@ impl Form {
     fn toggle_focused(&mut self) {
         if let Some(Field::Check { value, disabled: false, .. }) = self.focused_edit_mut() {
             *value = !*value;
-            self.sync_viewer_save_codepage();
-        }
-    }
-
-    /// Checked SavePos forces SaveCodepage on and disables it.
-    fn sync_viewer_save_codepage(&mut self) {
-        if self.id != "opt.viewer" {
-            return;
-        }
-        let save_pos_label = crate::lang::msg("MViewConfigSavePos");
-        let save_cp_label = crate::lang::msg("MViewConfigSaveCodepage");
-        let save_pos = self.fields.iter().find_map(|field| match field {
-            Field::Check { label, value, .. } if label == &save_pos_label => Some(*value),
-            _ => None,
-        });
-        let Some(save_pos) = save_pos else {
-            return;
-        };
-        for field in &mut self.fields {
-            if let Field::Check {
-                label,
-                value,
-                disabled,
-            } = field
-            {
-                if label == &save_cp_label {
-                    if save_pos {
-                        *value = true;
-                        *disabled = true;
-                    } else {
-                        *disabled = false;
-                    }
-                }
-            }
         }
     }
 
@@ -1191,6 +1182,34 @@ pub struct Message {
 }
 
 impl Message {
+    pub(crate) fn layout(&self, area: ratatui::layout::Rect) -> (ratatui::layout::Rect, Vec<(usize, ratatui::layout::Rect)>) {
+        use ratatui::layout::Rect;
+        use unicode_width::UnicodeWidthStr;
+        let widths: Vec<_> = self.buttons.iter().map(|label| strip_hotkey(label).width() + 4).collect();
+        let total = widths.iter().sum::<usize>() + widths.len().saturating_sub(1);
+        let content = self.lines.iter().map(|s| s.width()).chain([self.title.width(), total]).max().unwrap_or(0);
+        let width = (content + 4).max(24).min(usize::from(area.width.saturating_sub(2))) as u16;
+        let height = (self.lines.len() + 4).min(usize::from(area.height.saturating_sub(1))) as u16;
+        let frame = crate::interf::center(area, width, height);
+        let mut buttons = Vec::new();
+        if width < 4 || height < 3 { return (frame, buttons); }
+        let room = usize::from(width - 2);
+        let mut first = 0;
+        let mut used = widths.iter().take(self.button + 1).map(|w| w + 1).sum::<usize>().saturating_sub(1);
+        while used > room && first < self.button && first < widths.len() {
+            used = used.saturating_sub(widths[first] + 1);
+            first += 1;
+        }
+        let mut x = frame.x + 1 + (room.saturating_sub(total) / 2) as u16;
+        for (index, width) in widths.into_iter().enumerate().skip(first) {
+            if x >= frame.right() - 1 { break; }
+            let width = width.min(usize::from(frame.right() - 1 - x)) as u16;
+            buttons.push((index, Rect::new(x, frame.bottom() - 2, width, 1)));
+            x = x.saturating_add(width).saturating_add(1);
+        }
+        (frame, buttons)
+    }
+
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
         match key.base {
             BaseKey::Esc if !key.ctrl => WidgetOut::Cancel,
@@ -1260,6 +1279,7 @@ impl Modal {
 #[derive(Clone, Debug)]
 pub enum WidgetOut {
     Stay,
+    Rejected { title: String, message: String },
     Command(crate::dialog::DialogCommand),
     Cancel,
     Done(Done),
@@ -1299,6 +1319,7 @@ pub enum HistoryPathAction {
 
 #[derive(Clone, Debug)]
 pub enum Done {
+    UserMenuEdit(bool),
     HistoryPath(HistoryPathAction, usize),
     HistoryDraft(String),
     Dialog(crate::dialog::DialogResult),

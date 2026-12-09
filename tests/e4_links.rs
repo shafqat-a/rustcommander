@@ -569,3 +569,25 @@ fn nested_destination_symlink_is_a_skippable_error_and_its_target_is_untouched()
         elsewhere
     );
 }
+
+#[test]
+fn link_filter_button_opens_copy_filters_without_losing_the_destination_draft() {
+    use rustcommander::filefilterparams::{FilterArea, FFF_EXCLUDE};
+    let mut f = Fixture::new();
+    f.app.config.auto_save = false;
+    f.open("dir");
+    f.paste("draft destination");
+    let alt = |app: &mut App, c| on_input(app, Input::Key(Key {
+        base: BaseKey::Char(c), alt: true, ctrl: false, shift: false,
+    }));
+    alt(&mut f.app, 'e');
+    assert!(matches!(f.app.modal.last(), Some(Modal::Dialog(_))));
+    alt(&mut f.app, 'u');
+    alt(&mut f.app, 'e');
+    assert!(matches!(f.app.modal.last(), Some(Modal::List(_))));
+    f.key(BaseKey::Home);
+    f.key(BaseKey::Char('-'));
+    f.key(BaseKey::Enter);
+    assert_eq!(f.defaults().0, "draft destination");
+    assert_eq!(f.app.config.panel_filters.folders.flags(FilterArea::Copy), FFF_EXCLUDE);
+}
