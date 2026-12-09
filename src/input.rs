@@ -91,6 +91,9 @@ fn on_key(app: &mut App, key: Key) {
             .unwrap_or(WidgetOut::Stay);
         match out {
             WidgetOut::Stay => {}
+            WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {
+                crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
+            }
             WidgetOut::Cancel => {
                 if matches!(app.modal.last(), Some(Modal::Ask(ask)) if ask.id == "mkdir.error") {
                     app.modal.pop();
@@ -896,6 +899,9 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         };
         match outcome {
             WidgetOut::Stay => {}
+            WidgetOut::Command(crate::dialog::DialogCommand::ChooseFolder) => {
+                crate::tree::open_picker(app, crate::tree::PickerRoot::Active);
+            }
             WidgetOut::Cancel => {
                 app.modal.pop();
             }

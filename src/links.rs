@@ -95,7 +95,12 @@ pub(crate) fn open(app: &mut App) {
     d.checkbox(&msg("MCopyMultiActions"), app.config.multi_copy);
     let filter = d.checkbox(&msg("MCopyUseFilter"), false);
     d.set_disabled(filter, items.len() == 1 && !first.is_dir);
-    d.ok_cancel_with(&msg("MCopyDlgLink"), &msg("MCopyDlgCancel"));
+    crate::tree::destination_buttons(
+        &mut d,
+        !app.config.tree.turn_off_completely,
+        &msg("MCopyDlgLink"),
+        &msg("MCopyDlgCancel"),
+    );
     app.modal.push(Modal::Dialog(d.build()));
 }
 fn source_directory(app: &App, first: &FileInfo) -> PathBuf {

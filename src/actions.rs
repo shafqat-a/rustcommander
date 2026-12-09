@@ -537,7 +537,10 @@ fn materialize(entry: &Entry) -> Option<PathBuf> {
 }
 
 pub fn transfer_dialog(app: &mut App, moving: bool) {
-    if app.active_side().view == PanelView::Tree || app.left.files.is_provider() || app.right.files.is_provider() {
+    if app.active_side().view == PanelView::Tree
+        || app.left.files.is_provider()
+        || app.right.files.is_provider()
+    {
         return;
     }
     let targets = app.active_side_mut().files.job_targets();
@@ -560,31 +563,17 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
             targets.len()
         )
     };
-    app.modal.push(Modal::Form(Form {
-        id: id.into(),
-        title: title.into(),
-        warn: false,
-        width: 60,
-        fields: vec![
-            Field::Label(prompt),
-            edit_field(dest),
-            Field::Check {
-                label: "Follow &symbolic links".into(),
-                value: false,
-                disabled: false,
-            },
-        ],
-        buttons: vec![
-            Button {
-                label: if moving { "&Move" } else { "&Copy" }.into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = crate::dialog::DialogBuilder::new(id, title, 60);
+    dialog.label(&prompt.replace('&', "&&"));
+    dialog.edit("", &dest);
+    dialog.checkbox("Follow &symbolic links", false);
+    crate::tree::destination_buttons(
+        &mut dialog,
+        !app.config.tree.turn_off_completely,
+        if moving { "&Move" } else { "&Copy" },
+        "&Cancel",
+    );
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn delete_dialog(app: &mut App, wipe: bool) {
@@ -1331,6 +1320,9 @@ fn finish_quit(app: &mut App) {
 
 pub fn on_done(app: &mut App, done: Done) {
     match done {
+        Done::Dialog(result) if matches!(result.id.as_str(), "copy" | "move") => {
+            on_form(app, &result.id, &result.texts, &result.checks, &[])
+        }
         Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
         Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
         Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),

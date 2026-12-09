@@ -84,17 +84,17 @@ fn folder_picker_changes_only_on_accept_and_writes_copy_destination() {
     assert_eq!(app.modal.len(), 2);
     key(&mut app, BaseKey::Down);
     key(&mut app, BaseKey::Enter);
-    let Some(Modal::Form(form)) = app.modal.last() else {
+    let Some(Modal::Dialog(form)) = app.modal.last() else {
         panic!("missing copy dialog")
     };
-    assert_eq!(Path::new(&form.edits()[0]), right.0.join("alpha"));
+    assert_eq!(Path::new(form.first_edit_text().unwrap()), right.0.join("alpha"));
     f10(&mut app, false, true);
     key(&mut app, BaseKey::Down);
     key(&mut app, BaseKey::Enter);
-    let Some(Modal::Form(form)) = app.modal.last() else {
+    let Some(Modal::Dialog(form)) = app.modal.last() else {
         panic!("missing copy dialog")
     };
-    assert_eq!(Path::new(&form.edits()[0]), right.0.join("alpha/nested"));
+    assert_eq!(Path::new(form.first_edit_text().unwrap()), right.0.join("alpha/nested"));
     key(&mut app, BaseKey::Esc);
     f10(&mut app, true, false);
     key(&mut app, BaseKey::Down);
@@ -339,20 +339,15 @@ fn missing_free_root_keeps_transfer_form_and_its_destination() {
     app.refresh_both();
     app.left.files.position_on("item");
     key(&mut app, BaseKey::F(5));
-    let Some(Modal::Form(form)) = app.modal.last_mut() else {
+    let Some(Modal::Dialog(form)) = app.modal.last_mut() else {
         panic!("missing transfer form")
     };
-    let field = form
-        .fields
-        .iter_mut()
-        .find(|f| matches!(f, Field::Edit { .. }))
-        .unwrap();
-    *field = crate::widgets::edit_field("missing-directory");
+    form.replace_first_edit("missing-directory");
     f10(&mut app, false, true);
-    let Some(Modal::Form(form)) = app.modal.last() else {
+    let Some(Modal::Dialog(form)) = app.modal.last() else {
         panic!("form replaced")
     };
-    assert_eq!(form.edits()[0], "missing-directory");
+    assert_eq!(form.first_edit_text().unwrap(), "missing-directory");
     assert!(app.job.is_none());
 }
 
@@ -734,17 +729,10 @@ fn file_panel_mutations_update_open_tree_and_its_saved_cache() {
 
     app.left.files.position_on("new");
     key(&mut app, BaseKey::F(6));
-    let Some(Modal::Form(form)) = app.modal.last_mut() else {
-        panic!("missing F6 form")
+    let Some(Modal::Dialog(dialog)) = app.modal.last_mut() else {
+        panic!("missing F6 dialog")
     };
-    let Some(Field::Edit { value, .. }) = form
-        .fields
-        .iter_mut()
-        .find(|f| matches!(f, Field::Edit { .. }))
-    else {
-        unreachable!()
-    };
-    *value = left.0.join("renamed").to_str().unwrap().into();
+    dialog.replace_first_edit(left.0.join("renamed").to_str().unwrap());
     key(&mut app, BaseKey::Enter);
     while app.job.is_some() {
         let done = crate::jobs::step(&mut app);

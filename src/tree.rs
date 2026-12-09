@@ -8,7 +8,7 @@ use crate::filelist::Place;
 use crate::keys::{BaseKey, Key};
 use crate::platform::{fs, path};
 use crate::state::{App, PanelView, SideId};
-use crate::widgets::{Field, Modal};
+use crate::widgets::Modal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -633,30 +633,58 @@ pub(crate) fn open_picker(app: &mut App, mode: PickerRoot) {
     app.modal.push(Modal::Folder(picker));
 }
 
+pub(crate) fn destination_buttons(
+    dialog: &mut crate::dialog::DialogBuilder,
+    tree_enabled: bool,
+    accept: &str,
+    cancel: &str,
+) {
+    use crate::dialog::{ButtonRole, DialogCommand};
+    dialog.separator();
+    let ok = dialog.button(accept, ButtonRole::Accept);
+    dialog.set_default(ok);
+    if tree_enabled {
+        dialog.button(
+            &crate::lang::msg("MCopyDlgTree"),
+            ButtonRole::Command(DialogCommand::ChooseFolder),
+        );
+    }
+    dialog.button(cancel, ButtonRole::Cancel);
+}
+
+fn destination(dialog: &crate::dialog::Dialog) -> Option<(&str, bool)> {
+    if !matches!(dialog.id.as_str(), "link" | "copy" | "move") {
+        return None;
+    }
+    Some((
+        dialog.first_edit_text()?,
+        dialog.id == "link" && dialog.checks().first() == Some(&true),
+    ))
+}
+
 pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
-    if matches!(app.modal.last(),Some(Modal::Form(f)) if f.id=="copy"||f.id=="move")
-        && key.base == BaseKey::F(10)
+    if !app.config.tree.turn_off_completely
         && !key.ctrl
+        && !(key.alt && key.shift)
+        && key.base == BaseKey::F(10)
     {
-        let mode = if key.shift {
-            let Some(Modal::Form(form)) = app.modal.last() else {
-                return false;
+        if let Some((text, multi)) = app.modal.last().and_then(|modal| match modal {
+            Modal::Dialog(d) => destination(d),
+            _ => None,
+        }) {
+            let mode = if key.shift {
+                let Some(first) = crate::mkdir::names(text, multi).pop_front() else {
+                    return true;
+                };
+                PickerRoot::Free(path::parse_user(&app.work_dir(), &first))
+            } else if key.alt {
+                PickerRoot::Passive
+            } else {
+                PickerRoot::Active
             };
-            let text = form.edits().into_iter().next().unwrap_or_default();
-            let Some(base) = panel_dir(app, app.active) else {
-                return true;
-            };
-            if text.trim().is_empty() {
-                return true;
-            }
-            PickerRoot::Free(path::parse_user(&base, &text))
-        } else if key.alt {
-            PickerRoot::Passive
-        } else {
-            PickerRoot::Active
-        };
-        open_picker(app, mode);
-        return true;
+            open_picker(app, mode);
+            return true;
+        }
     }
     let Some(Modal::Folder(picker)) = app.modal.last_mut() else {
         return false;
@@ -673,17 +701,16 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
         (false, false, false, Enter) => {
             if let Some(path) = picker.tree.chosen(height) {
                 app.modal.pop();
-                if let Some(Modal::Form(f)) = app.modal.last_mut() {
-                    if let Some(field) = f
-                        .fields
-                        .iter_mut()
-                        .find(|f| matches!(f, Field::Edit { .. }))
-                    {
-                        *field = crate::widgets::edit_field(format!(
-                            "{}{sep}",
-                            path::display(&path).trim_end_matches(std::path::MAIN_SEPARATOR),
-                            sep = std::path::MAIN_SEPARATOR
-                        ));
+                if let Some(Modal::Dialog(dialog)) = app.modal.last_mut() {
+                    if let Some((old, multi)) = destination(dialog) {
+                        let mut chosen = path::append_with_slash(&path::display(&path));
+                        if multi && chosen.contains([',', ';']) {
+                            chosen = format!("\"{chosen}\"");
+                        }
+                        if multi && !old.is_empty() {
+                            chosen = format!("{old};{chosen}");
+                        }
+                        dialog.replace_first_edit(&chosen);
                     }
                 } else {
                     crate::actions::open_on_side(app, app.active, path);

@@ -1062,6 +1062,7 @@ impl Modal {
 #[derive(Clone, Debug)]
 pub enum WidgetOut {
     Stay,
+    Command(crate::dialog::DialogCommand),
     Cancel,
     Done(Done),
 }

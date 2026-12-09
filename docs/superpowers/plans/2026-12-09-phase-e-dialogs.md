@@ -41,4 +41,11 @@ A file selection defaults to a hard link. Directory-only selections default to a
 
 The Linux backend creates hard-linked file entries and absolute symbolic links. Hard linking a directory builds directories containing hard links to the source files. A symbolic directory in this traversal remains a link. Linux represents automatic, file and directory symbolic links with the same link type. Junctions report the unavailable reparse-point operation before creating parent paths. Existing destinations, including dangling symlinks, remain intact. A failure stops the batch, keeps completed objects, and leaves unfinished source rows marked. Each real directory created on the way updates open and persisted folder trees, including changes made before a later failure.
 
-Run `cargo test --offline --test e4_links` for the menu command, Alt+F6, source selection, panel defaults, link kinds, multiple destinations, filters, partial completion and destination checks. The full ShellCopy, MkHardLink and MkSymLink rows remain open. Reparse-point and volume-mount operations, interactive overwrite/retry, tree and filter buttons inside the link dialog, and background progress for folder operations require further work.
+Run `cargo test --offline --test e4_links` for the menu command, Alt+F6, source selection, panel defaults, link kinds, multiple destinations, filters, partial completion and destination checks. The full ShellCopy, MkHardLink and MkSymLink rows remain open. Reparse-point and volume-mount operations, interactive overwrite/retry, the filter button inside the link dialog, and background progress for folder operations require further work.
+
+
+## E4 destination folder picker
+
+F5, F6 and Alt+F6 display the F10-Tree button when folder trees are enabled. F10 opens the active tree, Alt+F10 opens the passive tree (or the active tree when the passive panel is hidden), and Shift+F10 opens the directory in the destination edit. With multiple link destinations, Shift+F10 uses the first nonempty quoted token. Selecting a directory appends a trailing separator and refocuses the destination. Multiple-destination mode appends the choice after a semicolon and quotes a directory containing a comma or semicolon. Cancelling the picker preserves the draft.
+
+The destination controls dispatch the same picker on a button click, mnemonic or function key. Copy and move submit through their existing transfer path. The behavior follows `old/far/copy.cpp:422–446,506–569`. The folder picker and its cache use the Phase D4 implementation.

@@ -327,3 +327,101 @@ fn newly_created_real_directories_update_open_and_saved_tree_after_partial_link_
     }
     assert!(!text.contains("/more/link"));
 }
+
+#[test]
+fn link_picker_active_passive_free_cancel_and_multiple_names() {
+    let mut f = Fixture::new();
+    f.app.config.tree.turn_off_completely = false;
+    fs::create_dir(&f.right.join("picked; dir")).unwrap();
+    f.open("b");
+    f.paste("untouched");
+    f.key(BaseKey::F(10));
+    let Some(Modal::Folder(p)) = f.app.modal.last() else {
+        panic!("active picker")
+    };
+    assert_eq!(p.tree.current().unwrap().path, f.left);
+    f.key(BaseKey::F(10));
+    assert_eq!(f.defaults().0, "untouched");
+    let modkey = |app: &mut App, alt, shift| {
+        on_input(
+            app,
+            Input::Key(Key {
+                base: BaseKey::F(10),
+                ctrl: false,
+                alt,
+                shift,
+            }),
+        )
+    };
+    modkey(&mut f.app, true, false);
+    f.key(BaseKey::Down);
+    f.key(BaseKey::Enter);
+    let chosen = f.right.join("picked; dir");
+    assert_eq!(f.defaults().0, format!("{}/", chosen.display()));
+    let dest = format!("\"{}/\";earlier", chosen.display());
+    on_input(
+        &mut f.app,
+        Input::Key(Key {
+            base: BaseKey::Char('a'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+        }),
+    );
+    f.paste(&dest);
+    on_input(
+        &mut f.app,
+        Input::Key(Key {
+            base: BaseKey::Char('m'),
+            ctrl: false,
+            alt: true,
+            shift: false,
+        }),
+    );
+    modkey(&mut f.app, false, true);
+    let Some(Modal::Folder(p)) = f.app.modal.last() else {
+        panic!("free picker")
+    };
+    assert_eq!(p.tree.current().unwrap().path, chosen);
+    f.key(BaseKey::Enter);
+    assert_eq!(f.defaults().0, format!("{dest};\"{}/\"", chosen.display()));
+    f.key(BaseKey::Esc);
+    assert!(f.app.modal.is_empty());
+    assert!(!chosen.join("b").exists());
+}
+
+#[test]
+fn tree_button_opens_copy_and_link_pickers_and_is_hidden_when_disabled() {
+    let mut f = Fixture::new();
+    for (action, enabled) in [
+        ("copy", false),
+        ("link", false),
+        ("copy", true),
+        ("link", true),
+    ] {
+        f.app.left.files.position_on("b");
+        f.app.config.tree.turn_off_completely = !enabled;
+        actions::run_menu(&mut f.app, action);
+        let Some(Modal::Dialog(d)) = f.app.modal.last() else {
+            panic!("expected button dialog")
+        };
+        assert_eq!(d.items().any(|(_, i)| i.label == "F10-&Tree"), enabled);
+        if enabled {
+            on_input(
+                &mut f.app,
+                Input::Key(Key {
+                    base: BaseKey::Char('t'),
+                    alt: true,
+                    ctrl: false,
+                    shift: false,
+                }),
+            );
+            assert!(matches!(f.app.modal.last(), Some(Modal::Folder(_))));
+            f.key(BaseKey::F(10));
+            assert!(matches!(f.app.modal.last(), Some(Modal::Dialog(_))));
+        }
+        f.key(BaseKey::Esc);
+        assert!(f.app.modal.is_empty());
+        assert!(f.app.job.is_none());
+    }
+}

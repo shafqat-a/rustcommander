@@ -78,6 +78,23 @@ impl Choice {
 }
 
 impl Dialog {
+    pub(crate) fn first_edit_text(&self) -> Option<&str> {
+        self.items.iter().find_map(|item| match &item.control {
+            Control::Edit(edit) => Some(edit.text.as_str()),
+            _ => None,
+        })
+    }
+    pub(crate) fn replace_first_edit(&mut self, text: &str) {
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if let Control::Edit(edit) = &mut item.control {
+                edit.clear();
+                edit.insert(text);
+                self.focused = Some(ItemId(index));
+                break;
+            }
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.clear_mouse_capture();
         let Some(ItemId(i)) = self.focused else {

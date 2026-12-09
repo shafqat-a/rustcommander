@@ -15,6 +15,12 @@ pub struct ItemId(usize);
 pub enum ButtonRole {
     Accept,
     Cancel,
+    Command(DialogCommand),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogCommand {
+    ChooseFolder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +227,9 @@ impl Dialog {
     fn close(&self, id: ItemId) -> WidgetOut {
         if !self.enabled(id) {
             return WidgetOut::Stay;
+        }
+        if let Control::Button(ButtonRole::Command(command)) = self.items[id.0].control {
+            return WidgetOut::Command(command);
         }
         if self.items[id.0].control == Control::Button(ButtonRole::Cancel) {
             WidgetOut::Cancel
