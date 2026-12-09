@@ -58,8 +58,8 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
             println!("Press Enter to return");
             let _ = io::stdout().flush();
             wait_enter();
-            console::resume();
-            let _ = ui.clear();
+            console::resume()?;
+            ui.clear()?;
         }
         rustcommander::auxpanel::refresh(app);
         let scanning = rustcommander::auxpanel::advance(app);

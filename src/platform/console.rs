@@ -21,14 +21,34 @@ use crate::keys::{BaseKey, Input, Key, MouseButton, MouseKind};
 pub type Ui = Terminal<CrosstermBackend<Stdout>>;
 
 pub fn enter() -> io::Result<Ui> {
+    resume()?;
+    set_title("rustcommander");
+    Terminal::new(CrosstermBackend::new(stdout())).inspect_err(|_| leave())
+}
+
+pub fn leave() {
+    suspend();
+}
+
+/// Return the terminal to its caller before starting a foreground command.
+pub fn suspend() {
+    let mut out = stdout();
+    // Legacy consoles can reject the optional keyboard protocol. The remaining
+    // modes still need to be restored on those consoles.
+    let _ = execute!(out, PopKeyboardEnhancementFlags);
+    let _ = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
+    let _ = disable_raw_mode();
+    let _ = out.flush();
+}
+
+pub fn resume() -> io::Result<()> {
     enable_raw_mode()?;
     let mut out = stdout();
-    execute!(
-        out,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste
-    )?;
+    if let Err(err) = execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste) {
+        let _ = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        return Err(err);
+    }
     let _ = execute!(
         out,
         PushKeyboardEnhancementFlags(
@@ -37,36 +57,7 @@ pub fn enter() -> io::Result<Ui> {
                 | KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
         ),
     );
-    set_title("rustcommander");
-    let backend = CrosstermBackend::new(out);
-    Terminal::new(backend)
-}
-
-pub fn leave() {
-    let mut out = stdout();
-    let _ = execute!(
-        out,
-        PopKeyboardEnhancementFlags,
-        DisableBracketedPaste,
-        DisableMouseCapture,
-        LeaveAlternateScreen,
-    );
-    let _ = disable_raw_mode();
-    let _ = out.flush();
-}
-
-pub fn suspend() {
-    let mut out = stdout();
-    let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen);
-    let _ = disable_raw_mode();
-    let _ = out.flush();
-}
-
-pub fn resume() {
-    let _ = enable_raw_mode();
-    let mut out = stdout();
-    let _ = execute!(out, EnterAlternateScreen, EnableMouseCapture);
-    let _ = out.flush();
+    Ok(())
 }
 
 pub fn set_title(title: &str) {
