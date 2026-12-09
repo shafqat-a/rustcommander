@@ -1001,18 +1001,7 @@ impl FileList {
     }
 
     pub fn move_by(&mut self, delta: isize) {
-        if self.view.is_empty() {
-            return;
-        }
-        let n = self.view.len() as isize;
-        let mut c = self.cursor as isize + delta;
-        if c < 0 {
-            c = 0;
-        }
-        if c >= n {
-            c = n - 1;
-        }
-        self.cursor = c as usize;
+        self.cursor = self.cursor.saturating_add_signed(delta).min(self.view.len().saturating_sub(1));
     }
 
     pub fn end_shift_selection(&mut self) {
@@ -1067,19 +1056,22 @@ impl FileList {
     }
 
     pub fn ensure_visible(&mut self, rows: usize) {
+        self.clamp_cursor();
         if rows == 0 {
             return;
         }
-        if self.cursor < self.scroll {
-            self.scroll = self.cursor;
-        } else if self.cursor >= self.scroll + rows {
+        self.scroll = self.scroll.min(self.view.len().saturating_sub(rows));
+        if self.cursor >= self.scroll.saturating_add(rows) {
             self.scroll = self.cursor + 1 - rows;
         }
     }
 
     pub fn page(&mut self, rows: usize, down: bool) {
-        let step = rows.max(1) as isize;
-        self.move_by(if down { step } else { -step });
+        let step = isize::try_from(rows.saturating_sub(1)).unwrap_or(isize::MAX);
+        let delta = if down { step } else { -step };
+        self.scroll = self.scroll.saturating_add_signed(delta);
+        self.move_by(delta);
+        self.ensure_visible(rows);
     }
 
     pub fn toggle_select(&mut self, _select_folders: bool) -> bool {
@@ -1852,6 +1844,26 @@ mod tests {
         assert_eq!(selected, ["a.log", "a.txt"]);
         crate::input::on_input(&mut app, Input::Key(chord('-', false, true)));
         assert_eq!(app.left.files.real_selected_count(), 0);
+    }
+
+    #[test]
+    fn page_position_repairs_stale_cursor_and_empty_views() {
+        let scratch = Scratch::new("page_position");
+        for name in ["aa", "bb", "cc"] {
+            fs::write_bytes(&scratch.0.join(name), b"x").unwrap();
+        }
+        let mut list = FileList::open(Place::Dir(scratch.0.clone()), ListOpt::default(), 3);
+        list.cursor = usize::MAX;
+        list.scroll = usize::MAX;
+        list.ensure_visible(2);
+        assert_eq!((list.cursor, list.scroll), (3, 2));
+        list.move_by(isize::MIN);
+        assert_eq!(list.cursor, 0);
+        list.move_by(isize::MAX);
+        assert_eq!(list.cursor, 3);
+        list.view.clear();
+        list.ensure_visible(2);
+        assert_eq!((list.cursor, list.scroll), (0, 0));
     }
 
     #[test]

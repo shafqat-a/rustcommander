@@ -629,8 +629,8 @@ fn panel_key(app: &mut App, key: Key) {
                 shift_move_panel(app, delta, page.saturating_sub(1), false);
             }
         }
-        (false, false, false, BaseKey::PageUp) => move_panel(app, -(page as isize).max(1), page),
-        (false, false, false, BaseKey::PageDown) => move_panel(app, page.max(1) as isize, page),
+        (false, false, false, BaseKey::PageUp) => page_panel(app, page, false),
+        (false, false, false, BaseKey::PageDown) => page_panel(app, page, true),
         (false, false, false, BaseKey::Home) => {
             if app.cmdline.is_empty() {
                 jump_ends(app, true);
@@ -723,6 +723,17 @@ fn panel_key(app: &mut App, key: Key) {
             insert_command_text(app, &c.to_string());
         }
         _ => {}
+    }
+}
+
+fn page_panel(app: &mut App, rows: usize, down: bool) {
+    if matches!(app.active_side().view, PanelView::Files) {
+        app.fast.clear();
+        let capacity = rows.saturating_mul(panel_stripes(app));
+        app.active_side_mut().files.page(capacity, down);
+    } else {
+        let step = rows.max(1) as isize;
+        move_panel(app, if down { step } else { -step }, rows);
     }
 }
 
@@ -1162,6 +1173,34 @@ pub(crate) fn ensure_file_visible(app: &mut App, side: SideId) {
 mod mode_tests {
     use super::*;
     use crate::platform::{env, fs};
+
+    #[test]
+    fn page_keys_move_both_cursor_and_top_by_a_full_painted_page_less_one() {
+        let dir = fs::TestScratchDir::new();
+        for i in 0..76 { fs::write_bytes(&dir.file(&format!("item{i:02}")), b"x").unwrap(); }
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.cols = 90;
+        app.rows = 15;
+        app.right.visible = false;
+        for mode in [1, 2, 3] {
+            app.left.files.set_view_mode(mode);
+            let capacity = panel_page(&app) * panel_stripes(&app);
+            let step = capacity - 1;
+            app.left.files.cursor = 3;
+            app.left.files.scroll = 1;
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::PageDown)));
+            assert_eq!((app.left.files.cursor, app.left.files.scroll), (3 + step, 1 + step));
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::PageUp)));
+            assert_eq!((app.left.files.cursor, app.left.files.scroll), (3, 1));
+            for _ in 0..14 { on_input(&mut app, Input::Key(Key::plain(BaseKey::PageDown))); }
+            let len = app.left.files.len_view();
+            assert_eq!((app.left.files.cursor, app.left.files.scroll), (len - 1, len - capacity));
+            on_input(&mut app, Input::Resize(90, 20));
+            let larger = panel_page(&app) * panel_stripes(&app);
+            assert_eq!(app.left.files.scroll, len - larger);
+            on_input(&mut app, Input::Resize(90, 15));
+        }
+    }
 
     #[test]
     fn shift_page_uses_all_painted_stripes_and_keeps_cursor_visible() {

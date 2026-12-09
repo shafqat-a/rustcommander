@@ -3143,10 +3143,10 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileList::list_data::clear`
 - [ ] `FileList::ToBegin`
 - [ ] `FileList::ToEnd`
-- [ ] `FileList::MoveCursor`
+- [x] `FileList::MoveCursor`
 - [ ] `FileList::MoveCursorAndShow`
 - [ ] `FileList::Scroll`
-- [ ] `FileList::CorrectPosition`
+- [x] `FileList::CorrectPosition`
 - [ ] `m_IgnorePaths`
 - [ ] `operator`
 - [ ] `compare`
