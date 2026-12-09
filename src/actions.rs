@@ -1334,6 +1334,10 @@ pub fn on_done(app: &mut App, done: Done) {
             app.last_menu = Some(id.clone());
             run_menu(app, &id);
         }
+        Done::HistoryDraft(text) => {
+            app.cmdline.clear();
+            app.cmdline.insert(&text);
+        }
         Done::Pick { menu, item } => on_pick(app, &menu, &item),
         Done::Ask { id, button } => on_ask(app, &id, button),
         Done::Mask { cmd } => mask_group_command(app, cmd),
@@ -1386,6 +1390,7 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         "history.cmd" => {
             app.cmdline.clear();
             app.cmdline.insert(item);
+            execute_cmdline(app);
         }
         "history.folder" | "hotplug" => {
             let path = PathBuf::from(item);

@@ -1739,3 +1739,54 @@ mod screen_switch_tests {
 
 #[cfg(test)]
 mod keybar_tests;
+
+#[cfg(test)]
+mod history_activation_tests {
+    use super::*;
+
+    fn key(app: &mut App, base: BaseKey, ctrl: bool, alt: bool) {
+        on_input(app, Input::Key(Key { base, ctrl, alt, shift: false }));
+    }
+
+    #[test]
+    fn command_history_enter_runs_and_ctrl_enter_restores_literal_draft() {
+        let dir = crate::platform::fs::TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.history_cmd.push("printf 'A&B'".into());
+        for run in [false, true] {
+            key(&mut app, BaseKey::F(8), false, true);
+            let Some(Modal::List(menu)) = app.modal.last() else { panic!("expected command history") };
+            assert_eq!(crate::interf::strip_hotkey(&menu.items[menu.cursor].label), "printf 'A&B'");
+            key(&mut app, BaseKey::Char('b'), false, false);
+            assert!(matches!(app.modal.last(), Some(Modal::List(_))));
+            key(&mut app, BaseKey::Enter, !run, false);
+            if run {
+                let cmd = app.shell.take().unwrap();
+                assert_eq!(cmd.line, "printf 'A&B'");
+                assert_eq!(cmd.cwd, dir.0);
+                assert!(app.cmdline.text.is_empty());
+            } else {
+                assert!(app.shell.is_none());
+                assert_eq!(app.cmdline.text, "printf 'A&B'");
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_on_path_histories_replaces_draft_without_changing_panel_or_screen() {
+        let dir = crate::platform::fs::TestScratchDir::new();
+        let other = crate::platform::fs::TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), other.0.clone());
+        let missing = other.file("missing & file");
+        app.config.history_view.push(missing.clone());
+        app.config.history_folder.push(other.0.clone());
+        for (f, path) in [(11, missing), (12, other.0.clone())] {
+            app.cmdline.insert("old");
+            key(&mut app, BaseKey::F(f), false, true);
+            key(&mut app, BaseKey::Enter, true, false);
+            assert_eq!(app.cmdline.text, path.to_string_lossy());
+            assert_eq!(app.work_dir(), dir.0);
+            assert!(app.screens.is_empty() && app.shell.is_none());
+        }
+    }
+}

@@ -275,29 +275,14 @@ pub fn history_menu(id: &str, title: &str, rows: &[String]) -> VMenu {
     let items = if rows.is_empty() {
         vec![VItem::item("", "(empty)", "").disable(true)]
     } else {
-        rows.iter().map(|r| VItem::item(r, r, "")).collect()
+        rows.iter().map(|name| VItem::item(name, &name.replace('&', "&&"), "")).collect()
     };
     VMenu::new(id, title, items)
 }
 
 pub fn path_menu(id: &str, title: &str, rows: &[std::path::PathBuf]) -> VMenu {
-    let texts: Vec<String> = rows
-        .iter()
-        .map(|p| crate::platform::path::display(p))
-        .collect();
-    let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
-    let _ = refs;
-    let items = if rows.is_empty() {
-        vec![VItem::item("", "(empty)", "").disable(true)]
-    } else {
-        rows.iter()
-            .map(|p| {
-                let d = crate::platform::path::display(p);
-                VItem::item(&d, &d, "")
-            })
-            .collect()
-    };
-    VMenu::new(id, title, items)
+    let names: Vec<_> = rows.iter().map(|path| crate::platform::path::display(path)).collect();
+    history_menu(id, title, &names)
 }
 
 fn panel_screen_name(side: &Side) -> String {

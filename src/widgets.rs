@@ -82,6 +82,18 @@ impl VMenu {
     }
 
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
+        if matches!(self.id.as_str(), "history.cmd" | "history.folder" | "history.view")
+            && key.base == BaseKey::Enter && (key.ctrl || key.alt || key.shift)
+        {
+            if key.ctrl && !key.alt && !key.shift {
+                if let Some(item) = self.items.get(self.cursor).filter(|item| !item.disabled && !item.hidden) {
+                    return WidgetOut::Done(Done::HistoryDraft(item.id.clone()));
+                }
+            }
+            // Other Far modifiers select a different panel, window, or execution mode.
+            // They must not silently execute a command in the foreground.
+            return WidgetOut::Stay;
+        }
         if self.id=="panel.info.sections" && !key.ctrl && !key.alt {
             if let BaseKey::Char(c @ ('+'|'-'|'*'))=key.base {
                 if let Some(item)=self.items.get(self.cursor).filter(|i|!i.disabled) {
@@ -1096,6 +1108,7 @@ pub enum HighlightCmd {
 
 #[derive(Clone, Debug)]
 pub enum Done {
+    HistoryDraft(String),
     Dialog(crate::dialog::DialogResult),
     Filter(crate::filtermenu::Command),
     Pick {
