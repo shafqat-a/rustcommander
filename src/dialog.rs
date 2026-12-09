@@ -293,6 +293,16 @@ impl Dialog {
             (false, false, false, Home) => {
                 self.focused = self.first_focusable();
             }
+            (false, false, false, End | PageDown) => {
+                let popup_open = self.focused.is_some_and(|id| {
+                    matches!(&self.items[id.0].control, Control::Combo(choice) if choice.preview.is_some())
+                });
+                if !popup_open {
+                    if let Some(id) = self.default.filter(|&id| self.enabled(id)) {
+                        self.focused = Some(id);
+                    }
+                }
+            }
             (ctrl, false, false, Enter) => {
                 let focused_button = self
                     .focused

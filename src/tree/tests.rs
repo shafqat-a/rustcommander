@@ -1280,3 +1280,54 @@ fn held_tree_arrow_repeats_and_releasing_over_keybar_stops_it() {
     pointer(&mut app, 4, layout.keybar.unwrap().y, Up(Left));
     assert!(app.left.tree.held_arrow.is_none());
 }
+
+fn rendered_tree_ui(app: &App) -> String {
+    let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    crate::draw::render(app, area, &mut buf);
+    buf.content()
+        .chunks(area.width as usize)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn tree_f1_opens_tree_help_and_returns_to_the_same_directory() {
+    let (_left, right, mut app) = scratch();
+    actions::run_menu(&mut app, "left.tree");
+    key(&mut app, BaseKey::Down);
+    key(&mut app, BaseKey::F(1));
+    assert!(rendered_tree_ui(&app).contains("Tree panel"));
+    key(&mut app, BaseKey::Esc);
+    assert!(app.screens.is_empty());
+    assert_eq!(app.left.tree.current().unwrap().path, right.0.join("alpha"));
+}
+
+#[test]
+fn picker_f1_displays_help_above_a_destination_dialog_and_preserves_the_search() {
+    let (left, right, mut app) = scratch();
+    fs::create_dir(&left.0.join("src")).unwrap();
+    app.refresh_both();
+    app.left.files.position_on("src");
+    key(&mut app, BaseKey::F(5));
+    f10(&mut app, true, false);
+    key(&mut app, BaseKey::Char('b'));
+    key(&mut app, BaseKey::F(1));
+    assert!(rendered_tree_ui(&app).contains("Ctrl+Shift+Enter"));
+    key(&mut app, BaseKey::Up);
+    key(&mut app, BaseKey::F(10));
+    let Some(Modal::Folder(picker)) = app.modal.last() else {
+        panic!("closing help must restore the picker")
+    };
+    assert_eq!(picker.search, "b");
+    assert_eq!(picker.tree.current().unwrap().path, right.0.join("beta"));
+    key(&mut app, BaseKey::Enter);
+    let Some(Modal::Dialog(dialog)) = app.modal.last() else {
+        panic!("missing destination dialog")
+    };
+    assert_eq!(
+        Path::new(dialog.first_edit_text().unwrap()),
+        right.0.join("beta")
+    );
+}

@@ -3,6 +3,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Topic {
     Main,
+    TreePanel,
+    FindFolder,
     InfoPanel,
     QuickView,
     Keys,
@@ -20,6 +22,8 @@ impl Topic {
     pub fn title(self) -> &'static str {
         match self {
             Self::Main => "rustcommander",
+            Self::TreePanel => "Tree panel",
+            Self::FindFolder => "Find folder",
             Self::InfoPanel => "Information panel",
             Self::QuickView => "Quick view panel",
             Self::Keys => "Keys",
@@ -39,6 +43,13 @@ impl Topic {
             Self::Main => MAIN,
             Self::InfoPanel => "Ctrl+F12 chooses information sections. F3 views the opposite directory description and F4 edits it.",
             Self::QuickView => "Browse the opposite file with the viewer keys. + and - change the file. F3 opens the file viewer.",
+            Self::TreePanel => "Use the arrow keys to select a directory. Enter opens it in the other panel.
++ and - move between branches at the same level.
+Ctrl+R rescans the directory tree.",
+            Self::FindFolder => "Type the start of a folder name or use the arrow keys to select it.
+Ctrl+Enter finds the next match. Ctrl+Shift+Enter finds the previous match.
+Enter accepts the folder. Esc cancels.
+F2 or Ctrl+R rescans the tree. F5 toggles the full-screen picker.",
             Self::Keys => KEYS,
             Self::Panels => PANELS,
             Self::Menus => MENUS,
@@ -65,6 +76,8 @@ impl Topic {
             Self::Options,
             Self::InfoPanel,
             Self::QuickView,
+            Self::TreePanel,
+            Self::FindFolder,
         ]
     }
 }

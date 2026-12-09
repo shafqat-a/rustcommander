@@ -494,6 +494,10 @@ pub(crate) fn panel_key(app: &mut App, key: Key, height: usize) -> bool {
     if app.active_side().view != PanelView::Tree || !app.active_side().visible {
         return false;
     }
+    if key == Key::plain(BaseKey::F(1)) {
+        crate::actions::help(app, crate::helptext::Topic::TreePanel);
+        return true;
+    }
     if key == Key::plain(BaseKey::F(4)) {
         crate::actions::run_menu(app, "attr");
         return true;
@@ -985,6 +989,11 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
     use BaseKey::*;
     let height = picker.height(app.rows);
     match (key.ctrl, key.alt, key.shift, key.base) {
+        (false, false, false, F(1)) => {
+            app.modal.push(Modal::Help(crate::helptext::Help::open(
+                crate::helptext::Topic::FindFolder,
+            )));
+        }
         (false, false, false, Esc) if picker.tree.cancel_scan(true) => {
             picker.pending_find = None;
         }

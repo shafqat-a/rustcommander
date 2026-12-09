@@ -157,6 +157,13 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     }
     for modal in &app.modal {
         match modal {
+            Modal::Help(help) => {
+                let height = regions.keybar.map_or(area.height, |bar| bar.y - area.y);
+                draw_help(help, Rect { height, ..area }, buf, &pal);
+                if let Some(bar) = regions.keybar {
+                    draw_keybar(app, bar, buf, &pal);
+                }
+            }
             Modal::Folder(picker) => {
                 let rect = picker.rect(area);
                 interf::fill(buf, rect, pal.dialog);
@@ -563,6 +570,7 @@ fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
 fn draw_keybar(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     interf::fill(buf, rect, pal.key_bg);
     let area = match (app.modal.last(), app.screens.last()) {
+        (Some(Modal::Help(_)), _) => KeyArea::Help,
         (Some(Modal::Folder(_)), _) => KeyArea::FolderTree,
         (_, Some(Screen::Viewer(_))) => KeyArea::Viewer,
         (_, Some(Screen::Editor(_))) => KeyArea::Editor,
@@ -734,7 +742,7 @@ fn draw_help(h: &crate::helptext::Help, area: Rect, buf: &mut Buffer, pal: &Pale
             pal.help_topic
         };
         let label = format!(" {} ", t.title());
-        interf::put(buf, x, area.y + area.height - 2, &label, style);
+        interf::put(buf, x, area.y + area.height.saturating_sub(2), &label, style);
         x += label.len() as u16 + 1;
         if x + 8 > area.x + area.width {
             break;

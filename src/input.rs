@@ -86,6 +86,11 @@ fn on_key(app: &mut App, key: Key) {
         return;
     }
 
+    if matches!(app.modal.last(), Some(Modal::Help(_))) {
+        help_key(app, key);
+        return;
+    }
+
     if key.ctrl && !key.alt && matches!(key.base, BaseKey::Char('c') | BaseKey::Char('C')) {
         if app.job.is_some() {
             cancel_job(app);
@@ -284,7 +289,9 @@ fn editor_key(app: &mut App, key: Key) -> bool {
 }
 
 fn help_scroll(app: &mut App, f: impl FnOnce(&mut crate::helptext::Help)) {
-    if let Some(Screen::Help(help)) = app.screens.last_mut() {
+    if let Some(Modal::Help(help)) = app.modal.last_mut() {
+        f(help);
+    } else if let Some(Screen::Help(help)) = app.screens.last_mut() {
         f(help);
     }
 }
@@ -293,7 +300,14 @@ fn help_key(app: &mut App, key: Key) -> bool {
     let rows = app.rows.saturating_sub(4) as usize;
     match key.base {
         BaseKey::Esc | BaseKey::F(3) | BaseKey::F(10) if !key.ctrl => {
-            app.screens.pop();
+            if matches!(app.modal.last(), Some(Modal::Help(_))) {
+                app.modal.pop();
+                if let Some(Modal::Folder(picker)) = app.modal.last_mut() {
+                    picker.tree.ensure(picker.height(app.rows));
+                }
+            } else {
+                app.screens.pop();
+            }
         }
         BaseKey::Up => help_scroll(app, |help| help.scroll = help.scroll.saturating_sub(1)),
         BaseKey::Down => help_scroll(app, |help| help.scroll += 1),
@@ -935,7 +949,7 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         height: app.rows,
     };
     let regions = draw::layout(app, area);
-    if !app.modal.is_empty() && !matches!(app.modal.last(), Some(Modal::Folder(_))) {
+    if !app.modal.is_empty() && !matches!(app.modal.last(), Some(Modal::Folder(_) | Modal::Help(_))) {
         app.pressed_keybar = None;
         let outcome = match app.modal.last_mut() {
             Some(Modal::Menu(menu)) => menu.on_mouse(mouse, area),
@@ -994,6 +1008,7 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         MouseKind::Drag(_) if app.pressed_keybar.is_some() => return,
         _ => {}
     }
+    if matches!(app.modal.last(), Some(Modal::Help(_))) { return; }
     if crate::tree::picker_mouse(app, mouse) || app.screens.last().is_some() || hit.is_some() { return; }
     if let MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) = mouse.kind {
         let header = u16::from(app.config.panel.column_titles);

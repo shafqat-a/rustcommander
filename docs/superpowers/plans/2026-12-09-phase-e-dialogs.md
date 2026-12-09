@@ -74,3 +74,7 @@ The destination controls dispatch the same picker on a button click, mnemonic or
 Far's `ShellCopy` handles hard-link I/O errors in `old/far/copy.cpp:2319–2359`; `MkSymLink` reports its own native errors in `old/far/flink.cpp:741–754`. The hard-link operation retains the remaining source rows, destination list and child paths while the error prompt is active. An existing real destination folder can receive missing linked children. A symbolic folder encountered in that destination tree produces an error before traversal. A mark clears only after all destinations for that source complete successfully.
 
 The E4 regression tests cover repeated retry before repair, retry after repair inside an existing folder tree, skip and skip-all across multiple destinations, and cancelling by button or Escape after partial success. Hard-link errors leave existing destination files intact while the separate overwrite/rename dialog remains pending.
+
+## Keyboard focus on the default button
+
+End and PageDown move focus to the enabled default button without submitting the dialog. In an edit field, End still moves the caret to the end of the text. An open combo list retains keyboard focus. The shared-dialog regressions in `tests/e1_dialog.rs` exercise these cases against the behavior in `old/far/dialog.cpp`.

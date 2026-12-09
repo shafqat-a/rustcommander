@@ -35,3 +35,9 @@ The first migration inserts legacy scaffold commands behind native rows, removes
 ## File attributes from the Tree
 
 On Linux, F4, Ctrl+A and Files → File attributes edit the highlighted Tree directory. The shared dialog snapshots that directory and applies edits to its captured inode. The `tree_attributes_apply_to_the_highlighted_directory_from_each_entry_point` regression exercises all three entry points with a marked file in the underlying file panel and verifies the resulting directory and file permissions. The broader `TreeList::ProcessKey` row remains open.
+
+## Tree help and shell menu navigation
+
+F1 in the Tree panel opens its navigation help. F1 in Find folder opens help above the picker, including when the picker belongs to a Copy dialog. Closing help returns to the same search and highlighted directory.
+
+With the F9 menu bar focused, Ctrl+PageUp selects Left and Ctrl+PageDown selects Right. Inside a submenu, the same keys select its first or last selectable command and scroll it into view. This follows the key handling in `old/far/hmenu.cpp` and `old/far/vmenu.cpp`.

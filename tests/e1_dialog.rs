@@ -125,3 +125,55 @@ fn builder_ok_cancel_adds_a_separator_and_two_keyboard_stops() {
     assert_ne!(dialog.focus(), Some(apply));
     assert!(matches!(dialog.on_key(Key::char(' ')), WidgetOut::Cancel));
 }
+
+#[test]
+fn end_and_page_down_focus_the_enabled_default_without_activating_it() {
+    use rustcommander::dialog::{ButtonRole, DialogBuilder};
+
+    let mut b = DialogBuilder::new("focus", "Focus", 40);
+    let allow = b.checkbox("Enable Apply", false);
+    let edit = b.edit("Name", "draft");
+    let apply = b.button("Apply", ButtonRole::Accept);
+    b.button("Cancel", ButtonRole::Cancel);
+    b.link_disable(allow, apply);
+    b.set_default(apply);
+    let mut d = b.build();
+
+    for shortcut in [BaseKey::End, BaseKey::PageDown] {
+        assert!(matches!(d.on_key(Key::plain(shortcut)), WidgetOut::Stay));
+        assert_eq!(d.focus(), Some(allow));
+    }
+    d.on_key(Key::char(' '));
+    for shortcut in [BaseKey::End, BaseKey::PageDown] {
+        d.on_key(Key::plain(BaseKey::Home));
+        assert!(matches!(d.on_key(Key::plain(shortcut)), WidgetOut::Stay));
+        assert_eq!(d.focus(), Some(apply));
+    }
+    d.on_key(Key::plain(BaseKey::BackTab));
+    d.on_key(Key::plain(BaseKey::Home));
+    d.on_key(Key::plain(BaseKey::End));
+    assert_eq!(d.focus(), Some(edit));
+    d.on_key(Key::char('!'));
+    d.on_key(Key::plain(BaseKey::PageDown));
+    assert_eq!(d.focus(), Some(apply));
+    assert!(matches!(d.on_key(Key::plain(BaseKey::Enter)),
+        WidgetOut::Done(rustcommander::widgets::Done::Dialog(result)) if result.texts == ["draft!"]));
+}
+
+#[test]
+fn page_down_stays_in_an_open_choice_list_until_it_is_dismissed() {
+    use rustcommander::dialog::DialogBuilder;
+    let mut b = DialogBuilder::new("choice", "Choice", 40);
+    let choice = b.combo("Mode", vec!["First".into(), "Second".into()], 0);
+    b.ok_cancel();
+    let mut d = b.build();
+    d.on_key(Key::plain(BaseKey::F(4)));
+    d.on_key(Key::plain(BaseKey::PageDown));
+    assert_eq!(d.focus(), Some(choice));
+    assert!(matches!(
+        d.on_key(Key::plain(BaseKey::Esc)),
+        WidgetOut::Stay
+    ));
+    d.on_key(Key::plain(BaseKey::PageDown));
+    assert_ne!(d.focus(), Some(choice));
+}

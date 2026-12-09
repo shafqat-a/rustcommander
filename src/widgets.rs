@@ -573,7 +573,12 @@ impl HMenu {
         self.pressed = None;
         let last = self.tabs.len().saturating_sub(1);
         let previous = self.current;
-        match key.base {
+        let base = match (key.ctrl, key.alt, key.shift, key.base) {
+            (true, false, false, BaseKey::PageUp) => BaseKey::Home,
+            (true, false, false, BaseKey::PageDown) => BaseKey::End,
+            _ => key.base,
+        };
+        match base {
             BaseKey::Esc | BaseKey::F(10) if !key.ctrl => {
                 if !self.submenu_open {
                     return WidgetOut::Cancel;
@@ -1055,6 +1060,7 @@ impl Message {
 
 #[derive(Clone, Debug)]
 pub enum Modal {
+    Help(crate::helptext::Help),
     Folder(crate::tree::FolderPicker),
     Menu(HMenu),
     List(VMenu),
@@ -1066,7 +1072,7 @@ pub enum Modal {
 impl Modal {
     pub fn on_key(&mut self, key: Key) -> WidgetOut {
         match self {
-            Self::Folder(_) => WidgetOut::Stay,
+            Self::Folder(_) | Self::Help(_) => WidgetOut::Stay,
             Self::Menu(m) => m.on_key(key),
             Self::List(m) => m.on_key(key),
             Self::Form(f) => f.on_key(key),

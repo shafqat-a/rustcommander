@@ -165,3 +165,41 @@ fn dragging_across_menu_titles_opens_the_new_submenu() {
         assert!(!render(app).contains("Brief"));
     });
 }
+
+#[test]
+fn ctrl_page_keys_jump_to_the_ends_of_the_focused_menu() {
+    use BaseKey::*;
+    fn selected(app: &App) -> (bool, &str) {
+        let Some(Modal::Menu(menu)) = app.modal.last() else {
+            panic!("expected the main menu");
+        };
+        let tab = &menu.tabs[menu.current];
+        (menu.submenu_open, &tab.items[tab.cursor].id)
+    }
+    let ctrl = |app: &mut App, base| {
+        on_input(
+            app,
+            Input::Key(Key {
+                ctrl: true,
+                ..Key::plain(base)
+            }),
+        );
+    };
+    fixture(|app| {
+        app.rows = 12;
+        key(app, F(9));
+        key(app, Right);
+        ctrl(app, PageDown);
+        assert_eq!(selected(app), (false, "right.mode.1"));
+        ctrl(app, PageUp);
+        assert_eq!(selected(app), (false, "left.mode.1"));
+
+        key(app, Down);
+        ctrl(app, PageDown);
+        assert_eq!(selected(app), (true, "left.drive"));
+        assert!(render(app).contains("Change drive"));
+        ctrl(app, PageUp);
+        assert_eq!(selected(app), (true, "left.mode.1"));
+        assert!(render(app).contains("Brief"));
+    });
+}
