@@ -14,17 +14,32 @@ pub(crate) fn resolve_transfer_destination(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-pub(crate) fn same_transfer_entry(src: &Path, dst: &Path) -> bool {
+pub(crate) fn replaces_source_or_link_target(src: &Path, dst: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let (Ok(a), Ok(b)) = (
-            std::fs::symlink_metadata(src),
-            std::fs::symlink_metadata(dst),
-        ) else {
+        let Ok(destination) = std::fs::symlink_metadata(dst) else {
             return false;
         };
-        a.dev() == b.dev() && a.ino() == b.ino()
+        let mut current = src.to_owned();
+        let mut visited = std::collections::HashSet::new();
+        while let Ok(entry) = std::fs::symlink_metadata(&current) {
+            let id = (entry.dev(), entry.ino());
+            if id == (destination.dev(), destination.ino()) {
+                return true;
+            }
+            if !entry.is_symlink() || !visited.insert(id) {
+                break;
+            }
+            let Ok(target) = std::fs::read_link(&current) else {
+                break;
+            };
+            current = current
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(target);
+        }
+        false
     }
     #[cfg(not(unix))]
     {

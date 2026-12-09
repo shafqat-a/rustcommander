@@ -284,3 +284,25 @@ fn merge_cannot_write_through_destination_link_or_new_source_link() {
     assert!(fs::metadata(&src).unwrap().is_symlink);
     assert!(!fs::exists(&roots.file("renamed")));
 }
+
+#[test]
+fn moving_link_over_its_own_target_preserves_data_and_unrelated_links_can_move() {
+    let root = TestScratchDir::new();
+    let target = root.file("content");
+    let source = root.file("link");
+    fs::write_bytes(&target, b"keep").unwrap();
+    fs::symlink(&target, &source, false).unwrap();
+    let mut t = plan(&source, &target, false).unwrap();
+    t.policy = Policy::Overwrite;
+    assert!(finish(&mut t).is_err());
+    assert_eq!(fs::read_bytes(&target).unwrap(), b"keep");
+    assert!(fs::metadata(&source).unwrap().is_symlink);
+    let independent = root.file("other-link");
+    fs::symlink(&target, &independent, false).unwrap();
+    let mut t = plan(&source, &independent, false).unwrap();
+    t.policy = Policy::Overwrite;
+    finish(&mut t).unwrap();
+    assert!(!fs::exists(&source));
+    assert!(fs::metadata(&independent).unwrap().is_symlink);
+    assert_eq!(fs::read_bytes(&target).unwrap(), b"keep");
+}

@@ -596,11 +596,11 @@ fn step_transfer(t: &mut Transfer) -> bool {
             }
             t.current = src.display().to_string();
             let exists = fs::exists(&dst);
-            if exists && moving && fs_move::same_transfer_entry(&src, &dst) {
+            if exists && moving && fs_move::replaces_source_or_link_target(&src, &dst) {
                 return fail_transfer(
                     t,
                     Err(std::io::Error::other(
-                        "source and destination are the same file",
+                        "destination would replace the source or its symbolic link target",
                     )),
                 );
             }
