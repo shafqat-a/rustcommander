@@ -6,6 +6,7 @@ pub struct CmdLine {
     pub cursor: usize,
     history_pos: Option<usize>,
     history_draft: String,
+    completion_prefix: Option<String>,
     mark: Option<(usize, usize)>,
 }
 
@@ -16,6 +17,7 @@ impl CmdLine {
             cursor: 0,
             history_pos: None,
             history_draft: String::new(),
+            completion_prefix: None,
             mark: None,
         }
     }
@@ -26,9 +28,37 @@ impl CmdLine {
         self.clear_mark();
     }
     pub(crate) fn reset_history_navigation(&mut self) {
+        self.end_completion();
         self.history_pos = None;
         self.history_draft.clear();
     }
+    pub(crate) fn end_completion(&mut self) {
+        self.completion_prefix = None;
+    }
+
+    pub(crate) fn complete_from_history(&mut self, entries: &[String]) {
+        let prefix = self.completion_prefix.get_or_insert_with(|| {
+            self.history_pos = None;
+            self.history_draft.clone_from(&self.text);
+            self.text.clone()
+        });
+        let start = self.history_pos.map_or(0, |pos| pos + 1).min(entries.len());
+        let prefix_len = prefix.chars().count();
+        let folded = prefix.to_lowercase();
+        for index in (start..entries.len()).chain(0..start) {
+            let line = &entries[index];
+            if line == prefix || !line.to_lowercase().starts_with(&folded) {
+                continue;
+            }
+            self.text.clone_from(line);
+            self.cursor = line.chars().count();
+            self.mark = (self.cursor > prefix_len).then_some((prefix_len, self.cursor));
+            self.history_pos = Some(index);
+            return;
+        }
+        self.clear_mark();
+    }
+
     pub fn step_history(&mut self, entries: &[String], older: bool) {
         if entries.is_empty() {
             return;
@@ -95,6 +125,7 @@ impl CmdLine {
     }
 
     pub fn insert(&mut self, s: &str) {
+        self.end_completion();
         let i = byte_at(&self.text, self.cursor);
         self.text.insert_str(i, s);
         let len = s.chars().count();

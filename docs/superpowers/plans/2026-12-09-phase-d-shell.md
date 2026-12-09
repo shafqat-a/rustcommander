@@ -41,3 +41,9 @@ On Linux, F4, Ctrl+A and Files → File attributes edit the highlighted Tree dir
 F1 in the Tree panel opens its navigation help. F1 in Find folder opens help above the picker, including when the picker belongs to a Copy dialog. Closing help returns to the same search and highlighted directory.
 
 With the F9 menu bar focused, Ctrl+PageUp selects Left and Ctrl+PageDown selects Right. Inside a submenu, the same keys select its first or last selectable command and scroll it into view. This follows the key handling in `old/far/hmenu.cpp` and `old/far/vmenu.cpp`.
+
+## Command-line history completion
+
+At the end of the command line, Ctrl+End cycles through matching entries in the active command history, newest first, and selects the suggested suffix. A typed replacement or paste can replace the suffix under the existing block settings. Inside the line, Ctrl+End moves the caret to the end. The rightmost command-line cell opens command history on a left click. Cancelling that menu preserves the draft.
+
+The command row reserves half its editable width for text when the prompt is long and scrolls long input to keep the caret visible. Tests exercise wide characters, selection highlighting, cycling, and clicks with the key bar shown and hidden. The complete prompt-format parser and command-line mouse editing remain open.

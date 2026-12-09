@@ -541,29 +541,66 @@ fn paint_lines(lines: &[String], rect: Rect, scroll: usize, buf: &mut Buffer, st
 
 fn draw_cmdline(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     interf::fill(buf, rect, pal.cmdline);
+    let Some(width) = rect.width.checked_sub(1) else { return };
+    interf::put(buf, rect.x + width, rect.y, "↑", pal.cmdline);
+    use unicode_segmentation::UnicodeSegmentation;
     let prompt = app.config.cmdline.prompt(&app.work_dir());
-    interf::put_clip(buf, rect.x, rect.y, rect.width, &prompt, pal.cmdline);
-    let px = UnicodeWidthStr::width(prompt.as_str()) as u16;
-    let x = rect.x + px;
-    let room = rect.width.saturating_sub(px);
-    interf::put_clip(buf, x, rect.y, room, &app.cmdline.text, pal.cmdline);
-    if let Some(range) = app.cmdline.selection() {
-        let prefix: String = app.cmdline.text.chars().take(range.start).collect();
-        let selected: String = app.cmdline.text.chars().skip(range.start).take(range.len()).collect();
-        let offset = UnicodeWidthStr::width(prefix.as_str()).min(room as usize) as u16;
-        interf::put_clip(buf, x + offset, rect.y, room - offset, &selected, pal.cmdline_sel);
+    let prompt_limit = usize::from(width / 2);
+    let prompt = if UnicodeWidthStr::width(prompt.as_str()) > prompt_limit {
+        fit_name_cell(&prompt, prompt_limit, true)
+    } else {
+        prompt
+    };
+    interf::put_clip(buf, rect.x, rect.y, width, &prompt, pal.cmdline);
+    let x = rect.x + UnicodeWidthStr::width(prompt.as_str()) as u16;
+    let room = usize::from(rect.x + width - x);
+    if room == 0 {
+        return;
     }
-    let before: String = app.cmdline.text.chars().take(app.cmdline.cursor).collect();
-    let cx = x + UnicodeWidthStr::width(before.as_str()) as u16;
-    if cx < rect.x + rect.width {
-        let ch: String = app
-            .cmdline
-            .text
-            .chars()
-            .nth(app.cmdline.cursor)
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| " ".into());
-        interf::put(buf, cx, rect.y, &ch, pal.cmdline_sel);
+
+    let edit = &app.cmdline;
+    let mut cursor = 0;
+    let mut caret_byte = edit.text.len();
+    let mut caret_width = 1;
+    for (byte, glyph) in edit.text.grapheme_indices(true) {
+        let next = cursor + glyph.chars().count();
+        if edit.cursor < next {
+            caret_byte = byte;
+            caret_width = UnicodeWidthStr::width(glyph).max(1);
+            break;
+        }
+        cursor = next;
+    }
+
+    let mut first_byte = caret_byte;
+    let mut first_char = cursor;
+    let mut used = caret_width;
+    for (byte, glyph) in edit.text[..caret_byte].grapheme_indices(true).rev() {
+        used += UnicodeWidthStr::width(glyph);
+        if used > room {
+            break;
+        }
+        first_byte = byte;
+        first_char -= glyph.chars().count();
+    }
+    let selected = edit.selection();
+    let mut column = 0;
+    let mut index = first_char;
+    for glyph in edit.text[first_byte..].graphemes(true) {
+        let cells = UnicodeWidthStr::width(glyph);
+        if column + cells > room {
+            break;
+        }
+        let next = index + glyph.chars().count();
+        let highlighted = (index..next).contains(&edit.cursor)
+            || selected.as_ref().is_some_and(|r| r.start < next && index < r.end);
+        let style = if highlighted { pal.cmdline_sel } else { pal.cmdline };
+        interf::put_clip(buf, x + column as u16, rect.y, (room - column) as u16, glyph, style);
+        index = next;
+        column += cells;
+    }
+    if caret_byte == edit.text.len() && column < room {
+        interf::put(buf, x + column as u16, rect.y, " ", pal.cmdline_sel);
     }
 }
 

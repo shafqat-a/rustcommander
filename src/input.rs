@@ -406,6 +406,10 @@ fn switch_view_file(app: &mut App, next: bool) {
 }
 
 fn panel_key(app: &mut App, key: Key) {
+    let history_end = key.ctrl && !key.shift && !key.alt && key.base == BaseKey::End;
+    if !history_end {
+        app.cmdline.end_completion();
+    }
     if key.ctrl && key.shift && !key.alt && matches!(key.base, BaseKey::Char('s' | 'S'))
         && app.active_side().visible
         && [&app.left, &app.right].iter().any(|side| side.visible
@@ -803,6 +807,12 @@ fn command_edit_key(app: &mut App, key: Key) -> bool {
         app.cmdline.clear_mark();
         return true;
     }
+    if key.ctrl && !key.alt && !key.shift && key.base == BaseKey::End
+        && app.cmdline.cursor == app.cmdline.text.chars().count()
+    {
+        app.cmdline.complete_from_history(&app.config.history_cmd);
+        return true;
+    }
     if !hidden && app.cmdline.is_empty() {
         return false;
     }
@@ -811,7 +821,7 @@ fn command_edit_key(app: &mut App, key: Key) -> bool {
     let edit_move = if key.shift {
         (key.alt || key.ctrl || hidden || (arrows && panel_stripes(app) == 1)) && (arrows || ends)
     } else {
-        !key.alt && (arrows || (!key.ctrl && ends))
+        !key.alt && (arrows || ends)
     };
     if edit_move {
         let edit = &mut app.cmdline;
@@ -1010,6 +1020,12 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
     }
     if matches!(app.modal.last(), Some(Modal::Help(_))) { return; }
     if crate::tree::picker_mouse(app, mouse) || app.screens.last().is_some() || hit.is_some() { return; }
+    if mouse.kind == MouseKind::Down(MouseButton::Left)
+        && mouse.y == regions.cmd.y && mouse.x == regions.cmd.right().saturating_sub(1)
+    {
+        actions::run_menu(app, "history");
+        return;
+    }
     if let MouseKind::Down(button @ (MouseButton::Left | MouseButton::Right)) = mouse.kind {
         let header = u16::from(app.config.panel.column_titles);
         for (id, rect) in [(SideId::Left, regions.left), (SideId::Right, regions.right)] {
@@ -1520,6 +1536,74 @@ mod command_history_tests {
         on_input(&mut app, Input::Key(newer));
         assert_eq!(app.cmdline.text, "ébauche");
         assert_eq!(app.cmdline.cursor, 7);
+    }
+
+    #[test]
+    fn ctrl_end_cycles_matching_history_and_selects_the_completed_suffix() {
+        let dir = TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.history_cmd = ["é", "Écho new", "other", "écho old"].map(String::from).to_vec();
+        app.cmdline.insert("é");
+        let end = Key { ctrl: true, ..Key::plain(BaseKey::End) };
+        for expected in ["Écho new", "écho old", "Écho new"] {
+            on_input(&mut app, Input::Key(end));
+            assert_eq!(app.cmdline.text, expected);
+            assert_eq!(app.cmdline.selection(), Some(1..8));
+        }
+        on_input(&mut app, Input::Paste("lan".into()));
+        assert_eq!(app.cmdline.text, "Élan");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Home)));
+        on_input(&mut app, Input::Key(end));
+        assert_eq!(app.cmdline.cursor, 4);
+        on_input(&mut app, Input::Key(end));
+        assert_eq!(app.cmdline.text, "Élan");
+        assert_eq!(app.cmdline.selection(), None);
+    }
+
+    #[test]
+    fn clicking_the_command_line_history_arrow_opens_history_with_the_draft_intact() {
+        let dir = TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.history_cmd = vec!["previous".into()];
+        app.cmdline.insert("unfinished");
+        for show_keybar in [true, false] {
+            app.config.show_keybar = show_keybar;
+            let area = Rect::new(0, 0, app.cols, app.rows);
+            let row = draw::layout(&app, area).cmd;
+            let arrow = (row.right() - 1, row.y);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            draw::render(&app, area, &mut buf);
+            assert_eq!(buf[arrow].symbol(), "↑");
+            on_input(&mut app, Input::Mouse(Mouse {
+                x: arrow.0, y: arrow.1, kind: MouseKind::Down(MouseButton::Left),
+                ctrl: false, alt: false, shift: false,
+            }));
+            assert!(matches!(app.modal.last(), Some(Modal::List(menu)) if menu.id == "history.cmd"));
+            on_input(&mut app, Input::Key(Key::plain(BaseKey::Esc)));
+            assert_eq!(app.cmdline.text, "unfinished");
+        }
+    }
+
+    #[test]
+    fn a_long_prompt_and_history_match_keep_the_caret_and_completion_visible() {
+        let dir = TestScratchDir::new();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.cmdline.use_prompt_format = true;
+        app.config.cmdline.prompt_format = "p".repeat(80);
+        app.cmdline.insert("go");
+        app.config.history_cmd = vec![format!("go{}終", "x".repeat(80))];
+        on_input(&mut app, Input::Key(Key { ctrl: true, ..Key::plain(BaseKey::End) }));
+        let area = Rect::new(0, 0, 40, 14);
+        let row = draw::layout(&app, area).cmd.y;
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        draw::render(&app, area, &mut buf);
+        assert_eq!(buf[(36, row)].symbol(), "終");
+        assert_eq!(buf[(36, row)].style().bg, app.config.palette().cmdline_sel.bg);
+        assert_eq!(buf[(38, row)].style().bg, app.config.palette().cmdline_sel.bg);
+        assert_eq!(buf[(39, row)].symbol(), "↑");
+        on_input(&mut app, Input::Key(Key::plain(BaseKey::Home)));
+        draw::render(&app, area, &mut buf);
+        assert_eq!(buf[(19, row)].symbol(), "g");
     }
 
     #[test]
