@@ -523,6 +523,11 @@ impl SystemSettings {
     }
 
     pub fn save(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
+        self.save_dialog(db)?;
+        db.set_string(SYSTEM_KEY, "FolderInfo", &self.folder_info_files)
+    }
+
+    pub(crate) fn save_dialog(&self, db: &crate::configdb::ConfigDb) -> std::io::Result<()> {
         db.set_bool(SYSTEM_KEY, "DeleteToRecycleBin", self.delete_to_recycle_bin)?;
         db.set_bool(SYSTEM_KEY, "UseSystemCopy", self.use_system_copy)?;
         db.set_bool(SYSTEM_KEY, "CopyOpened", self.copy_opened)?;
@@ -534,7 +539,6 @@ impl SystemSettings {
         db.set_bool(SYSTEM_KEY, "UpdateEnvironment", self.update_environment)?;
         db.set_i64(SYSTEM_KEY, "ElevationMode", self.elevation_mode)?;
         db.set_bool(SYSTEM_KEY, "AutoSaveSetup", self.auto_save_setup)?;
-        db.set_string(SYSTEM_KEY, "FolderInfo", &self.folder_info_files)?;
         db.set_i64(SYSTEM_SORT_KEY, "Collation", self.collation)?;
         db.set_bool(SYSTEM_SORT_KEY, "DigitsAsNumbers", self.digits_as_numbers)?;
         db.set_bool(SYSTEM_SORT_KEY, "CaseSensitive", self.case_sensitive)?;
@@ -567,7 +571,7 @@ impl SystemSettings {
         mode
     }
 
-    pub(crate) fn apply_form(&mut self, texts: &[String], checks: &[bool]) {
+    pub(crate) fn apply_dialog(&mut self, checks: &[bool], collation: usize) {
         let pick = |index: usize, current: bool| checks.get(index).copied().unwrap_or(current);
         self.delete_to_recycle_bin = pick(0, self.delete_to_recycle_bin);
         self.use_system_copy = pick(1, self.use_system_copy);
@@ -585,11 +589,7 @@ impl SystemSettings {
             elevation_on(self.elevation_mode, ELEVATION_USE_PRIVILEGES),
         );
         self.elevation_mode = Self::elevation_after(self.elevation_mode, modify, read, privileges);
-        if let Some(text) = texts.first() {
-            if let Some(value) = parse_collation(text) {
-                self.collation = value;
-            }
-        }
+        self.collation = collation.min(2) as i64;
         self.digits_as_numbers = pick(12, self.digits_as_numbers);
         self.case_sensitive = pick(13, self.case_sensitive);
         self.auto_save_setup = pick(14, self.auto_save_setup);
@@ -605,24 +605,6 @@ impl SystemSettings {
 
 pub(crate) fn elevation_on(mode: i64, bit: i64) -> bool {
     mode & bit != 0
-}
-
-/// Collation edit text. Far's combo is ordinal 0, invariant 1, linguistic 2.
-pub(crate) fn collation_label(value: i64) -> &'static str {
-    match value {
-        0 => "ordinal",
-        1 => "invariant",
-        _ => "linguistic",
-    }
-}
-
-pub(crate) fn parse_collation(text: &str) -> Option<i64> {
-    match text.trim() {
-        "ordinal" => Some(0),
-        "invariant" => Some(1),
-        "linguistic" => Some(2),
-        _ => None,
-    }
 }
 
 /// Rows behind Options → Panel settings.
@@ -3373,59 +3355,32 @@ mod tests {
                 .all(|modal| !matches!(modal, crate::widgets::Modal::Ask(ask) if ask.id == "info")),
             "opt.system must not push an info message"
         );
-        let form = match app.modal.last() {
-            Some(crate::widgets::Modal::Form(form)) => form,
-            other => panic!("opt.system must push a form, got {other:?}"),
+        use crate::dialog::Control;
+        let Some(crate::widgets::Modal::Dialog(dialog)) = app.modal.last() else {
+            panic!("System settings must use the shared dialog");
         };
-        assert_eq!(form.id, "opt.system");
-        assert_eq!(form.title, crate::lang::msg("MConfigSystemTitle"));
-        for id in [
-            "MConfigRecycleBin",
-            "MConfigSystemCopy",
-            "MConfigCopySharing",
-            "MConfigScanJunction",
-            "MConfigSaveHistory",
-            "MConfigSaveFoldersHistory",
-            "MConfigSaveViewHistory",
-            "MConfigRegisteredTypes",
-            "MConfigUpdateEnvironment",
-            "MConfigElevationModify",
-            "MConfigElevationRead",
-            "MConfigElevationUsePrivileges",
-            "MConfigSortingDigitsAsNumbers",
-            "MConfigSortingCase",
-            "MConfigAutoSave",
-        ] {
-            let text = crate::lang::msg(id);
-            assert!(
-                form.fields.iter().any(|field| {
-                    matches!(field, crate::widgets::Field::Check { label, .. } if label == &text)
-                }),
-                "missing checkbox {id}"
-            );
-        }
-        assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: true, .. } if label == &crate::lang::msg("MConfigRecycleBin"))
-        }));
-        assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: false, .. } if label == &crate::lang::msg("MConfigAutoSave"))
-        }));
-        assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Check { label, value: true, .. } if label == &crate::lang::msg("MConfigElevationModify"))
-        }));
-        assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Label(text) if text == &crate::lang::msg("MConfigSortingCollation"))
-        }));
-        assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Label(text) if text == &crate::lang::msg("MConfigElevation"))
-        }));
-        assert!(form.fields.iter().any(|field| {
-            matches!(field, crate::widgets::Field::Edit { value, .. } if value == "linguistic")
-        }));
-        assert!(form.fields.iter().all(|field| {
-            !matches!(field, crate::widgets::Field::Check { label, .. } if label == "Select &folders")
-        }));
-
+        assert_eq!(dialog.id, "opt.system");
+        assert_eq!(dialog.title, crate::lang::msg("MConfigSystemTitle"));
+        let rows: Vec<_> = dialog.items().filter_map(|(_, item)| {
+            if let Control::Checkbox(checked) = item.control {
+                Some((item.label.clone(), checked, item.indent))
+            } else { None }
+        }).collect();
+        let expected = [
+            ("MConfigRecycleBin", true, 0), ("MConfigSystemCopy", true, 0),
+            ("MConfigCopySharing", true, 0), ("MConfigScanJunction", true, 0),
+            ("MConfigSaveHistory", true, 0), ("MConfigSaveFoldersHistory", true, 0),
+            ("MConfigSaveViewHistory", true, 0), ("MConfigRegisteredTypes", true, 0),
+            ("MConfigUpdateEnvironment", false, 0), ("MConfigElevationModify", true, 4),
+            ("MConfigElevationRead", true, 4), ("MConfigElevationUsePrivileges", true, 4),
+            ("MConfigSortingDigitsAsNumbers", false, 4), ("MConfigSortingCase", false, 4),
+            ("MConfigAutoSave", false, 0),
+        ];
+        assert_eq!(rows, expected.map(|(id,value,indent)| (crate::lang::msg(id), value, indent)));
+        assert!(dialog.items().any(|(_, item)| item.label == crate::lang::msg("MConfigElevation") && matches!(item.control, Control::Label)));
+        assert!(dialog.items().any(|(_, item)| item.label == crate::lang::msg("MConfigSortingCollation") &&
+            matches!(&item.control, Control::Combo(c) if c.selected == 2 && c.items == [
+                "MConfigSortingOrdinal", "MConfigSortingInvariant", "MConfigSortingLinguistic"].map(crate::lang::msg))));
         let unsupported = std::io::ErrorKind::Unsupported;
         assert_eq!(
             crate::platform::use_registered_types().unwrap_err().kind(),

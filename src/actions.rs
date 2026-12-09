@@ -1372,6 +1372,7 @@ pub fn on_done(app: &mut App, done: Done) {
             on_form(app, &result.id, &result.texts, &result.checks, &[])
         }
         Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
+        Done::Dialog(result) if result.id == "opt.system" => apply_system_settings(app, result),
         Done::Dialog(result) if result.id == "mkdir" => crate::mkdir::submit(app, result),
         Done::Dialog(result) => on_form(app, &result.id, &[], &result.checks, &[]),
         Done::Menu { id } => {
@@ -1840,14 +1841,6 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             }
             let path = platform::path::parse_user(&app.work_dir(), &name);
             open_editor(app, &path);
-        }
-        "opt.system" => {
-            app.config.system.apply_form(texts, checks);
-            app.config.use_trash = app.config.system.delete_to_recycle_bin;
-            app.config.auto_save = app.config.system.auto_save_setup;
-            if let Ok(db) = crate::configdb::ConfigDb::open() {
-                let _ = app.config.write_system(&db);
-            }
         }
         "opt.panel" => {
             app.config.panel.apply_form(texts, checks);
@@ -2709,57 +2702,60 @@ fn panel_settings(app: &mut App) {
 }
 
 fn system_settings(app: &mut App) {
+    use crate::{dialog::DialogBuilder, lang::msg};
     let system = &app.config.system;
-    let check = |id: &str, value: bool| Field::Check {
-        label: crate::lang::msg(id),
-        value,
-        disabled: false,
-    };
-    app.modal.push(Modal::Form(Form {
-        id: "opt.system".into(),
-        title: crate::lang::msg("MConfigSystemTitle"),
-        warn: false,
-        width: 56,
-        fields: vec![
-            check("MConfigRecycleBin", system.delete_to_recycle_bin),
-            check("MConfigSystemCopy", system.use_system_copy),
-            check("MConfigCopySharing", system.copy_opened),
-            check("MConfigScanJunction", system.scan_junction),
-            check("MConfigSaveHistory", system.save_history),
-            check("MConfigSaveFoldersHistory", system.save_folders_history),
-            check("MConfigSaveViewHistory", system.save_view_history),
-            check("MConfigRegisteredTypes", system.use_registered_types),
-            check("MConfigUpdateEnvironment", system.update_environment),
-            Field::Label(crate::lang::msg("MConfigElevation")),
-            check(
-                "MConfigElevationModify",
-                config::elevation_on(system.elevation_mode, config::ELEVATION_MODIFY),
-            ),
-            check(
-                "MConfigElevationRead",
-                config::elevation_on(system.elevation_mode, config::ELEVATION_READ),
-            ),
-            check(
-                "MConfigElevationUsePrivileges",
-                config::elevation_on(system.elevation_mode, config::ELEVATION_USE_PRIVILEGES),
-            ),
-            Field::Label(crate::lang::msg("MConfigSortingCollation")),
-            edit_field(config::collation_label(system.collation)),
-            check("MConfigSortingDigitsAsNumbers", system.digits_as_numbers),
-            check("MConfigSortingCase", system.case_sensitive),
-            check("MConfigAutoSave", system.auto_save_setup),
-        ],
-        buttons: vec![
-            Button {
-                label: "&Ok".into(),
-            },
-            Button {
-                label: "&Cancel".into(),
-            },
-        ],
-        focus: 0,
-        button: 0,
-    }));
+    let mut dialog = DialogBuilder::new("opt.system", &msg("MConfigSystemTitle"), 64);
+    for (id, checked) in [
+        ("MConfigRecycleBin", system.delete_to_recycle_bin),
+        ("MConfigSystemCopy", system.use_system_copy),
+        ("MConfigCopySharing", system.copy_opened),
+        ("MConfigScanJunction", system.scan_junction),
+        ("MConfigSaveHistory", system.save_history),
+        ("MConfigSaveFoldersHistory", system.save_folders_history),
+        ("MConfigSaveViewHistory", system.save_view_history),
+        ("MConfigRegisteredTypes", system.use_registered_types),
+        ("MConfigUpdateEnvironment", system.update_environment),
+    ] {
+        dialog.checkbox(&msg(id), checked);
+    }
+    dialog.label(&msg("MConfigElevation"));
+    for (id, bit) in [
+        ("MConfigElevationModify", config::ELEVATION_MODIFY),
+        ("MConfigElevationRead", config::ELEVATION_READ),
+        ("MConfigElevationUsePrivileges", config::ELEVATION_USE_PRIVILEGES),
+    ] {
+        let check = dialog.checkbox(&msg(id), config::elevation_on(system.elevation_mode, bit));
+        dialog.indent(check, 4);
+    }
+    dialog.combo(&msg("MConfigSortingCollation"),
+        ["MConfigSortingOrdinal", "MConfigSortingInvariant", "MConfigSortingLinguistic"].map(msg).into(),
+        system.collation.clamp(0, 2) as usize,
+    );
+    for (label, value) in [
+        ("MConfigSortingDigitsAsNumbers", system.digits_as_numbers),
+        ("MConfigSortingCase", system.case_sensitive),
+    ] {
+        let check = dialog.checkbox(&msg(label), value);
+        dialog.indent(check, 4);
+    }
+    dialog.checkbox(&msg("MConfigAutoSave"), system.auto_save_setup);
+    dialog.ok_cancel();
+    app.modal.push(Modal::Dialog(dialog.build()));
+}
+
+fn apply_system_settings(app: &mut App, result: crate::dialog::DialogResult) {
+    let mut system = app.config.system.clone();
+    system.apply_dialog(&result.checks, result.combos[0]);
+    let written = crate::configdb::ConfigDb::open().and_then(|db| {
+        db.atomic(|| system.save_dialog(&db))
+    });
+    if let Err(err) = written {
+        warn(app, &crate::lang::msg("MConfigSystemTitle"), &err.to_string());
+        return;
+    }
+    app.config.use_trash = system.delete_to_recycle_bin;
+    app.config.auto_save = system.auto_save_setup;
+    app.config.system = system;
 }
 
 fn vmenu_settings(app: &mut App) {

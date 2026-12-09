@@ -34,6 +34,10 @@ Read only removes all write bits. Making a read-only item writable adds owner wr
 
 The integration tests in `tests/e5_attributes.rs` cover mixed and current-item operations, cancel, pre-write validation, symlinks, item replacement and continuing after a per-item failure. Unsupported Far features include creation and change time edits, ownership, recursive directory changes, reparse-point editing, compression, encryption, and the Windows-specific attribute flags. The Windows dialog remains on its existing implementation. These Linux operations do not complete Far's `ShellSetFileAttributes` ledger entry.
 
+## E6 System settings
+
+The first legacy Options family in the Phase B plan, B3 System settings, now uses the shared dialog. It follows `old/far/config.cpp` lines 172–222 for checkbox order, elevation and sorting indentation, and the three localized collation choices. The generic edit field for collation is gone. Accept writes the System and System.Sort controls in one database transaction and updates live recycle-bin and autosave settings. Cancel discards the draft. The separate FolderInfo option keeps its stored value.
+
 ## Remaining Phase E work
 
 - Extend the model to edit fields, radio and three-state controls, lists, comboboxes and user controls. Port the corresponding keyboard, hotkey, multiline and scrolling behavior.
