@@ -11,7 +11,7 @@ use crate::{
         fs::{self, FileInfo},
         path,
     },
-    state::{App, PanelView},
+    state::{App, PanelView, SideId},
     widgets::Modal,
 };
 use std::{
@@ -20,6 +20,7 @@ use std::{
     time::SystemTime,
 };
 
+#[derive(Clone, Debug)]
 struct Source {
     info: FileInfo,
     mark: Option<SelectionItem>,
@@ -140,77 +141,192 @@ pub(crate) fn submit(app: &mut App, result: DialogResult) {
         actions::warn(app, &msg("MError"), &msg("MIncorrectDirList"));
         return;
     }
-    let filters = app.config.panel_filters.clone();
-    let filter = result.checks[1].then_some(filters.as_ref());
-    let now = SystemTime::now();
-    for (index, name) in names.iter().enumerate() {
-        let root = base.join(path::typed_path(name));
-        let container =
-            items.len() > 1 || path::ends_with_separator(name) || fs::is_directory(&root);
-        for item in &items {
-            if !included(&item.info, filter, now) {
-                continue;
-            }
-            let dest = if container {
-                root.join(
-                    item.info
-                        .path
-                        .file_name()
-                        .unwrap_or_else(|| item.info.name.as_ref()),
-                )
-            } else {
-                root.clone()
-            };
-            if let Err(err) = link(app, &item.info, &dest, kind, filter, now) {
-                actions::warn(
-                    app,
-                    &msg("MError"),
-                    &format!(
-                        "{}\n{}\n{err}",
-                        msg("MCopyCannotCreateLink"),
-                        path::display(&dest)
-                    ),
-                );
-                app.refresh_both();
-                return;
-            }
-            if index + 1 == names.len() {
-                if let Some(mark) = item.mark {
-                    app.active_side_mut().files.clear_completed_item(mark);
-                }
-            }
-        }
+    let destinations = names
+        .into_iter()
+        .map(|name| {
+            let root = base.join(path::typed_path(&name));
+            let container =
+                items.len() > 1 || path::ends_with_separator(&name) || fs::is_directory(&root);
+            Destination { root, container }
+        })
+        .collect();
+    Pending {
+        side: app.active,
+        source_index: 0,
+        skipped: vec![false; items.len()],
+        items,
+        destinations,
+        kind,
+        filter: result.checks[1].then(|| app.config.panel_filters.clone()),
+        now: SystemTime::now(),
+        steps: vec![],
+        started: false,
+        skip_errors: false,
     }
-    app.refresh_both();
+    .run(app);
 }
 
-fn link(
-    app: &mut App,
-    info: &FileInfo,
-    dest: &Path,
+#[derive(Clone, Debug)]
+struct Destination {
+    root: PathBuf,
+    container: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Step {
+    info: FileInfo,
+    dest: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Pending {
+    side: SideId,
+    items: Vec<Source>,
+    source_index: usize,
+    skipped: Vec<bool>,
+    destinations: std::collections::VecDeque<Destination>,
     kind: usize,
-    filter: Option<&PanelFilters>,
+    filter: Option<std::sync::Arc<PanelFilters>>,
     now: SystemTime,
-) -> io::Result<()> {
-    let src = env::current_dir().join(&info.path);
-    match kind {
-        0 if info.is_dir && !info.is_symlink => hard_link_tree(app, &src, dest, filter, now),
-        0 => {
-            create_parents(app, dest)?;
-            fs::create_hard_link(dest, &src)
+    steps: Vec<Step>,
+    started: bool,
+    skip_errors: bool,
+}
+
+impl Pending {
+    fn run(mut self, app: &mut App) {
+        while let Some(target) = self.destinations.front() {
+            let source = &self.items[self.source_index];
+            if !self.started {
+                self.started = true;
+                if included(&source.info, self.filter.as_deref(), self.now) {
+                    let dest = if target.container {
+                        target.root.join(
+                            source
+                                .info
+                                .path
+                                .file_name()
+                                .unwrap_or_else(|| source.info.name.as_ref()),
+                        )
+                    } else {
+                        target.root.clone()
+                    };
+                    self.steps.push(Step {
+                        info: source.info.clone(),
+                        dest,
+                    });
+                } else {
+                    self.skipped[self.source_index] = true;
+                }
+            }
+            while let Some(step) = self.steps.pop() {
+                match step.execute(app, self.kind, self.filter.as_deref(), self.now) {
+                    Ok(children) => self.steps.extend(children.into_iter().rev()),
+                    Err(_) if self.skip_errors => self.skipped[self.source_index] = true,
+                    Err(err) => return self.report_error(app, step, err),
+                }
+            }
+            if self.destinations.len() == 1 && !self.skipped[self.source_index] {
+                if let Some(mark) = source.mark {
+                    app.side_mut(self.side).files.clear_completed_item(mark);
+                }
+            }
+            self.started = false;
+            self.source_index += 1;
+            if self.source_index == self.items.len() {
+                self.source_index = 0;
+                self.destinations.pop_front();
+            }
         }
-        1 => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Directory junctions require native reparse-point support",
-        )),
-        2..=4 => {
-            create_parents(app, dest)?;
-            fs::create_symbolic_link(dest, &src, kind == 4 || (kind == 2 && info.is_dir))
+        app.refresh_both();
+    }
+    fn report_error(mut self, app: &mut App, step: Step, err: io::Error) {
+        app.refresh_both();
+        if self.kind != 0 {
+            actions::warn(
+                app,
+                &msg("MError"),
+                &format!(
+                    "{}\n{}\n{err}",
+                    msg("MCopyCannotCreateLink"),
+                    path::display(&step.dest)
+                ),
+            );
+            return;
         }
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Unknown link type",
-        )),
+        let [retry, skip, skip_all, cancel] =
+            ["MCopyRetry", "MCopySkip", "MCopySkipAll", "MCopyCancel"].map(msg);
+        actions::ask(
+            app,
+            "link.error",
+            &msg("MError"),
+            vec![
+                msg("MCannotLink"),
+                path::display(&step.info.path),
+                msg("MCannotCopyTo"),
+                path::display(&step.dest),
+                err.to_string(),
+            ],
+            &[&retry, &skip, &skip_all, &cancel],
+            true,
+        );
+        self.steps.push(step);
+        app.pending_links = Some(self);
+    }
+}
+
+pub(crate) fn resume(app: &mut App, button: usize) {
+    let Some(mut batch) = app.pending_links.take() else {
+        return;
+    };
+    match button {
+        0 => {}
+        1 | 2 => {
+            batch.skipped[batch.source_index] = true;
+            batch.skip_errors = button == 2;
+            batch.steps.pop();
+        }
+        _ => return,
+    }
+    batch.run(app);
+}
+
+impl Step {
+    fn execute(
+        &self,
+        app: &mut App,
+        kind: usize,
+        filter: Option<&PanelFilters>,
+        now: SystemTime,
+    ) -> io::Result<Vec<Step>> {
+        let src = env::current_dir().join(&self.info.path);
+        let dest = &self.dest;
+        match kind {
+            0 if self.info.is_dir && !self.info.is_symlink => {
+                return hard_link_directory(app, &src, dest, filter, now)
+            }
+            0 => {
+                create_parents(app, dest)?;
+                fs::create_hard_link(dest, &src)?;
+            }
+            1 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Directory junctions require native reparse-point support",
+                ))
+            }
+            2..=4 => {
+                create_parents(app, dest)?;
+                fs::create_symbolic_link(dest, &src, kind == 4 || (kind == 2 && self.info.is_dir))?;
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Unknown link type",
+                ))
+            }
+        }
+        Ok(vec![])
     }
 }
 
@@ -249,13 +365,13 @@ fn create_parents(app: &mut App, dest: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn hard_link_tree(
+fn hard_link_directory(
     app: &mut App,
     src: &Path,
     dest: &Path,
     filter: Option<&PanelFilters>,
     now: SystemTime,
-) -> io::Result<()> {
+) -> io::Result<Vec<Step>> {
     if resolved_destination(dest)?.starts_with(fs::get_long_path_name(src)?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -263,21 +379,19 @@ fn hard_link_tree(
         ));
     }
     create_parents(app, dest)?;
-    let mut pending = vec![(src.to_owned(), dest.to_owned())];
-    while let Some((from, to)) = pending.pop() {
-        fs::create_directory(&to)?;
-        crate::tree::directory_created(app, &to);
-        for child in fs::read_directory(&from)? {
-            if !included(&child, filter, now) {
-                continue;
-            }
-            let name = to.join(child.path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-            if child.is_dir && !child.is_symlink {
-                pending.push((child.path, name));
-            } else {
-                fs::create_hard_link(&name, &child.path)?;
-            }
+    match fs::create_directory(dest) {
+        Ok(()) => crate::tree::directory_created(app, dest),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::metadata(dest).is_ok_and(|info| info.is_dir && !info.is_symlink) => {}
+        Err(e) => return Err(e),
+    }
+    let mut steps = vec![];
+    for info in fs::read_directory(src)? {
+        if included(&info, filter, now) {
+            let dest = dest.join(info.path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+            steps.push(Step { info, dest });
         }
     }
-    Ok(())
+    Ok(steps)
 }

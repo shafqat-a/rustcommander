@@ -425,3 +425,147 @@ fn tree_button_opens_copy_and_link_pickers_and_is_hidden_when_disabled() {
         assert!(f.app.job.is_none());
     }
 }
+
+fn assert_link_error(app: &App) {
+    let Some(Modal::Ask(prompt)) = app.modal.last() else {
+        panic!("expected link operation error")
+    };
+    assert_eq!(prompt.id, "link.error");
+    let labels: Vec<_> = prompt
+        .buttons
+        .iter()
+        .map(|s| s.replace('&', "").to_ascii_lowercase())
+        .collect();
+    assert_eq!(labels, ["retry", "skip", "skip all", "cancel"]);
+}
+#[test]
+fn retry_exact_nested_hard_link_after_repair_skips_already_completed_work() {
+    let mut f = Fixture::new();
+    let from = f.left.join("dir");
+    let to = f.right.join("dir");
+    fs::create_dir(&to.join("inner")).unwrap();
+    fs::create_dir(&from.join("inner")).unwrap();
+    fs::write_bytes(&from.join("inner/blocked"), b"new").unwrap();
+    fs::write_bytes(&from.join("beside"), b"sibling").unwrap();
+    fs::write_bytes(&to.join("inner/blocked"), b"keep").unwrap();
+    f.open("dir");
+    f.mode(0);
+    assert_link_error(&f.app);
+    assert_eq!(fs::read_bytes(&to.join("inner/blocked")).unwrap(), b"keep");
+    // Retry while it still exists; the same destination stays current.
+    f.key(BaseKey::Enter);
+    assert_link_error(&f.app);
+    fs::remove_file(&to.join("inner/blocked")).unwrap();
+    f.key(BaseKey::Enter);
+    assert!(f.app.modal.is_empty());
+    assert_eq!(fs::read_bytes(&to.join("beside")).unwrap(), b"sibling");
+    fs::write_bytes(&to.join("inner/blocked"), b"shared").unwrap();
+    assert_eq!(
+        fs::read_bytes(&from.join("inner/blocked")).unwrap(),
+        b"shared"
+    );
+}
+#[test]
+fn skip_and_skip_all_keep_failed_sources_marked_across_multiple_destinations() {
+    for skip_all in [false, true] {
+        let mut f = Fixture::new();
+        fs::write_bytes(&f.left.join("z"), b"three").unwrap();
+        f.app.refresh_both();
+        for n in ["a & file", "b", "z"] {
+            f.app.left.files.position_on(n);
+            f.app.left.files.toggle_select(false);
+        }
+        let out = f.left.join("first");
+        fs::create_dir(&out).unwrap();
+        for n in ["a & file", "b"] {
+            fs::write_bytes(&out.join(n), b"keep").unwrap();
+        }
+        f.open("..");
+        f.paste("first/;second/");
+        on_input(
+            &mut f.app,
+            Input::Key(Key {
+                base: BaseKey::Char('m'),
+                ctrl: false,
+                alt: true,
+                shift: false,
+            }),
+        );
+        f.key(BaseKey::Enter);
+        assert_link_error(&f.app);
+        f.key(BaseKey::Right);
+        if skip_all {
+            f.key(BaseKey::Right);
+        }
+        f.key(BaseKey::Enter);
+        if !skip_all {
+            assert_link_error(&f.app);
+            f.key(BaseKey::Right);
+            f.key(BaseKey::Enter);
+        }
+        assert!(f.app.modal.is_empty());
+        assert_eq!(fs::read_bytes(&out.join("a & file")).unwrap(), b"keep");
+        assert_eq!(fs::read_bytes(&out.join("b")).unwrap(), b"keep");
+        assert_eq!(fs::read_bytes(&out.join("z")).unwrap(), b"three");
+        for n in ["a & file", "b", "z"] {
+            assert!(f.left.join("second").join(n).exists());
+        }
+        let mut selected = f.app.left.files.selected_snapshot();
+        selected.sort();
+        assert_eq!(selected, ["a & file", "b"]);
+    }
+}
+#[test]
+fn escapes_or_cancel_leave_completed_links_and_never_resume_old_batch() {
+    for escape in [false, true] {
+        let mut f = Fixture::new();
+        fs::write_bytes(&f.left.join("z"), b"last").unwrap();
+        f.app.refresh_both();
+        for n in ["a & file", "b", "z"] {
+            f.app.left.files.position_on(n);
+            f.app.left.files.toggle_select(false);
+        }
+        fs::write_bytes(&f.right.join("b"), b"keep").unwrap();
+        f.open("..");
+        f.key(BaseKey::Enter);
+        assert_link_error(&f.app);
+        if escape {
+            f.key(BaseKey::Esc);
+        } else {
+            for _ in 0..3 {
+                f.key(BaseKey::Right);
+            }
+            f.key(BaseKey::Enter);
+        }
+        assert!(f.app.modal.is_empty());
+        assert!(f.right.join("a & file").exists());
+        assert!(!f.right.join("z").exists());
+        assert_eq!(fs::read_bytes(&f.right.join("b")).unwrap(), b"keep");
+        assert_eq!(f.app.left.files.selected_snapshot().len(), 2);
+        actions::run_menu(&mut f.app, "link");
+        f.key(BaseKey::Esc);
+        assert!(!f.right.join("z").exists());
+    }
+}
+
+#[test]
+fn nested_destination_symlink_is_a_skippable_error_and_its_target_is_untouched() {
+    let mut f = Fixture::new();
+    fs::create_dir(&f.left.join("dir/child")).unwrap();
+    fs::write_bytes(&f.left.join("dir/child/private"), b"source").unwrap();
+    fs::create_dir(&f.right.join("dir")).unwrap();
+    let elsewhere = f.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::symlink(&elsewhere, &f.right.join("dir/child"), true).unwrap();
+    f.open("dir");
+    f.mode(0);
+    assert_link_error(&f.app);
+    f.key(BaseKey::Right);
+    f.key(BaseKey::Enter);
+    assert!(f.app.modal.is_empty());
+    assert!(!elsewhere.join("private").exists());
+    assert_eq!(
+        std::fs::read_link(f.right.join("dir/child")).unwrap(),
+        elsewhere
+    );
+}

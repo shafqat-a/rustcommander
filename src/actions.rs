@@ -1647,6 +1647,7 @@ fn plugin_pick(app: &mut App, item: &str) {
 
 fn on_ask(app: &mut App, id: &str, button: usize) {
     match id {
+        "link.error" => crate::links::resume(app, button),
         "mkdir.error" => crate::mkdir::resume(app, button),
         "panel.filter.delete" if button == 0 => crate::filtermenu::delete(app),
         "job.diz.readonly" => {
