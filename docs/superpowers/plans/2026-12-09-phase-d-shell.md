@@ -13,3 +13,13 @@ Reference revision for Far Manager: `9d4608def3d5217a7be150c1c3fd64f50f6801b9` i
 ## Ledger checkpoint
 
 After `0faeee4`, the ten source families assigned to D have 468 generated rows. Twelve are checked. The checked rows cover two FilePanels methods, two TreeList methods, four InfoList methods, one QuickView method, two KeyBar methods and one MenuBar method. The generator also captures some C++ expressions. Each remaining row needs a source-level review before it can count as tested behavior. Phase D remains open.
+
+## Checkpoint after the folder picker and attributes dialog
+
+At `705de6e`, 14 of the 468 Phase D rows are checked, including four TreeList methods. The full core ledger has 129 of 6,537 rows checked. The plugin inventory has 7,234 rows awaiting coverage review.
+
+- Tree cache loading and cancellation landed in `0bdf367` and `b5b209d`. The Linux cache handles UTF-16LE and preserves unrecognized cache files. At `e6e2ff3`, terminal tests exercised updates from directory creation, move and deletion, including changes while the Tree was closed.
+- At `aecd1b5`, release terminal tests opened the destination picker from Copy, Move and Create link. They exercised panel roots, quoted destinations, cancellation and mouse activation of the Copy dialog’s Tree button.
+- F6 dirty-editor transitions landed in `8ccad13`. Ctrl+F10 locates the current file in its panel and keeps the editor accessible through the screen list at `8081aeb`.
+
+Tree mouse navigation, other Tree operations, remaining FilePanels input cases and shared menu behavior still require method-level review. The earlier table records the initial integration checkpoint.
