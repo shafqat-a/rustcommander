@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::panic;
 use std::time::Duration;
 
-use rustcommander::platform::{self, console, process};
+use rustcommander::platform::{self, console};
 use rustcommander::{actions, draw, input, jobs, App};
 
 fn main() {
@@ -40,6 +40,7 @@ fn main() {
 
 fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
     loop {
+        if let Some(maximize)=app.take_video_request(){console::maximize_window(maximize)?;}
         if app.quit {
             break;
         }
@@ -58,8 +59,9 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
             _ => false,
         };
         if let Some(cmd) = app.shell.take() {
+            let _interrupt = console::ShellInterrupt::install()?;
             console::suspend();
-            match process::run_with_directory_stack(&cmd.line, &cmd.cwd, app.directory_stack.last().map(|p| p.as_path())) {
+            match cmd.execute(app) {
                 Ok(code) => println!("\nExit code {code}"),
                 Err(err) => println!("\n{err}"),
             }
@@ -72,6 +74,8 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
         }
         rustcommander::auxpanel::refresh(app);
         let scanning = rustcommander::auxpanel::advance(app);
+        #[cfg(target_os = "linux")]
+        if platform::native_messages::take_redraw() { ui.clear()?; }
         ui.draw(|frame| {
             draw::render(app, frame.area(), frame.buffer_mut());
         })?;
@@ -85,6 +89,7 @@ fn event_loop(ui: &mut console::Ui, app: &mut App) -> io::Result<()> {
         } else {
             Duration::from_secs(1)
         };
+        if input::poll_macro(app) { continue; }
         if let Some(event) = console::poll(timeout)? {
             input::on_input(app, event);
         }

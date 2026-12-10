@@ -18,6 +18,35 @@ use crate::viewer::ViewerOut;
 use crate::widgets::{Modal, WidgetOut};
 
 pub fn on_input(app: &mut App, input: Input) {
+    #[cfg(target_os = "linux")]
+    if let Input::Key(key) = &input {
+        if crate::platform::native_macro::recording::process(app, *key) {
+            return;
+        }
+    }
+    dispatch_input(app, input);
+}
+
+pub fn poll_macro(_app: &mut App) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::platform::native_macro::open_requested_editor(_app) { return true; }
+    #[cfg(target_os = "linux")]
+    if let Some(event) = crate::platform::native_macro::next(_app) {
+        let flags = crate::platform::native_macro::playback_flags(_app);
+        let previous = std::mem::replace(&mut _app.macro_input, flags);
+        dispatch_input(_app, event);
+        _app.macro_input = previous;
+        return true;
+    }
+    false
+}
+
+fn dispatch_input(app: &mut App, input: Input) {
+    if crate::grabber::handle(app,&input){return;}
+    #[cfg(target_os = "linux")]
+    let before = crate::plugin_events::Windows::capture(app);
+    #[cfg(target_os = "linux")]
+    let previous_controls = crate::platform::native_screen_info::ScreenControls::install(app);
     let editing = matches!(app.screens.last(),Some(Screen::Editor(_)));
     if !matches!(input, Input::Mouse(_)) {
         app.cmdline.reset_mouse();
@@ -32,6 +61,15 @@ pub fn on_input(app: &mut App, input: Input) {
         }
     }
     match input {
+        Input::RightCtrlDigit(slot) => {
+            if slot<10 {
+                if app.screens.last().is_none() && app.modal.is_empty() && app.active_side().visible {
+                    if let Some(Some(dir))=app.config.shortcuts.get(usize::from(slot)).cloned(){app.enter_dir(dir);}
+                }else{
+                    on_key(app,Key{base:BaseKey::Char(char::from(b'0'+slot)),ctrl:true,alt:false,shift:false});
+                }
+            }
+        }
         Input::FocusChanged => {
             app.group = KeyGroup::Main;
             app.left.files.end_shift_selection();
@@ -45,6 +83,10 @@ pub fn on_input(app: &mut App, input: Input) {
             }
             for height in &mut app.config.height_decrements {
                 *height = (*height).min(h.saturating_sub(8));
+            }
+            let rows = draw::layout(app, Rect::new(0, 0, w, h)).cmd.y.saturating_sub(3).max(1);
+            for screen in app.screens.iter_mut() {
+                if let Screen::Find(find) = screen { find.ensure_visible(usize::from(rows)); }
             }
             ensure_panel_cursors_visible(app);
             for modal in &mut app.modal {
@@ -66,11 +108,23 @@ pub fn on_input(app: &mut App, input: Input) {
     crate::tree::sync_panels(app);
     if editing && app.screens.last().is_none() { crate::auxpanel::invalidate(app); }
     crate::auxpanel::refresh(app);
+    #[cfg(target_os = "linux")]
+    {
+        crate::helptext::expand_macros(app);
+        before.notify_changes(app);
+        previous_controls.restore();
+    }
 }
 
 fn pop_cancelled_modal(app: &mut App) {
     let source_prompt = match app.modal.pop() {
+        #[cfg(target_os="linux")]
+        Some(Modal::List(menu)) if menu.id=="plugins.analyse" => {app.archive_probes=None; false}
         Some(Modal::Dialog(d)) => {
+            #[cfg(target_os="linux")]
+            if d.id == "macro.settings" {
+                app.macro_recording = None;
+            }
             if d.id == "describe" { app.pending_description = None; }
             if let Some(Modal::List(menu)) = app.modal.last_mut() {
                 match (d.id.as_str(), menu.id.as_str()) {
@@ -81,10 +135,19 @@ fn pop_cancelled_modal(app: &mut App) {
             }
             matches!(d.id.as_str(), "copy" | "move")
         }
+        #[cfg(target_os="linux")]
+        Some(Modal::Ask(m)) if matches!(m.id.as_str(),"macro.assign"|"macro.replace") => {
+            app.macro_recording=None; false
+        }
+        Some(Modal::Ask(ask)) if ask.id == "delete.job" => {
+            if let Some(Job::Delete(d)) = app.job.as_mut() { d.respond(usize::MAX); }
+            false
+        }
         Some(Modal::Ask(ask)) => matches!(ask.id.as_str(), "delete" | "wipe" | "tree.delete.permanent"),
         _ => false,
     };
     if source_prompt {
+        app.pending_delete = None;
         app.pending_tree_target = None;
         app.current_transfer = None;
     }
@@ -112,11 +175,24 @@ fn on_key(app: &mut App, key: Key) {
         return;
     }
 
+    if key.alt && !key.ctrl && !key.shift && key.base==BaseKey::F(9) {
+        actions::run_menu(app,"video");return;
+    }
+
+    #[cfg(target_os = "linux")]
+    if crate::actions::hotplug_key(app,key){return;}
+    #[cfg(target_os = "linux")]
+    if crate::plugin_menu::shortcut(app,key) { return; }
     if matches!(app.modal.last(), Some(Modal::Help(_))) {
         help_key(app, key);
         return;
     }
 
+    if key==Key::plain(BaseKey::F(1)) {
+        if let Some(help)=app.modal.last().and_then(|m|crate::helptext::modal_topic(m,&app.config.language.help)){
+            app.modal.push(Modal::Help(help));return;
+        }
+    }
     if let Some(Modal::Menu(menu)) = app.modal.last() {
         if key == Key::plain(BaseKey::F(1)) {
             let topic = if !menu.submenu_open { Topic::Menus } else {
@@ -127,7 +203,7 @@ fn on_key(app: &mut App, key: Key) {
                     _ => Topic::LeftRightMenu,
                 }
             };
-            app.modal.push(Modal::Help(crate::helptext::Help::open(topic)));
+            app.modal.push(Modal::Help(crate::helptext::Help::localized(topic,&app.config.language.help)));
             return;
         }
         if key.base == BaseKey::F(9) && key.alt && !key.ctrl && !key.shift {
@@ -136,8 +212,15 @@ fn on_key(app: &mut App, key: Key) {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    if app.modal.is_empty() && matches!(app.screens.last(), Some(Screen::Editor(_)))
+        && app.plugin_keys_allowed() && app.native_plugins.iter().any(|p| p.editor_input(key)) {
+        return;
+    }
+
     if crate::command_history::handle_key(app, key) { return; }
-    if key.ctrl && !key.alt && matches!(key.base, BaseKey::Char('c') | BaseKey::Char('C')) {
+    if key.ctrl && !key.alt && matches!(key.base, BaseKey::Char('c') | BaseKey::Char('C'))
+        && (app.job.is_some() || !matches!(app.screens.last(),Some(Screen::Editor(_)))) {
         if app.job.is_some() {
             cancel_job(app);
         }
@@ -155,6 +238,8 @@ fn on_key(app: &mut App, key: Key) {
             Modal::List(menu) => menu.on_key_with_rows(key, menu.viewport_rows(app.rows)),
             _ => modal.on_key(key),
         };
+        #[cfg(target_os = "linux")]
+        if crate::plugin_events::veto_dialog_close(app, &out) { return; }
         #[cfg(target_os = "linux")]
         if crate::file_attributes::finish(app, &out) { return; }
         match out {
@@ -200,12 +285,16 @@ fn on_key(app: &mut App, key: Key) {
                     actions::warn(app,"File filters",&error);
                     return;
                 }
+                if let crate::widgets::Done::Pick { menu, item } = &done {
+                    if menu == "usermenu" && item.parse().ok().is_some_and(|i| crate::user_menu::choose(app, i)) { return; }
+                }
                 // Mask-group, panel-mode, and highlight keys keep the menu.
                 if matches!(
                     done,
                     crate::widgets::Done::Mask { .. }
                         | crate::widgets::Done::Mode { .. }
                         | crate::widgets::Done::Highlight { .. }
+                        | crate::widgets::Done::UserMenuDelete
                         | crate::widgets::Done::UserMenuEdit(_)
                         | crate::widgets::Done::Filter(_)
                 ) {
@@ -232,6 +321,7 @@ fn on_key(app: &mut App, key: Key) {
 }
 
 fn screen_key(app: &mut App, key: Key) -> bool {
+    if crate::poscache::bookmark_key(app,key) { return true; }
     // Returns false when the key should fall through. Most keys are consumed.
     if key.base == BaseKey::F(10) && key.ctrl && !key.shift && !key.alt {
         let path = match app.screens.last() {
@@ -251,6 +341,7 @@ fn screen_key(app: &mut App, key: Key) -> bool {
             return true;
         }
         BaseKey::F(1) if !key.ctrl && !key.alt && !key.shift => {
+            if matches!(app.screens.last(), Some(Screen::Help(_))) {return help_key(app,key)}
             let topic = crate::state::screen_topic(app.screens.last());
             actions::help(app, topic);
             return true;
@@ -267,13 +358,14 @@ fn screen_key(app: &mut App, key: Key) -> bool {
 }
 
 fn viewer_key(app: &mut App, key: Key) -> bool {
-    let rows = app.rows.saturating_sub(3) as usize;
+    if let Some(Screen::Viewer(v))=app.screens.last_mut() {v.set_width(usize::from(app.cols.saturating_sub(2)));}
+    let rows = crate::draw::layout(app,ratatui::layout::Rect::new(0,0,app.cols,app.rows)).cmd.y.saturating_sub(3) as usize;
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(7)) => actions::search_dialog(app),
-        (false, false, true, BaseKey::F(7)) => {
-            if let Some(Screen::Viewer(v)) = app.screens.last_mut() {
-                v.search_next();
-            }
+        (false,false,true,BaseKey::F(4))=>actions::viewer_menu(app,false),
+        (false,false,true,BaseKey::F(8))=>actions::viewer_menu(app,true),
+        (false, false, true, BaseKey::F(7)) | (false,false,false,BaseKey::Char(' ')) | (false,true,false,BaseKey::F(7)) => {
+            if let Some(Screen::Viewer(v))=app.screens.last_mut(){v.search_direction(key.alt);}
         }
         (false, true, false, BaseKey::F(8)) => actions::goto_dialog(app),
         (false, false, false, BaseKey::Char('+')) => switch_view_file(app, true),
@@ -286,6 +378,7 @@ fn viewer_key(app: &mut App, key: Key) -> bool {
             match out {
                 ViewerOut::Stay => {}
                 ViewerOut::Close => {
+                    crate::poscache::save_current(app);
                     app.screens.pop();
                 }
                 ViewerOut::Edit => actions::switch_to_editor(app),
@@ -301,13 +394,15 @@ fn editor_key(app: &mut App, key: Key) -> bool {
     let rows = app.rows.saturating_sub(3) as usize;
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(7)) => actions::search_dialog(app),
-        (false, false, true, BaseKey::F(7)) => {
+        (false, false, true, BaseKey::F(7)) | (false, true, false, BaseKey::F(7)) => {
             if let Some(Screen::Editor(e)) = app.screens.last_mut() {
-                e.search_next();
+                if !e.find_direction(key.alt, true) { actions::warn(app, "Search", "Text not found"); }
             }
         }
-        (false, false, false, BaseKey::F(8)) => actions::replace_dialog(app),
+        (true, false, false, BaseKey::F(7)) => actions::replace_dialog(app),
+        (false, false, shift, BaseKey::F(8)) => crate::editor::file_dialogs::encoding(app, shift),
         (false, false, true, BaseKey::F(2)) => actions::save_as_dialog(app),
+        (false,false,false,BaseKey::F(2)) if actions::confirm_editor_change(app,"save") => {},
         _ => {
             let out = match app.screens.last_mut() {
                 Some(Screen::Editor(e)) => e.on_key(key, rows),
@@ -316,6 +411,7 @@ fn editor_key(app: &mut App, key: Key) -> bool {
             match out {
                 EditorOut::Stay | EditorOut::Saved => {}
                 EditorOut::Close => {
+                    crate::poscache::save_current(app);
                     app.screens.pop();
                     app.refresh_both();
                 }
@@ -335,6 +431,10 @@ fn editor_key(app: &mut App, key: Key) -> bool {
             }
         }
     }
+    if let Some(Screen::Editor(ed)) = app.screens.last_mut() {
+        ed.ensure_visible(rows.saturating_sub(2).max(1));
+        ed.fit_horizontal(usize::from(app.cols.saturating_sub(8)));
+    }
     true
 }
 
@@ -346,8 +446,37 @@ fn help_scroll(app: &mut App, f: impl FnOnce(&mut crate::helptext::Help)) {
     }
 }
 
+fn help_link(app: &mut App, click: Option<(usize, usize, usize)>) {
+    let mut target = None;
+    help_scroll(app, |help| {
+        target = match click {
+            Some((row, column, width)) => help.click(row, column, width),
+            None => help.follow(),
+        };
+    });
+    if let Some(url) = target {
+        match app.config.help_url_rule {
+            0 => {}
+            1 => actions::open_help_url(app, &url),
+            _ => actions::ask(
+                app,
+                &format!("help.url:{url}"),
+                "Open help link",
+                vec![url],
+                &["&Open", "&Cancel"],
+                false,
+            ),
+        }
+    }
+}
+
 fn help_key(app: &mut App, key: Key) -> bool {
-    let rows = app.rows.saturating_sub(4) as usize;
+    if key == Key::plain(BaseKey::F(5)) {
+        app.config.fullscreen_help = !app.config.fullscreen_help;
+    }
+    let rect = draw::help_rect(app, Rect::new(0, 0, app.cols, app.rows));
+    let rows = rect.height.saturating_sub(4) as usize;
+    let width = rect.width.saturating_sub(4) as usize;
     match key.base {
         BaseKey::Esc | BaseKey::F(3) | BaseKey::F(10) if !key.ctrl => {
             if matches!(app.modal.last(), Some(Modal::Help(_))) {
@@ -359,57 +488,72 @@ fn help_key(app: &mut App, key: Key) -> bool {
                 app.screens.pop();
             }
         }
-        BaseKey::Up => help_scroll(app, |help| help.scroll = help.scroll.saturating_sub(1)),
-        BaseKey::Down => help_scroll(app, |help| help.scroll += 1),
-        BaseKey::PageUp => help_scroll(app, |help| {
-            help.scroll = help.scroll.saturating_sub(rows.max(1))
+        BaseKey::Tab | BaseKey::BackTab | BaseKey::Left | BaseKey::Right => {
+            let back = key.shift || matches!(key.base, BaseKey::BackTab | BaseKey::Left);
+            help_scroll(app, |h| h.next(back, width, rows));
+        }
+        BaseKey::F(5) => help_scroll(app, |h| {
+            h.scroll = h.scroll.min(h.rows(width).len().saturating_sub(rows))
         }),
-        BaseKey::PageDown => help_scroll(app, |help| help.scroll += rows.max(1)),
-        BaseKey::Left | BaseKey::Char('h') if !key.ctrl => help_scroll(app, |help| {
-            if help.topic > 0 {
-                help.topic -= 1;
-                help.scroll = 0;
-            }
+        BaseKey::F(1) if key == Key::plain(BaseKey::F(1)) => help_scroll(app, |h| h.help_on_help()),
+        BaseKey::Enter => help_link(app, None),
+        BaseKey::Backspace => help_scroll(app, |h| h.back()),
+        BaseKey::F(1) if key.alt => help_scroll(app, |h| h.back()),
+        BaseKey::F(1) if key.shift => help_scroll(app, |h| h.contents()),
+        #[cfg(target_os = "linux")]
+        BaseKey::F(2) if key.shift && !key.alt && !key.ctrl => {
+            let modules = app.native_plugins.clone();
+            let language = app.config.language.help.clone();
+            help_scroll(app, |h| h.plugin_index(&modules, &language));
+        }
+        BaseKey::F(7) => {
+            let mut query = String::new();
+            help_scroll(app, |h| query.clone_from(&h.query));
+            actions::help_search(app, &query);
+        }
+        BaseKey::Home
+        | BaseKey::End
+        | BaseKey::PageDown
+        | BaseKey::PageUp
+        | BaseKey::Up
+        | BaseKey::Down => help_scroll(app, |h| {
+            let max = h.rows(width).len().saturating_sub(rows.max(1));
+            h.scroll = match key.base {
+                BaseKey::Home => 0,
+                BaseKey::End => max,
+                BaseKey::Up => h.scroll.saturating_sub(1),
+                BaseKey::Down => (h.scroll + 1).min(max),
+                BaseKey::PageUp => h.scroll.saturating_sub(rows.max(1)),
+                _ => (h.scroll + rows.max(1)).min(max),
+            };
         }),
-        BaseKey::Right | BaseKey::Char('l') if !key.ctrl => help_scroll(app, |help| {
-            if help.topic + 1 < Topic::all().len() {
-                help.topic += 1;
-                help.scroll = 0;
-            }
-        }),
-        BaseKey::Home => help_scroll(app, |help| help.scroll = 0),
         _ => {}
     }
     true
 }
 
 fn find_key(app: &mut App, key: Key) -> bool {
-    let rows = app.rows.saturating_sub(4).max(1) as isize;
+    let area = Rect::new(0, 0, app.cols, app.rows);
+    let rows = draw::layout(app, area).cmd.y.saturating_sub(3).max(1) as usize;
     match (key.ctrl, key.alt, key.shift, key.base) {
-        (_, _, _, BaseKey::Esc) | (_, _, _, BaseKey::F(10)) if !key.ctrl => {
-            if let Some(Job::Find(f)) = app.job.as_mut() {
-                f.cancel = true;
+        (false, false, false, BaseKey::Esc | BaseKey::F(10)) => {
+            if matches!(app.screens.last(), Some(Screen::Find(s)) if s.scanning) {
+                app.job = None;
             }
             app.screens.pop();
         }
-        (_, _, _, BaseKey::Up) => {
+        (false, false, false, base @ (BaseKey::Home | BaseKey::End | BaseKey::Up | BaseKey::Down | BaseKey::PageUp | BaseKey::PageDown)) => {
             if let Some(Screen::Find(find)) = app.screens.last_mut() {
-                find.move_by(-1);
-            }
-        }
-        (_, _, _, BaseKey::Down) => {
-            if let Some(Screen::Find(find)) = app.screens.last_mut() {
-                find.move_by(1);
-            }
-        }
-        (_, _, _, BaseKey::PageUp) => {
-            if let Some(Screen::Find(find)) = app.screens.last_mut() {
-                find.move_by(-rows);
-            }
-        }
-        (_, _, _, BaseKey::PageDown) => {
-            if let Some(Screen::Find(find)) = app.screens.last_mut() {
-                find.move_by(rows);
+                match base {
+                    BaseKey::Home => find.cursor = 0,
+                    BaseKey::End => find.cursor = find.hits.len().saturating_sub(1),
+                    BaseKey::Up => find.move_by(-1),
+                    BaseKey::Down => find.move_by(1),
+                    BaseKey::PageUp => find.move_by(-(rows as isize)),
+                    BaseKey::PageDown => find.move_by(rows as isize),
+                    _ => unreachable!(),
+                }
+                find.ensure_visible(rows);
             }
         }
         (_, _, _, BaseKey::F(3)) => {
@@ -417,11 +561,13 @@ fn find_key(app: &mut App, key: Key) -> bool {
                 Some(Screen::Find(find)) => find
                     .hits
                     .get(find.cursor)
-                    .map(|h| (h.path.clone(), h.is_dir)),
+                    .cloned(),
                 _ => None,
             };
-            if let Some((path, false)) = hit {
-                if let Ok(v) = actions::configured_viewer(app, &path) {
+            if let Some(hit) = hit.filter(|h|!h.is_dir) {
+                #[cfg(target_os="linux")]
+                if crate::findfile::archive::view(app,&hit){return true;}
+                if let Ok(v) = actions::configured_viewer(app, &hit.path) {
                     app.screens.push(Screen::Viewer(v));
                 }
             }
@@ -432,8 +578,22 @@ fn find_key(app: &mut App, key: Key) -> bool {
                 _ => None,
             };
             if let Some(hit) = hit {
-                app.enter_dir(hit.dir);
+                #[cfg(target_os="linux")]
+                if crate::findfile::archive::locate(app,&hit){ensure_active_file_visible(app);return true;}
+                if !crate::platform::fs::exists(&hit.path) { return true; }
+                if app.active_side().view != PanelView::Files && app.side(app.active.other()).view == PanelView::Files {
+                    app.active = app.active.other();
+                }
+                app.active_side_mut().restore_files();
+                app.active_side_mut().visible = true;
+                if !matches!(&app.active_side().files.place, crate::filelist::Place::Dir(p) if *p == hit.dir) {
+                    app.enter_dir(hit.dir);
+                }
                 app.active_side_mut().files.position_on(&hit.name);
+                ensure_active_file_visible(app);
+                if matches!(app.screens.last(), Some(Screen::Find(s)) if s.scanning) {
+                    app.job = None;
+                }
                 app.screens.pop();
             }
         }
@@ -446,16 +606,26 @@ fn switch_view_file(app: &mut App, next: bool) {
     let Some(path) = actions::adjacent_file(app, next) else {
         return;
     };
-    app.screens.pop();
-    if let Ok(v) = actions::configured_viewer(app, &path) {
-        app.remember_view(&path);
-        app.screens.push(Screen::Viewer(v));
-        let files = &mut app.active_side_mut().files;
-        files.move_by(if next { 1 } else { -1 });
+    match actions::configured_viewer(app,&path) {
+        Ok(mut viewer) => {
+            crate::poscache::save_current(app);
+            if let Some(Screen::Viewer(previous))=app.screens.last_mut() {
+                viewer.names=std::mem::take(&mut previous.names);
+                *previous=viewer;
+            }
+            app.remember_view(&path);
+            if let Some(name)=path.file_name(){app.active_side_mut().files.position_on(&name.to_string_lossy());}
+        }
+        Err(error)=>actions::warn(app,"Viewer",&error),
     }
 }
 
 fn panel_key(app: &mut App, key: Key) {
+    if app.active_side().view == PanelView::Files && app.active_side().visible {
+        if let crate::filelist::Place::Provider(provider) = app.active_side().files.place.clone() {
+            if app.plugin_keys_allowed() && provider.process_key(app,key) { return; }
+        }
+    }
     if !matches!(key.base, BaseKey::Char(' ') if key.ctrl)
         && !(key.base == BaseKey::Tab && !app.left.visible && !app.right.visible)
     {
@@ -473,6 +643,7 @@ fn panel_key(app: &mut App, key: Key) {
         app.config.panel.show_bytes = !app.config.panel.show_bytes;
         return;
     }
+    if !app.fast.is_empty() && crate::fastfind::key(app, key) { return; }
     if crate::auxpanel::handle_key(app,key) {return;}
     let page = panel_page(app);
     if !key.shift { app.active_side_mut().files.end_shift_selection(); }
@@ -485,8 +656,10 @@ fn panel_key(app: &mut App, key: Key) {
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, BaseKey::F(1)) => actions::help(app, Topic::Main),
         (false, false, false, BaseKey::F(2)) => actions::user_menu(app),
-        (false, false, false, BaseKey::F(3)) => actions::view(app),
-        (false, false, false, BaseKey::F(4)) => actions::edit(app, false),
+        (false, alt, false, BaseKey::F(3)) => actions::panel_document(app, false, alt),
+        (false, alt, false, BaseKey::F(4)) => actions::panel_document(app, true, alt),
+        (true, false, true, BaseKey::F(3)) => actions::view(app),
+        (true, false, true, BaseKey::F(4)) => actions::edit(app, false),
         (false, false, true, BaseKey::F(4)) => actions::edit(app, true),
         (false, false, true, BaseKey::F(5)) => actions::transfer_current(app, false),
         (false, false, true, BaseKey::F(6)) => actions::transfer_current(app, true),
@@ -510,10 +683,10 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, false, BaseKey::F(12)) => actions::run_menu(app, "screens"),
         (false, true, false, BaseKey::F(1)) => app
             .modal
-            .push(Modal::List(crate::menus::drive_menu(SideId::Left))),
+            .push(Modal::List(crate::menus::app_drive_menu(app, SideId::Left))),
         (false, true, false, BaseKey::F(2)) => app
             .modal
-            .push(Modal::List(crate::menus::drive_menu(SideId::Right))),
+            .push(Modal::List(crate::menus::app_drive_menu(app, SideId::Right))),
         (false, true, false, BaseKey::F(8)) => actions::run_menu(app, "history"),
         (false, true, false, BaseKey::F(9)) => actions::run_menu(app, "video"),
         (false, true, false, BaseKey::F(10)) => actions::run_menu(app, "findfolder"),
@@ -630,11 +803,12 @@ fn panel_key(app: &mut App, key: Key) {
         }
         (true, false, false, BaseKey::Enter) => insert_name(app, false),
         (true, false, false, BaseKey::Char('f') | BaseKey::Char('F')) => insert_name(app, true),
-        (false, true, false, BaseKey::Char(c)) if c.is_ascii_alphanumeric() => {
-            app.fast.push(c.to_ascii_lowercase());
-            let prefix = app.fast.clone();
-            app.active_side_mut().files.jump_prefix(&prefix);
-            ensure_active_file_visible(app);
+        (true,false,true,BaseKey::Char(c @ '0'..='9'))=>{
+            if let crate::filelist::Place::Dir(dir)=&app.active_side().files.place {
+                let dir=dir.clone();
+                app.config.shortcuts.resize(10,None);
+                app.config.shortcuts[c.to_digit(10).unwrap() as usize]=Some(dir);
+            }
         }
         (true, false, false, BaseKey::Char(' ')) => complete(app),
         (false, false, false, BaseKey::Tab) => {
@@ -656,6 +830,7 @@ fn panel_key(app: &mut App, key: Key) {
                 app.active_side_mut().restore_files();
             }
         }
+        (true, false, false, BaseKey::PageDown) => actions::alternate_open(app),
         (false, false, false, BaseKey::Enter) if !app.cmdline.is_empty() => {
             actions::execute_cmdline(app);
         }
@@ -795,6 +970,9 @@ fn panel_key(app: &mut App, key: Key) {
         (false, false, _, BaseKey::Char(c)) => {
             app.fast.clear();
             insert_command_text(app, &c.to_string());
+        }
+        (false, true, _, BaseKey::Char(_)) => {
+            crate::fastfind::key(app, key);
         }
         _ => {}
     }
@@ -992,12 +1170,15 @@ fn complete(app: &mut App) {
 }
 
 fn paste(app: &mut App, text: &str) {
+    if !app.fast.is_empty() && app.modal.is_empty() && app.screens.last().is_none(){crate::fastfind::append(app,text);return;}
     if let Some(modal) = app.modal.last_mut() {
         modal.paste(text);
         return;
     }
     if let Some(Screen::Editor(ed)) = app.screens.last_mut() {
         ed.insert_text(text);
+        ed.ensure_visible(usize::from(app.rows.saturating_sub(5)).max(1));
+        ed.fit_horizontal(usize::from(app.cols.saturating_sub(8)));
         return;
     }
     if app.screens.last().is_none() {
@@ -1069,6 +1250,8 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
             _ => return,
         };
         #[cfg(target_os = "linux")]
+        if crate::plugin_events::veto_dialog_close(app, &outcome) { return; }
+        #[cfg(target_os = "linux")]
         if crate::file_attributes::finish(app, &outcome) { return; }
         match outcome {
             WidgetOut::Rejected { title, message } => actions::warn(app, &title, &message),
@@ -1101,7 +1284,7 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
                 match app.side(id).view {
                     PanelView::Files if app.config.panel.sort_mode && mouse.x == rect.x + 1 => {
                         if button == MouseButton::Left {
-                            app.modal.push(Modal::List(crate::menus::drive_menu(id)));
+                            app.modal.push(Modal::List(crate::menus::app_drive_menu(app, id)));
                         } else {
                             actions::open_sort_for(app, id);
                         }
@@ -1168,7 +1351,24 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
         MouseKind::Drag(_) if app.pressed_keybar.is_some() => return,
         _ => {}
     }
-    if matches!(app.modal.last(), Some(Modal::Help(_))) { return; }
+    if matches!(app.modal.last(),Some(Modal::Help(_))) || (app.modal.is_empty() && matches!(app.screens.last(),Some(Screen::Help(_)))) {
+        let rect = draw::help_rect(app, Rect::new(0,0,app.cols,app.rows));
+        let content = rect.inner(ratatui::layout::Margin {horizontal:2, vertical:2});
+        match mouse.kind {
+            MouseKind::Up(MouseButton::Left) if in_rect(mouse,content) =>
+                help_link(app,Some((usize::from(mouse.y-content.y),usize::from(mouse.x-content.x),usize::from(content.width)))),
+            MouseKind::ScrollDown=>{help_key(app,Key::plain(BaseKey::Down));}
+            MouseKind::ScrollUp=>{help_key(app,Key::plain(BaseKey::Up));}
+            _=>{}
+        }
+        return;
+    }
+    if app.modal.is_empty() && hit.is_none() && mouse.y>0 && mouse.y<regions.cmd.y.saturating_sub(2) {
+        if let Some(Screen::Editor(ed))=app.screens.last_mut(){
+            ed.mouse(mouse,usize::from(regions.cmd.y.saturating_sub(3)),usize::from(app.cols.saturating_sub(8)));
+            return;
+        }
+    }
     if crate::tree::picker_mouse(app, mouse) || app.screens.last().is_some() || hit.is_some() { return; }
     if mouse.kind == MouseKind::Down(MouseButton::Left)
         && mouse.y == regions.cmd.y && mouse.x == regions.cmd.right().saturating_sub(1)
@@ -1214,7 +1414,7 @@ fn on_mouse(app: &mut App, mouse: Mouse) {
                 && mouse.x < rect.x + 2 + header
             {
                 if button == MouseButton::Left {
-                    app.modal.push(Modal::List(crate::menus::drive_menu(id)));
+                    app.modal.push(Modal::List(crate::menus::app_drive_menu(app, id)));
                 } else {
                     actions::open_sort_for(app, id);
                 }
@@ -2112,11 +2312,10 @@ mod screen_switch_tests {
         assert!(matches!(app.screens.last(), Some(Screen::Viewer(_))));
         assert_eq!(fs::read_bytes(&path).unwrap(), b"new original");
 
-        // The editor currently cannot open NUL files. Keep the viewer on failure.
+        // File switching preserves embedded NUL characters.
         fs::write_bytes(&path, b"a\0b").unwrap();
         press(&mut app, BaseKey::F(6));
-        assert!(matches!(app.screens.last(), Some(Screen::Viewer(_))));
-        assert!(!app.modal.is_empty());
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.lines[0] == "a\0b"));
     }
 
     #[test]
@@ -2338,5 +2537,115 @@ mod history_activation_tests {
             };
             key(&mut app, BaseKey::F(10), false, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+    use crate::platform::fs::TestScratchDir;
+
+    fn bookmark(app: &mut App, digit: char, store: bool) {
+        let mut key = Key::char(digit);
+        key.ctrl = true;
+        key.shift = store;
+        on_input(app, Input::Key(key));
+    }
+
+    #[test]
+    fn editor_bookmarks_and_last_cursor_round_trip_independently_by_exact_path() {
+        let dir = TestScratchDir::new();
+        for name in ["report", "Report"] {
+            std::fs::write(dir.file(name), "zero\none\ntwo\nthree").unwrap();
+        }
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.live_history_db = Some(dir.file("far.db"));
+        app.left.files.position_on("report");
+        let press = |app: &mut App, base| on_input(app, Input::Key(Key::plain(base)));
+        press(&mut app, BaseKey::F(4));
+        press(&mut app, BaseKey::Down);
+        press(&mut app, BaseKey::Right);
+        bookmark(&mut app, '7', true);
+        press(&mut app, BaseKey::Down);
+        press(&mut app, BaseKey::F(10));
+        press(&mut app, BaseKey::F(4));
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if (ed.row,ed.col)==(2,1)));
+        bookmark(&mut app, '7', false);
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if (ed.row,ed.col)==(1,1)));
+        press(&mut app, BaseKey::F(10));
+        app.left.files.position_on("Report");
+        press(&mut app, BaseKey::F(4));
+        bookmark(&mut app, '7', false);
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if (ed.row,ed.col)==(0,0)));
+        press(&mut app, BaseKey::F(10));
+        app.config.editor.save_pos = false;
+        app.left.files.position_on("report");
+        press(&mut app, BaseKey::F(4));
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if ed.row == 0));
+        bookmark(&mut app, '7', false);
+        assert!(matches!(app.screens.last(), Some(Screen::Editor(ed)) if (ed.row,ed.col)==(1,1)));
+    }
+
+    #[test]
+    fn viewer_bookmark_and_top_position_survive_closing_the_viewer() {
+        let dir = TestScratchDir::new();
+        std::fs::write(dir.file("text"), (0..100).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        let mut app = App::fresh(dir.0.clone(), dir.0.clone());
+        app.config.live_history_db = Some(dir.file("far.db"));
+        app.left.files.position_on("text");
+        let press = |app: &mut App, base| on_input(app, Input::Key(Key::plain(base)));
+        press(&mut app, BaseKey::F(3));
+        press(&mut app, BaseKey::Down);
+        bookmark(&mut app, '9', true);
+        press(&mut app, BaseKey::Down);
+        press(&mut app, BaseKey::F(10));
+        press(&mut app, BaseKey::F(3));
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(v)) if v.top == 2));
+        bookmark(&mut app, '9', false);
+        assert!(matches!(app.screens.last(), Some(Screen::Viewer(v)) if v.top == 1));
+    }
+}
+
+#[cfg(test)]
+mod position_edit_tests {
+    use super::*;
+    use crate::platform::fs::TestScratchDir;
+
+    fn key(app: &mut App, base: BaseKey, ctrl: bool, shift: bool) {
+        on_input(app, Input::Key(Key {base,ctrl,shift,alt:false}));
+    }
+
+    #[test]
+    fn numbered_bookmark_tracks_line_splits_and_undo_without_changing_file_text() {
+        let scratch = TestScratchDir::new();
+        std::fs::write(scratch.file("test"), b"one\ntwo\nthree").unwrap();
+        let mut app=App::fresh(scratch.0.clone(),scratch.0.clone());
+        app.left.files.position_on("test");
+        key(&mut app, BaseKey::F(4), false,false);
+        key(&mut app, BaseKey::Down,false,false);
+        key(&mut app, BaseKey::Char('4'),true,true);
+        key(&mut app, BaseKey::Enter,false,false);
+        key(&mut app, BaseKey::Home,true,false);
+        key(&mut app, BaseKey::Char('4'),true,false);
+        assert!(matches!(app.screens.last(),Some(Screen::Editor(ed)) if ed.row==2 && ed.lines[ed.row]=="two"));
+        key(&mut app, BaseKey::Char('z'),true,false);
+        key(&mut app, BaseKey::Char('4'),true,false);
+        assert!(matches!(app.screens.last(),Some(Screen::Editor(ed)) if ed.row==1 && ed.lines[ed.row]=="two"));
+    }
+
+    #[test]
+    fn f6_transfers_top_line_through_multibyte_text_and_mixed_line_endings() {
+        let scratch=TestScratchDir::new();
+        let text=(0..100).map(|n| format!("α {n}{}", if n%2==0 {"\r\n"} else {"\n"})).collect::<String>();
+        std::fs::write(scratch.file("source"),text).unwrap();
+        let mut app=App::fresh(scratch.0.clone(),scratch.0.clone());
+        app.left.files.position_on("source");
+        key(&mut app,BaseKey::F(3),false,false);
+        for _ in 0..7 {key(&mut app,BaseKey::Down,false,false);}
+        key(&mut app,BaseKey::F(6),false,false);
+        assert!(matches!(app.screens.last(),Some(Screen::Editor(ed)) if ed.row==7 && ed.top==7));
+        if let Some(Screen::Editor(ed))=app.screens.last_mut(){ed.row=14;ed.top=11;}
+        key(&mut app,BaseKey::F(6),false,false);
+        assert!(matches!(app.screens.last(),Some(Screen::Viewer(v)) if v.top==11));
     }
 }

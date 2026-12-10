@@ -96,7 +96,9 @@ impl Side {
             PanelView::Tree => self.tree = TreePanel::default(),
             PanelView::Info | PanelView::Quick => self.auxiliary = Default::default(),
             PanelView::Procs => self.procs = Default::default(),
-            PanelView::Files => {}
+            PanelView::Files => {
+                if matches!(&self.files.place,Place::Provider(p) if p.veto_close()) { return; }
+            }
         }
         self.view = view;
     }
@@ -158,8 +160,61 @@ pub use crate::cmdline::CmdLine;
 
 #[derive(Clone, Debug)]
 pub struct ShellCmd {
+    program: Option<PathBuf>,
+    pub(crate) batch: Vec<(std::ops::Range<usize>, Option<(SideId, crate::filelist::SelectionItem)>)>,
+    pub(crate) lists: Vec<std::sync::Arc<crate::platform::command_list::CommandList>>,
     pub line: String,
     pub cwd: PathBuf,
+}
+
+impl ShellCmd {
+    pub(crate) fn new(line: String, cwd: PathBuf) -> Self {
+        Self {
+            line,
+            cwd,
+            program: None,
+            batch: Vec::new(),
+            lists: Vec::new(),
+        }
+    }
+
+    pub(crate) fn program(path: PathBuf, cwd: PathBuf) -> Self {
+        let mut command = Self::new(path.display().to_string(), cwd);
+        command.program = Some(path);
+        command
+    }
+
+    pub fn execute(&self, app: &mut App) -> std::io::Result<i32> {
+        let stack_top = app.directory_stack.last().cloned();
+        if let Some(path) = &self.program {
+            return crate::platform::process::run_program_with_stack(
+                path,
+                &self.cwd,
+                stack_top.as_deref(),
+            );
+        }
+        let run = |line: &str| {
+            crate::platform::process::run_with_directory_stack(
+                line,
+                &self.cwd,
+                stack_top.as_deref(),
+            )
+        };
+        if self.batch.is_empty() {
+            return run(&self.line);
+        }
+        let mut status = 0;
+        for (range, mark) in &self.batch {
+            status = run(&self.line[range.clone()])?;
+            if status == 130 {
+                break;
+            }
+            if let Some((side, item)) = mark {
+                app.side_mut(*side).files.clear_completed_item(*item);
+            }
+        }
+        Ok(status)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -169,8 +224,30 @@ pub(crate) struct CurrentTransferSource {
     pub side: SideId,
 }
 
+/// Far's History::AddToHistory bit positions.
+#[derive(Clone, Copy)]
+pub(crate) enum HistoryKind {
+    Command = 0,
+    Folder = 1,
+    View = 2,
+    Dialog = 3,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MacroInput {
+    pub history_mask: u8,
+    pub skip_plugin_keys: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct App {
+    pub(crate) macro_input: MacroInput,
+    #[cfg(target_os = "linux")]
+    pub(crate) macro_recording: Option<crate::platform::native_macro::recording::Recording>,
+    #[cfg(target_os = "linux")]
+    pub(crate) native_plugins: Vec<std::rc::Rc<crate::platform::native_plugin::NativePlugin>>,
+    #[cfg(target_os="linux")]
+    pub(crate) archive_probes:Option<std::rc::Rc<crate::platform::native_analysis::Probes>>,
     pub config: Config,
     /// An embedded host can supply its volume boundaries instead of the system mount table.
     pub tree_mount_roots: Option<Vec<PathBuf>>,
@@ -188,9 +265,15 @@ pub struct App {
     pub(crate) info_view_wrap: Option<bool>,
     pub(crate) quick_view_wrap: Option<bool>,
     pub(crate) current_transfer: Option<CurrentTransferSource>,
+    pub(crate) pending_delete: Option<(Vec<crate::filelist::Entry>, crate::jobs::DeleteJob)>,
     pub(crate) pending_tree_target: Option<crate::tree::OperationTarget>,
     pub shell: Option<ShellCmd>,
+    pub(crate) last_find: Option<crate::findfile::FindQuery>,
+    pub(crate) last_apply_command: String,
+    video_maximized:bool,
+    video_request:Option<bool>,
     pub fast: String,
+    pub(crate) grabber:Option<crate::grabber::Grabber>,
     pub group: KeyGroup,
     pub(crate) pressed_message: Option<(String, usize)>,
     pub(crate) file_scroll: Option<crate::input::file_scroll::Capture>,
@@ -199,6 +282,7 @@ pub struct App {
     pub quit: bool,
     pub last_menu: Option<String>,
     pub(crate) pending_links: Option<crate::links::Pending>,
+    pub(crate) pending_editor_path: Option<(PathBuf, Option<crate::encoding::Encoding>)>,
     pub(crate) pending_mkdir: Option<crate::mkdir::Pending>,
     #[cfg(target_os = "linux")]
     pub(crate) pending_attributes: Option<crate::file_attributes::Pending>,
@@ -219,7 +303,15 @@ impl App {
         let home = platform::env::home();
         let left_path = config.left_path.clone().unwrap_or(cwd);
         let right_path = config.right_path.clone().unwrap_or(home);
-        Self::from_config(config, left_path, right_path)
+        let app = Self::from_config(config, left_path, right_path);
+        #[cfg(target_os = "linux")]
+        let app = {
+            let mut app = app;
+            app.native_plugins = platform::plugin_discovery::discover(app.config.plugins_manager.scan_symlinks);
+            platform::native_macro::load(&app);
+            app
+        };
+        app
     }
 
     /// Panels rooted at the given directories, ignoring the saved setup. Used by tests.
@@ -231,6 +323,13 @@ impl App {
         let left_opt = list_opt(&config, true);
         let right_opt = list_opt(&config, false);
         Self {
+            macro_input: MacroInput::default(),
+            #[cfg(target_os = "linux")]
+            macro_recording: None,
+            #[cfg(target_os = "linux")]
+            native_plugins: Vec::new(),
+            #[cfg(target_os="linux")]
+            archive_probes:None,
             tree_mount_roots: None,
             tree_cache_dir: None,
             tree_writes: Default::default(),
@@ -246,8 +345,14 @@ impl App {
             quick_view_wrap: None,
             current_transfer: None,
             pending_tree_target: None,
+            pending_delete: None,
             shell: None,
+            last_find: None,
+            last_apply_command: String::new(),
+            video_maximized:false,
+            video_request:None,
             fast: String::new(),
+            grabber:None,
             group: KeyGroup::Main,
             file_mouse_mark: None,
             file_scroll: None,
@@ -259,6 +364,7 @@ impl App {
             pending_attributes: None,
             pending_description: None,
             pending_links: None,
+            pending_editor_path: None,
             pending_mkdir: None,
             pending_job_descriptions: None,
             complete: Vec::new(),
@@ -391,6 +497,8 @@ impl App {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
+        #[cfg(target_os="linux")]
+        platform::native_macro::save(self);
         self.sync_config_from_panels();
         self.config.save()
     }
@@ -400,7 +508,20 @@ impl App {
         self.right.files.reload(None);
     }
 
+    pub(crate) fn history_allowed(&self, kind: HistoryKind) -> bool {
+        self.macro_input.history_mask & (1 << kind as u8) == 0
+    }
+    pub(crate) fn plugin_keys_allowed(&self) -> bool {
+        #[cfg(target_os="linux")]
+        if self.macro_recording.as_ref().is_some_and(|r| r.skips_plugin_keys()) {
+            return false;
+        }
+        !self.macro_input.skip_plugin_keys
+    }
     pub fn push_folder_history(&mut self, path: PathBuf) {
+        if !self.history_allowed(HistoryKind::Folder) {
+            return;
+        }
         Config::push_path(&mut self.config.history_folder, path, 64);
     }
 
@@ -420,6 +541,9 @@ impl App {
         }
         match place {
             Place::Dir(dir) => {
+                #[cfg(target_os="linux")]
+                if !entry.info.is_dir && !fs::is_executable(&entry.info) &&
+                    crate::plugin_menu::analyse_file(self,&entry.info.path) {return Activate::Navigated;}
                 if entry.info.is_dir {
                     let next = if entry.info.is_symlink {
                         platform::path::parse_user(
@@ -473,7 +597,16 @@ impl App {
                     Activate::RunFile(entry)
                 }
             }
-            Place::Provider(_) => Activate::None,
+            Place::Provider(p) => {
+                #[cfg(target_os="linux")]
+                if !entry.info.is_dir && crate::plugin_menu::analyse_archive_member(self, &entry) {
+                    return Activate::Navigated;
+                }
+                if entry.info.is_dir && p.set_directory(&entry.info.name,entry.provider.as_ref().map(|data|data.key)) {
+                    self.active_side_mut().files.reload(None);
+                    Activate::Navigated
+                } else { Activate::None }
+            }
             Place::Temp { .. } => {
                 if entry.info.is_dir && fs::exists(&entry.info.path) {
                     self.enter_dir(entry.info.path.clone());
@@ -576,7 +709,11 @@ impl App {
                     side.files.position_on(&leaf);
                 }
             }
-            Place::Provider(_) => self.active_side_mut().files.leave_provider(),
+            Place::Provider(p) => {
+                if p.has_parent_directory() {
+                    if p.set_directory("..",None) { self.active_side_mut().files.reload(None); }
+                } else if !p.veto_close() { self.active_side_mut().files.leave_provider(); }
+            }
             Place::Temp { .. } => {
                 self.restore_dir_from_history();
             }
@@ -626,6 +763,12 @@ impl App {
         self.work_dir()
     }
 
+    pub(crate) fn toggle_video(&mut self) {
+        self.video_maximized=!self.video_maximized;
+        self.video_request=Some(self.video_maximized);
+    }
+    pub fn take_video_request(&mut self)->Option<bool>{self.video_request.take()}
+
     pub fn terminal_title(&self) -> String {
         let side = self.active_side();
         if self.screens.last().is_none() && side.view == PanelView::Quick {
@@ -647,6 +790,9 @@ impl App {
     }
 
     pub fn remember_view(&mut self, path: &Path) {
+        if !self.history_allowed(HistoryKind::View) {
+            return;
+        }
         Config::push_path(&mut self.config.history_view, path.to_path_buf(), 64);
     }
 }

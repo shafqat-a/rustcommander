@@ -2,6 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) fn is_defined(key: &str) -> bool {
+    !key.is_empty() && !key.contains(['=', '\0']) && std::env::var_os(key).is_some()
+}
+
 pub fn var(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|s| !s.is_empty())
 }

@@ -72,7 +72,23 @@ pub fn poll(timeout: Duration) -> io::Result<Option<Input>> {
     Ok(map_event(event::read()?))
 }
 
+/// xterm window operations. The terminal reports its resulting size through Resize.
+pub fn maximize_window(maximize:bool)->io::Result<()> {
+    let mut out=stdout().lock();
+    out.write_all(if maximize {b"\x1b[9;1t"} else {b"\x1b[9;0t"})?;
+    out.flush()
+}
+
 fn map_event(event: Event) -> Option<Input> {
+    use crossterm::event::{KeyCode,KeyModifiers,ModifierKeyCode};
+    thread_local! { static RIGHT_CTRL:std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
+    if let Event::Key(k)=&event {
+        if k.code==KeyCode::Modifier(ModifierKeyCode::RightControl) {
+            RIGHT_CTRL.set(k.kind!=KeyEventKind::Release);
+        } else if k.kind!=KeyEventKind::Release && k.modifiers==KeyModifiers::CONTROL && RIGHT_CTRL.get() {
+            if let KeyCode::Char(c @ '0'..='9')=k.code {return Some(Input::RightCtrlDigit(c as u8-b'0'));}
+        }
+    } else if matches!(event,Event::FocusLost){RIGHT_CTRL.set(false);}
     match event {
         Event::Key(key) => map_key(key).map(Input::Key),
         Event::Mouse(mouse) => map_mouse(mouse).map(Input::Mouse),
@@ -255,6 +271,50 @@ mod focus_tests {
             crate::input::on_input(&mut app, map_event(event).unwrap());
             assert_eq!(app.group, crate::keys::KeyGroup::Main);
             assert!(app.modal.is_empty());
+        }
+    }
+}
+
+/// While the child and UI share a foreground process group, Ctrl+C must reach
+/// the child and leave the parent available to restore the terminal.
+pub struct ShellInterrupt {
+    #[cfg(unix)]
+    previous: libc::sigaction,
+}
+
+impl ShellInterrupt {
+    pub fn install() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            extern "C" fn interrupt(_: libc::c_int) {}
+            // A caught signal resets to SIG_DFL at exec. SIG_IGN would also
+            // disable Ctrl+C in the program we are about to launch.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = interrupt as *const () as usize;
+                action.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut action.sa_mask);
+                let mut previous = std::mem::MaybeUninit::uninit();
+                if libc::sigaction(libc::SIGINT, &action, previous.as_mut_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(Self {
+                    previous: previous.assume_init(),
+                })
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {})
+        }
+    }
+}
+
+impl Drop for ShellInterrupt {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut());
         }
     }
 }

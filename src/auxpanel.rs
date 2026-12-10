@@ -42,50 +42,10 @@ struct Source {
     user_format: i64,
     show_cd: bool,
     show_power: bool,
+    follow_links: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-struct DirectoryStats {
-    pending: Vec<PathBuf>,
-    files: u64,
-    folders: u64,
-    bytes: u64,
-    allocated: u64,
-    slack: u64,
-    cluster: Option<u64>,
-    hardlinks: std::collections::HashSet<(u64, u64)>,
-    interrupted: bool,
-    error: Option<String>,
-}
-impl DirectoryStats {
-    fn step(&mut self) {
-        let Some(dir) = self.pending.pop() else {
-            return;
-        };
-        match fs::directory_allocations(&dir) {
-            Ok(items) => {
-                for (item, identity) in items {
-                    if item.is_dir {
-                        self.folders += 1;
-                        if !item.is_symlink {
-                            self.pending.push(item.path);
-                        }
-                    } else {
-                        self.files += 1;
-                        self.bytes = self.bytes.saturating_add(item.size);
-                        if identity.is_none_or(|id| self.hardlinks.insert(id)) {
-                            self.allocated = self.allocated.saturating_add(item.allocation_size);
-                            self.slack = self
-                                .slack
-                                .saturating_add(item.allocation_size.saturating_sub(item.size));
-                        }
-                    }
-                }
-            }
-            Err(e) => self.error = Some(format!("{}: {e}", dir.display())),
-        }
-    }
-}
+use crate::jobs::DirectoryStats;
 
 #[derive(Clone, Debug, Default)]
 pub struct PanelContent {
@@ -214,6 +174,7 @@ fn source(app: &App, id: SideId) -> Source {
         user_format: app.config.info_panel.user_name_format,
         show_cd: app.config.info_panel.show_cd_info,
         show_power: app.config.info_panel.show_power_status,
+        follow_links: app.config.system.scan_junction,
     }
 }
 
@@ -385,13 +346,9 @@ impl QuickView {
                         .push(PanelLine::Text(format!("Symlink: {target}")));
                 }
                 panel.text.lines.resize(3, PanelLine::Text(String::new()));
-                panel.stats = Some(DirectoryStats {
-                    pending: vec![path.clone()],
-                    cluster: fs::get_disk_size(path)
-                        .ok()
-                        .and_then(|size| size.cluster_size),
-                    ..Default::default()
-                });
+                let mut stats = DirectoryStats::new(path.clone());
+                stats.follow_links = key.follow_links;
+                panel.stats = Some(stats);
             } else {
                 panel.file_type = platform::panel_info::file_type(path);
                 if let Err(error) = panel.text.open(path, config) {
@@ -531,7 +488,7 @@ impl PanelContent {
                 .unwrap_or(0)
                 + 1;
             for (index, value) in [
-                stats.folders.to_string(),
+                stats.dirs.to_string(),
                 stats.files.to_string(),
                 metric(stats.bytes, show_bytes),
                 format!(
@@ -572,27 +529,7 @@ impl PanelContent {
         }
         if let Some(v) = self.viewer() {
             let space = rows.saturating_sub(lines.len());
-            if v.hex {
-                lines.extend(v.hex_lines(space));
-            } else {
-                for line in v.lines.iter().skip(v.top) {
-                    if lines.len() >= rows {
-                        break;
-                    }
-                    let text: String = line.chars().skip(v.left).collect();
-                    if v.wrap && width > 0 {
-                        let mut chars = text.chars().peekable();
-                        if chars.peek().is_none() {
-                            lines.push(String::new());
-                        }
-                        while chars.peek().is_some() && lines.len() < rows {
-                            lines.push(chars.by_ref().take(width).collect());
-                        }
-                    } else {
-                        lines.push(text);
-                    }
-                }
-            }
+            lines.extend(v.visible_lines(width,space));
         }
         if quick && interior >= 2 {
             lines.resize(rows, String::new());
@@ -791,7 +728,8 @@ pub(crate) fn handle_key(app: &mut App, key: Key) -> bool {
         return false;
     }
     let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
-    let height = crate::draw::layout(app, area).panel(id).map_or(0, |rect| rect.height);
+    let rect = crate::draw::layout(app, area).panel(id).unwrap_or_default();
+    let height=rect.height;
     let page = app.side(id).auxiliary.viewer_rows(height);
     let other = id.other();
     let plain = !key.ctrl && !key.alt && !key.shift;
@@ -881,6 +819,7 @@ pub(crate) fn handle_key(app: &mut App, key: Key) -> bool {
     }
     if page == 0 { return false; }
     if let Some(v) = app.side_mut(id).auxiliary.viewer_mut() {
+        v.set_width(usize::from(rect.width.saturating_sub(2)));
         match (key.ctrl, key.alt, key.shift, key.base) {
             (false, false, false, F(7)) => actions::search_dialog(app),
             (false, false, true, F(7)) => {

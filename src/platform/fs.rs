@@ -128,6 +128,48 @@ pub fn prefer_crlf() -> bool {
     cfg!(windows)
 }
 
+/// A cloneable cursor over a directory stream. A search job normally owns the
+/// only cursor. A cloned job shares entries already read and advances independently.
+#[derive(Debug, Clone)]
+pub(crate) struct ScanEntries {
+    data: std::sync::Arc<std::sync::Mutex<ScanDirectory>>,
+    offset: usize,
+}
+
+#[derive(Debug)]
+struct ScanDirectory {
+    entries: std::fs::ReadDir,
+    seen: Vec<Option<FileInfo>>,
+}
+
+impl ScanEntries {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let entries = std::fs::read_dir(path)?;
+        Ok(Self {
+            data: std::sync::Arc::new(std::sync::Mutex::new(ScanDirectory { entries, seen: Vec::new() })),
+            offset: 0,
+        })
+    }
+
+    pub fn next(&mut self) -> Option<Option<FileInfo>> {
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = data.seen.get(self.offset) {
+            self.offset += 1;
+            return Some(entry.clone());
+        }
+        let info = data.entries.next()?.ok().and_then(|entry| info_from_entry(&entry).ok());
+        // Single-owner scans do not keep the file metadata once it has been delivered.
+        if std::sync::Arc::strong_count(&self.data) > 1 {
+            data.seen.push(info.clone());
+            self.offset += 1;
+        } else {
+            data.seen.clear();
+            self.offset = 0;
+        }
+        Some(info)
+    }
+}
+
 pub fn read_directory(path: &Path) -> io::Result<Vec<FileInfo>> {
     let mut out = Vec::new();
     for ent in std::fs::read_dir(path)? {
@@ -370,6 +412,10 @@ pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
 
 /// Only regular description files can be consumed while loading a panel.
 pub fn read_description_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    read_regular_bytes(path)
+}
+
+pub(crate) fn read_regular_bytes(path: &Path) -> io::Result<Vec<u8>> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -379,7 +425,7 @@ pub fn read_description_bytes(path: &Path) -> io::Result<Vec<u8>> {
     }
     let mut file = options.open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "description is not a regular file"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"));
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
@@ -457,6 +503,15 @@ pub fn read_bytes_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>
 /// so switching a selected path to a pipe cannot hang the terminal.
 pub fn read_preview(path: &Path, offset:u64, length:u64) -> io::Result<(Vec<u8>, u64)> {
     use std::io::{Seek,SeekFrom};
+    let mut file = open_regular_read(path)?;
+    let metadata = file.metadata()?;
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(offset))?;
+    file.take(length).read_to_end(&mut bytes)?;
+    Ok((bytes, metadata.len()))
+}
+
+pub(crate) fn open_regular_read(path: &Path) -> io::Result<File> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::other("Not a regular file"));
     }
@@ -467,13 +522,10 @@ pub fn read_preview(path: &Path, offset:u64, length:u64) -> io::Result<(Vec<u8>,
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NONBLOCK);
     }
-    let mut file = opts.open(path)?;
+    let file = opts.open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() { return Err(io::Error::other("Not a regular file")); }
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(offset))?;
-    file.take(length).read_to_end(&mut bytes)?;
-    Ok((bytes, metadata.len()))
+    Ok(file)
 }
 
 pub fn open_read(path: &Path) -> io::Result<File> {
@@ -496,6 +548,36 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
     }
     std::fs::write(path, bytes)
+}
+
+/// Size and write time of the referent, including when opened through a symlink.
+pub(crate) fn editor_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// Replace ordinary files atomically. Preserve the identity of a file with
+/// multiple hard links, and follow an editor-opened symlink to its referent.
+pub(crate) fn save_editor_bytes(path:&Path,bytes:&[u8])->io::Result<()> {
+    #[cfg(target_os="linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let target=match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_symlink()=>std::fs::canonicalize(path)?,
+            Ok(_)=>path.to_owned(),
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>path.to_owned(),
+            Err(e)=>return Err(e),
+        };
+        if let Some(parent)=target.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
+        if let Ok(meta) = std::fs::metadata(&target) {
+            // A replace must respect the same write permissions as an in-place save.
+            std::fs::OpenOptions::new().write(true).open(&target)?;
+            if meta.nlink() > 1 { return write_bytes(&target,bytes); }
+        }
+        replace_bytes(&target,bytes,false)
+    }
+    #[cfg(not(target_os="linux"))]
+    {write_bytes(path,bytes)}
 }
 
 /// Replace a description file only after its complete byte stream has been prepared.
@@ -876,33 +958,19 @@ fn file_id(meta: &std::fs::Metadata) -> u64 {
     }
 }
 
+pub(crate) mod wipe;
+
 /// Overwrite file contents with zeros, then delete. Directories are removed after their files are wiped.
 pub fn wipe(path: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.is_dir() {
-        let entries = read_directory(path)?;
-        for ent in entries {
-            wipe(&ent.path)?;
-        }
-        std::fs::remove_dir(path)
-    } else if meta.file_type().is_symlink() {
-        std::fs::remove_file(path)
-    } else {
-        wipe_file(path, meta.len())?;
-        std::fs::remove_file(path)
+        let directory=wipe::Directory::open(path)?;
+        for child in read_transfer_directory(&directory.path())? { wipe(&child.path)?; }
+    } else if !meta.is_symlink() {
+        let mut file=wipe::WipeFile::open(path)?;
+        while !file.step(path,0)? {}
     }
-}
-
-fn wipe_file(path: &Path, len: u64) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-    let chunk = vec![0u8; 64 * 1024];
-    let mut left = len;
-    while left > 0 {
-        let n = std::cmp::min(left, chunk.len() as u64) as usize;
-        file.write_all(&chunk[..n])?;
-        left -= n as u64;
-    }
-    file.sync_all()
+    wipe::remove_erased(path,meta.is_dir())
 }
 
 pub fn move_to_trash(path: &Path) -> io::Result<()> {

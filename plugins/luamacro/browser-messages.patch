@@ -1,0 +1,15 @@
+--- mbrowser.lua
++++ mbrowser.lua
+@@ -553,10 +553,10 @@
+       props.SelectIndex = 1
+     ----------------------------------------------------------------------------
+     elseif item.act == "help" then
+-      mf.postmacro(mf.acall, ShowHelp)
++      ShowHelp()
+     ----------------------------------------------------------------------------
+     elseif item.act == "info" and items[pos] then
+-      mf.postmacro(mf.acall, ShowInfo, items[pos].macro)
++      ShowInfo(items[pos].macro)
+     ----------------------------------------------------------------------------
+     elseif item.act == "hide" then -- hide inactive macros
+       ShowOnlyActive = not ShowOnlyActive

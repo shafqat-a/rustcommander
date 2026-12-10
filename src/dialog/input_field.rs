@@ -145,7 +145,13 @@ impl Dialog {
         };
         match &mut self.items[i].control {
             Control::Edit(edit) => edit_key(edit, key, dividers),
-            Control::Combo(choice) => choice.on_key(key, screen_rows.min(choice.items.len())),
+            Control::Combo(choice) => {
+                let before = choice.value_at(choice.selected);
+                let handled = choice.on_key(key, screen_rows.min(choice.items.len()));
+                let after = choice.value_at(choice.selected);
+                self.choice_changed(ItemId(i), before, after);
+                handled
+            }
             Control::ListBox(list) => list.on_key(key, usize::from(list.rows).min(visible_rows)),
             _ => false,
         }

@@ -474,9 +474,7 @@ fn shell_menu_help_and_video_mode_return_to_the_same_menu_and_command() {
                     shift: false,
                 }),
             );
-            assert!(render(app).contains("Video mode"));
-            assert!(matches!(app.modal.last(), Some(Modal::Ask(_))));
-            key(app, BaseKey::Esc);
+            assert_eq!(app.take_video_request(),Some(index%2==0));
             assert!(
                 matches!(app.modal.last(), Some(Modal::Menu(menu)) if menu.current == index && menu.submenu_open)
             );

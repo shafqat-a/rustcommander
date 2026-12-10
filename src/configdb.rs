@@ -1,6 +1,8 @@
 //! `far.db` tables used by the options dialogs. JSON is imported once.
 
+mod associations;
 pub(crate) mod command_history;
+pub(crate) mod positions;
 
 use std::io;
 use std::path::Path;
@@ -33,6 +35,12 @@ CREATE INDEX IF NOT EXISTS history_idx1 ON history (kind, key);
 CREATE INDEX IF NOT EXISTS history_idx2 ON history (kind, key, time);
 CREATE INDEX IF NOT EXISTS history_idx3 ON history (kind, key, lock DESC, time DESC);
 CREATE INDEX IF NOT EXISTS history_idx4 ON history (kind, key, time DESC);
+CREATE TABLE IF NOT EXISTS editorposition_history(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, time INTEGER NOT NULL, line INTEGER NOT NULL, linepos INTEGER NOT NULL, screenline INTEGER NOT NULL, leftpos INTEGER NOT NULL, codepage INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS editorbookmarks_history(pid INTEGER NOT NULL REFERENCES editorposition_history(id) ON UPDATE CASCADE ON DELETE CASCADE, num INTEGER NOT NULL, line INTEGER NOT NULL, linepos INTEGER NOT NULL, screenline INTEGER NOT NULL, leftpos INTEGER NOT NULL, PRIMARY KEY(pid,num));
+CREATE INDEX IF NOT EXISTS editorposition_history_idx1 ON editorposition_history(time DESC);
+CREATE TABLE IF NOT EXISTS viewerposition_history(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, time INTEGER NOT NULL, filepos INTEGER NOT NULL, leftpos INTEGER NOT NULL, hex INTEGER NOT NULL, codepage INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS viewerbookmarks_history(pid INTEGER NOT NULL REFERENCES viewerposition_history(id) ON UPDATE CASCADE ON DELETE CASCADE, num INTEGER NOT NULL, filepos INTEGER NOT NULL, leftpos INTEGER NOT NULL, PRIMARY KEY(pid,num));
+CREATE INDEX IF NOT EXISTS viewerposition_history_idx1 ON viewerposition_history(time DESC);
 ";
 
 pub struct ConfigDb {
@@ -638,7 +646,7 @@ mod tests {
             "editorbookmarks_history",
             "viewerbookmarks_history",
         ] {
-            assert!(!has(name, "table"), "unexpected table {name}");
+            assert!(has(name, "table"), "missing position table {name}");
         }
 
         let (parent, name, description): (i64, String, String) = db

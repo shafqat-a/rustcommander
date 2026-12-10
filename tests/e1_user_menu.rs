@@ -77,3 +77,55 @@ fn user_menu_edits_multiple_command_lines_and_preserves_file_on_cancel() {
         "echo first\necho second | cat -n"
     );
 }
+
+#[test]
+fn process_single_menu_enters_nested_group_and_runs_its_function_key_command() {
+    const TEST: &str = "process_single_menu_enters_nested_group_and_runs_its_function_key_command";
+    if std::env::var_os("RC_NESTED_USERMENU").is_none() {
+        let dir = std::env::temp_dir().join(format!("rc-nested-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env("RC_NESTED_USERMENU", "1")
+            .env("XDG_CONFIG_HOME", &dir)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = rustcommander::platform::env::config_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("usermenu.txt"),
+        "T: Tools\n{\n--: Commands\nF7: Build\n     echo nested\n}\nO: Other\n     echo root\n",
+    )
+    .unwrap();
+    let mut app = App::fresh(dir.clone(), dir);
+    let key = |app: &mut App, base| input::on_input(app, Input::Key(Key::plain(base)));
+    key(&mut app, BaseKey::F(2));
+    key(&mut app, BaseKey::Right);
+    assert!(matches!(app.modal.last(), Some(Modal::List(menu)) if menu.items[0].separator));
+    key(&mut app, BaseKey::Left);
+    assert_eq!(app.modal.len(), 1);
+    key(&mut app, BaseKey::Enter);
+    key(&mut app, BaseKey::F(7));
+    assert!(app.modal.is_empty());
+    assert_eq!(app.shell.take().unwrap().line, "echo nested");
+    key(&mut app, BaseKey::F(2));
+    key(&mut app, BaseKey::Delete);
+    assert!(matches!(app.modal.last(), Some(Modal::Ask(_))));
+    key(&mut app, BaseKey::Esc);
+    assert!(std::fs::read_to_string(
+        rustcommander::platform::env::config_dir().join("usermenu.txt")
+    )
+    .unwrap()
+    .contains("Tools"));
+    key(&mut app, BaseKey::Delete);
+    key(&mut app, BaseKey::Enter);
+    assert_eq!(
+        std::fs::read_to_string(rustcommander::platform::env::config_dir().join("usermenu.txt"))
+            .unwrap(),
+        "O: Other\n     echo root\n"
+    );
+}

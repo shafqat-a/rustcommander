@@ -46,196 +46,437 @@ impl Topic {
         }
     }
 
-    pub fn body(self) -> &'static str {
+    fn anchor(self) -> &'static str {
         match self {
-            Self::Main => MAIN,
-            Self::InfoPanel => "Ctrl+F12 chooses information sections. F3 views the opposite directory description and F4 edits it.",
-            Self::QuickView => "Browse the opposite file with the viewer keys. + and - change the file. F3 opens the file viewer.",
-            Self::TreePanel => "Use the arrow keys to select a directory. Enter opens it in the other panel.
-+ and - move between branches at the same level.
-Ctrl+R rescans the directory tree.",
-            Self::FindFolder => "Type the start of a folder name or use the arrow keys to select it.
-Ctrl+Enter finds the next match. Ctrl+Shift+Enter finds the previous match.
-Enter accepts the folder. Esc cancels.
-F2 or Ctrl+R rescans the tree. F5 toggles the full-screen picker.",
-            Self::Keys => KEYS,
-            Self::Panels => PANELS,
-            Self::Menus => MENUS,
-            Self::LeftRightMenu => "Choose a view mode, switch to the Tree, Information or Quick view panel, change the sort order, or open a drive. The command applies to the side named by the menu.",
-            Self::FilesMenu => "Choose a command for the highlighted item or marked files. F3 views, F4 edits, F5 copies, F6 moves, F7 makes a directory and F8 deletes. The selection commands change the marked group.",
-            Self::CommandsMenu => "Find files or folders, open command and folder history, compare folders, switch screens, or work with plugins. The menu also opens the user menu and file associations for editing.",
-            Self::OptionsMenu => "Choose settings for the panels, dialogs, command line, viewer or editor. Save setup writes the current configuration.",
-            Self::Viewer => VIEWER,
-            Self::Editor => EDITOR,
-            Self::Cmdline => CMDLINE,
-            Self::Find => FIND,
-            Self::Plugins => PLUGINS,
-            Self::Options => OPTIONS,
+            Self::Main => "Contents",
+            Self::TreePanel => "TreePanel",
+            Self::FindFolder => "FindFolder",
+            Self::InfoPanel => "InfoPanel",
+            Self::QuickView => "QViewPanel",
+            Self::Keys => "KeyRef",
+            Self::Panels => "Panels",
+            Self::Menus => "Menus",
+            Self::LeftRightMenu => "LeftRightMenu",
+            Self::FilesMenu => "FilesMenu",
+            Self::CommandsMenu => "CmdMenu",
+            Self::OptionsMenu | Self::Options => "OptMenu",
+            Self::Viewer => "Viewer",
+            Self::Editor => "Editor",
+            Self::Cmdline => "CmdLineCmd",
+            Self::Find => "FindFile",
+            Self::Plugins => "Plugins",
         }
-    }
-
-    pub fn all() -> &'static [Topic] {
-        &[
-            Self::Main,
-            Self::Keys,
-            Self::Panels,
-            Self::Menus,
-            Self::Viewer,
-            Self::Editor,
-            Self::Cmdline,
-            Self::Find,
-            Self::Plugins,
-            Self::Options,
-            Self::InfoPanel,
-            Self::QuickView,
-            Self::TreePanel,
-            Self::FindFolder,
-            Self::LeftRightMenu,
-            Self::FilesMenu,
-            Self::CommandsMenu,
-            Self::OptionsMenu,
-        ]
     }
 }
 
-pub const MAIN: &str = "\
-rustcommander is a Far Manager clone for Linux, macOS, and Windows.\n\
-The screens, menus, and keys follow Far. File-system, process, clipboard,\n\
-and drive calls go through the platform layer, so the panels themselves\n\
-do not branch on the host.\n\
-\n\
-F1 Help    F2 User menu    F3 View    F4 Edit\n\
-F5 Copy    F6 Rename/Move  F7 Folder  F8 Delete\n\
-F9 Menus   F10 Quit        F11 Plugins F12 Screens\n\
-\n\
-Tab switches panels. Insert marks files. Type to fill the command line.\n\
-See the other topics for each screen.\n";
+mod catalog;
+use catalog::{Catalog, Page, Segment};
+use std::sync::Arc;
 
-pub const KEYS: &str = "\
-Panel keys\n\
-  Up/Down/PgUp/PgDn/Home/End   move the cursor\n\
-  Enter                        open a directory, run a program, or insert a name\n\
-  Ctrl+PgUp                    parent directory\n\
-  Ctrl+\\                      root\n\
-  Ctrl+R                       reread\n\
-  Ctrl+H                       hidden files (needs a terminal that disambiguates Ctrl+H)\n\
-  Insert                       select and move down\n\
-  +  -  *                      select, unselect, invert by mask\n\
-  Ctrl+1..0                    view modes (brief through alternative full)\n\
-  Ctrl+F3..F9                  sort by name, extension, write, size, unsorted, created, access\n\
-  Ctrl+F12                     sort menu\n\
-  Ctrl+U                       swap panels\n\
-  Ctrl+O                       hide both panels\n\
-  Ctrl+F1 / Ctrl+F2            hide left / right\n\
-  Ctrl+Left/Right              panel width (when the command line is empty)\n\
-  Alt+F1 / Alt+F2              change drive\n\
-  Alt+F7                       find file\n\
-  Alt+F8                       command history\n\
-  Alt+F11 / Alt+F12            view history / folder history\n\
-  Alt+letter                   fast search in the panel\n\
-  Ctrl+Enter                   put the file name on the command line\n\
-  Ctrl+E / Ctrl+X              previous / next command\n";
+#[derive(Clone, Debug)]
+struct PluginBook {
+    guid: [u8; 16],
+    title: String,
+    catalog: Arc<Catalog>,
+}
 
-pub const PANELS: &str = "\
-Two panels show files. The active panel has a bright frame and a highlighted title.\n\
-\n\
-View modes (Left or Right menu, or Ctrl+digit):\n\
-  Brief, Medium, Full, Wide, Detailed, Descriptions, Long descriptions,\n\
-  Owners, Links, Alternative full.\n\
-\n\
-Other panel types:\n\
-  Ctrl+L   info panel (name, attributes, disk space)\n\
-  Ctrl+Q   quick view of the other panel's current file\n\
-  Ctrl+T   folder tree\n\
-\n\
-The status line shows the file count and, in another color, the selection.\n\
-Sort marks the active column with an arrow.\n";
-
-pub const MENUS: &str = "\
-F9 opens the menu bar: Left, Files, Commands, Options, Right.\n\
-Hotkeys are yellow. Enter runs the item. Esc closes.\n\
-Shift+F10 repeats the last menu command. Shift+F9 saves setup.\n\
-\n\
-Files: view, edit, copy, move, link, make folder, delete, wipe,\n\
-archive add/extract, attributes, apply command, describe,\n\
-select group, unselect, invert, restore selection.\n\
-\n\
-Commands: find file, histories, compare folders, user menu,\n\
-file associations, folder shortcuts, filter, plugins, screens,\n\
-process list, hotplug (removable volumes).\n";
-
-pub const VIEWER: &str = "\
-F3 views the current file.\n\
-  F2       toggle wrap\n\
-  F4       text / hex\n\
-  F7       search, Shift+F7 next\n\
-  F8       UTF-8 / Latin-1\n\
-  Alt+F8   go to line\n\
-  F6       switch to the editor\n\
-  + / -    next / previous file\n\
-  F3, F10, Esc   close\n";
-
-pub const EDITOR: &str = "\
-F4 edits the current file. Shift+F4 asks for a new name.\n\
-  F2       save\n\
-  Shift+F2 save as\n\
-  F7       search\n\
-  F8       replace\n\
-  Ctrl+Y   delete line\n\
-  F6       switch to the viewer\n\
-  F10/Esc  close (asks when the file is modified)\n";
-
-pub const CMDLINE: &str = "\
-The line under the panels is the command line. Enter runs it in the\n\
-active panel's directory, on the user screen, then waits for a key.\n\
-\n\
-Ctrl+Enter inserts the current name. Ctrl+F inserts the full path.\n\
-Ctrl+E and Ctrl+X walk command history. Esc clears the line.\n\
-Ctrl+Space completes a file name. Tab switches to the other visible panel.\n\
-\n\
-Apply command (Ctrl+G) and associations expand:\n\
-  !.!  full path     !@  file name\n\
-  !^   name only     !   extension\n\
-  !!   a literal !\n";
-
-pub const FIND: &str = "\
-Alt+F7 searches under a folder.\n\
-The mask uses Far rules: *.txt,*.md  and  *|*.bak to exclude.\n\
-Groups: <exec> <arc> <dir>.\n\
-Text search skips binary files. Enter jumps to the file in the panel.\n\
-F3 views a hit. Esc closes the result list.\n";
-
-pub const PLUGINS: &str = "\
-F11 opens plugin commands. Built in:\n\
-  Temporary panel   a list of paths, deleted from the list only\n\
-  Process list      host processes; F8 ends the selected one\n\
-  Hello             a sample command\n\
-\n\
-Zip, tar, and tar.gz open as panels when you press Enter on them.\n\
-F5 copies out of an archive (extract) or into a zip (add).\n\
-Shift+F1 adds to a zip. Shift+F2 extracts. Shift+F3 lists archive commands.\n";
-
-pub const OPTIONS: &str = "\
-Options are stored in the host config directory (see platform::env).\n\
-Shift+F9 writes them immediately. Auto-save also writes them on quit.\n\
-\n\
-Color schemes: default (Far colors), black, midnight, white.\n\
-Confirmations cover quit, delete, and overwrite.\n\
-Trash moves deletions into the host trash folder instead of erasing them.\n";
+#[derive(Clone, Debug)]
+struct Location {
+    book: Option<usize>,
+    search: Option<(std::sync::Arc<Page>, String)>,
+    anchor: String,
+    selected: usize,
+    scroll: usize,
+}
 
 #[derive(Clone, Debug)]
 pub struct Help {
-    pub topic: usize,
+    catalog: &'static Catalog,
+    plugins: Vec<PluginBook>,
+    book: Option<usize>,
+    directory: Page,
+    expanded: Option<Page>,
+    context: Topic,
+    anchor: String,
+    selected: usize,
     pub scroll: usize,
+    history: Vec<Location>,
+    results: std::sync::Arc<Page>,
+    pub query: String,
+    layout: std::cell::RefCell<Option<(usize, std::sync::Arc<Vec<Vec<Segment>>>)>>,
 }
 
 impl Help {
     pub fn open(topic: Topic) -> Self {
-        let topic = Topic::all().iter().position(|t| *t == topic).unwrap_or(0);
-        Self { topic, scroll: 0 }
+        Self::localized(topic, "English")
     }
-
+    pub fn localized(topic: Topic, language: &str) -> Self {
+        let catalog = catalog::language(language);
+        let anchor = catalog
+            .resolve(topic.anchor())
+            .unwrap_or("Contents")
+            .to_string();
+        Self {
+            catalog,
+            plugins: Vec::new(),
+            book: None,
+            directory: Default::default(),
+            expanded: None,
+            context: topic,
+            anchor,
+            selected: 0,
+            scroll: 0,
+            history: Vec::new(),
+            results: Default::default(),
+            query: String::new(),
+            layout: Default::default(),
+        }
+    }
     pub fn current(&self) -> Topic {
-        Topic::all()[self.topic]
+        self.context
     }
+    fn current_catalog(&self) -> &Catalog {
+        self.book.map_or(self.catalog, |i| &self.plugins[i].catalog)
+    }
+    #[cfg(target_os = "linux")]
+    fn load_books(
+        &mut self,
+        modules: &[std::rc::Rc<crate::platform::native_plugin::NativePlugin>],
+        language: &str,
+    ) {
+        if !self.directory.title.is_empty() {
+            return;
+        }
+        self.directory.title = "Plugin help".into();
+        for module in modules {
+            let Some(text) = module.help_source(language) else {
+                continue;
+            };
+            let catalog = Catalog::parse(&text);
+            if catalog.resolve("Contents").is_none() {
+                continue;
+            }
+            let title = text
+                .lines()
+                .find_map(|l| l.strip_prefix(".PluginContents="))
+                .unwrap_or(&module.title)
+                .trim()
+                .to_owned();
+            self.plugins.push(PluginBook {
+                guid: module.guid,
+                title,
+                catalog: Arc::new(catalog),
+            });
+        }
+        self.plugins.sort_by_cached_key(|p| p.title.to_lowercase());
+        for (i, p) in self.plugins.iter().enumerate() {
+            self.directory.add_link(&p.title, &i.to_string());
+        }
+        if self.plugins.is_empty() {
+            self.directory.add_line("No plugin help files found.");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn plugin_index(
+        &mut self,
+        modules: &[std::rc::Rc<crate::platform::native_plugin::NativePlugin>],
+        language: &str,
+    ) {
+        self.load_books(modules, language);
+        if self.anchor != "!plugins" {
+            self.go("!plugins".into());
+            self.book = None;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn plugin(
+        app: &crate::App,
+        guid: [u8; 16],
+        language: &str,
+        configuration: bool,
+    ) -> Option<Self> {
+        let mut help = Self::localized(Topic::Plugins, language);
+        help.load_books(&app.native_plugins, language);
+        let index = help.plugins.iter().position(|p| p.guid == guid)?;
+        let catalog = &help.plugins[index].catalog;
+        let anchor = configuration
+            .then(|| {
+                catalog
+                    .resolve("Config")
+                    .or_else(|| catalog.resolve("Configure"))
+            })
+            .flatten()
+            .unwrap_or("Contents");
+        help.anchor = catalog.resolve(anchor)?.into();
+        help.book = Some(index);
+        Some(help)
+    }
+    fn page(&self) -> &Page {
+        if let Some(page) = &self.expanded {
+            return page;
+        }
+        if self.anchor == "!plugins" {
+            return &self.directory;
+        }
+        if self.anchor.is_empty() {
+            &self.results
+        } else {
+            &self.current_catalog().pages[&self.anchor]
+        }
+    }
+    pub fn title(&self) -> &str {
+        &self.page().title
+    }
+    pub(crate) fn selected(&self) -> usize {
+        self.selected
+    }
+    fn go(&mut self, anchor: String) {
+        self.expanded = None;
+        self.layout.take();
+        self.history.push(Location {
+            book: self.book,
+            search: self
+                .anchor
+                .is_empty()
+                .then(|| (self.results.clone(), self.query.clone())),
+            anchor: std::mem::replace(&mut self.anchor, anchor),
+            selected: self.selected,
+            scroll: self.scroll,
+        });
+        self.scroll = 0;
+        self.selected = 0;
+    }
+    pub(crate) fn follow(&mut self) -> Option<String> {
+        let target = self.page().links.get(self.selected)?;
+        if self.anchor == "!plugins" {
+            if let Ok(index) = target.parse::<usize>() {
+                let Some(anchor) = self
+                    .plugins
+                    .get(index)
+                    .and_then(|p| p.catalog.resolve("Contents"))
+                    .map(str::to_owned)
+                else {
+                    return None;
+                };
+                self.go(anchor);
+                self.book = Some(index);
+            }
+        } else if let Some(target) = target.strip_prefix(':') {
+            if let Some(anchor) = self.catalog.resolve(target) {
+                self.go(anchor.into());
+                self.book = None;
+            }
+        } else if let Some(anchor) = self.current_catalog().resolve(target).map(str::to_owned) {
+            self.go(anchor);
+        } else if let Some((scheme, _)) = target.split_once(':') {
+            if ["https", "http", "mailto", "news"]
+                .iter()
+                .any(|s| scheme.eq_ignore_ascii_case(s))
+                && !target.chars().any(char::is_control)
+            {
+                return Some(target.replace("~~", "~").replace("##", "#"));
+            }
+        }
+        None
+    }
+    pub(crate) fn contents(&mut self) {
+        if self.anchor != "Contents" {
+            self.go("Contents".into());
+        }
+    }
+    pub(crate) fn help_on_help(&mut self) {
+        if self.book.is_some() || self.anchor != "Help" {
+            self.go("Help".into());
+            self.book = None;
+        }
+    }
+    pub(crate) fn back(&mut self) {
+        if let Some(loc) = self.history.pop() {
+            self.expanded = None;
+            self.layout.take();
+            if let Some((results, query)) = loc.search {
+                self.results = results;
+                self.query = query;
+            }
+            self.book = loc.book;
+            self.anchor = loc.anchor;
+            self.selected = loc.selected;
+            self.scroll = loc.scroll;
+        }
+    }
+    pub(crate) fn rows(&self, width: usize) -> std::sync::Arc<Vec<Vec<Segment>>> {
+        let mut cache = self.layout.borrow_mut();
+        if let Some((cached_width, rows)) = &*cache {
+            if *cached_width == width {
+                return rows.clone();
+            }
+        }
+        let rows = std::sync::Arc::new(self.page().wrap(width.max(1)));
+        *cache = Some((width, rows.clone()));
+        rows
+    }
+    pub(crate) fn next(&mut self, reverse: bool, width: usize, height: usize) {
+        let n = self.page().links.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = if reverse {
+            (self.selected + n - 1) % n
+        } else {
+            (self.selected + 1) % n
+        };
+        if let Some(row) = self
+            .rows(width)
+            .iter()
+            .position(|row| row.iter().any(|s| s.link == Some(self.selected)))
+        {
+            self.scroll = self
+                .scroll
+                .min(row)
+                .max(row.saturating_sub(height.saturating_sub(1)));
+        }
+    }
+    pub(crate) fn search(&mut self, query: &str) {
+        if query.trim().is_empty() {
+            return;
+        }
+        let needle = query.trim().to_lowercase();
+        let mut hits: Vec<_> = self
+            .current_catalog()
+            .pages
+            .iter()
+            .filter(|(id, p)| id.as_str() != "Index" && p.contains(&needle))
+            .collect();
+        hits.sort_by_key(|(_, p)| p.title.to_lowercase());
+        let mut page = Page {
+            title: format!("Search results — {query}"),
+            ..Default::default()
+        };
+        for (id, p) in hits {
+            page.add_link(&p.title, id);
+        }
+        if page.links.is_empty() {
+            page.add_line("No topics found");
+        }
+        self.go(String::new());
+        self.results = page.into();
+        self.query = query.into();
+    }
+    pub(crate) fn click(&mut self, row: usize, x: usize, width: usize) -> Option<String> {
+        let rows = self.rows(width);
+        let Some(line) = rows.get(row + self.scroll) else {
+            return None;
+        };
+        let mut left = 0;
+        for seg in line {
+            left += unicode_width::UnicodeWidthStr::width(seg.text.as_str());
+            if x < left {
+                if let Some(i) = seg.link {
+                    self.selected = i;
+                    return self.follow();
+                }
+                break;
+            }
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn expand_macros(app: &mut crate::App) {
+    use crate::{state::Screen, widgets::Modal};
+    let help = match app.modal.last_mut() {
+        Some(Modal::Help(help)) => help,
+        Some(_) => return,
+        None => match app.screens.last_mut() {
+            Some(Screen::Help(help)) => help,
+            _ => return,
+        },
+    };
+    if help.expanded.is_some() || help.page().macro_areas.is_empty() {
+        return;
+    }
+    let Some(plugin) = app
+        .native_plugins
+        .iter()
+        .find(|p| p.guid == crate::platform::native_macro::ID)
+    else {
+        return;
+    };
+    let mut page = help.page().clone();
+    for (offset, area) in page.macro_areas.drain(..).rev() {
+        let mut rows = Vec::new();
+        for (keys, description) in crate::platform::native_macro::help_bindings(plugin, &area) {
+            let mut names = keys.split_whitespace().peekable();
+            while let Some(name) = names.next() {
+                let mut row = vec![Segment {
+                    text: format!(" {name:<20} "),
+                    highlight: true,
+                    ..Default::default()
+                }];
+                if names.peek().is_none() {
+                    row.push(Segment {
+                        text: description.clone(),
+                        ..Default::default()
+                    });
+                }
+                rows.push(row);
+            }
+        }
+        page.lines.splice(offset..offset, rows);
+    }
+    help.layout.take();
+    help.expanded = Some(page);
+}
+
+pub(crate) fn modal_topic(modal: &crate::widgets::Modal, language: &str) -> Option<Help> {
+    use crate::widgets::Modal;
+    let id = match modal {
+        Modal::Dialog(d) => &d.id,
+        Modal::Form(f) => &f.id,
+        Modal::List(m) => &m.id,
+        Modal::Ask(m) => &m.id,
+        _ => return None,
+    };
+    let anchor = match id.as_str() {
+        "opt.system" => "SystemSettings",
+        "opt.panel" => "PanelSettings",
+        "opt.tree" => "TreeSettings",
+        "opt.interface" => "InterfSettings",
+        "opt.plugcfg" | "plugins.configure" => "PluginsConfig",
+        "opt.plugman" => "PluginsManagerSettings",
+        "opt.dialog" => "DialogSettings",
+        "opt.vmenu" => "VMenuSettings",
+        "opt.cmdline" => "CmdlineSettings",
+        "opt.complete" => "AutoCompleteSettings",
+        "opt.info" => "InfoPanelSettings",
+        "opt.masks" => "MaskGroupsSettings",
+        "opt.confirm" => "ConfirmDlg",
+        "opt.modes" => "PanelViewModes",
+        "opt.desc" | "describe" => "FileDiz",
+        "opt.viewer" => "ViewerSettings",
+        "opt.editor" => "EditorSettings",
+        "opt.colors" | "colors" => "ColorGroups",
+        "opt.highlight" => "Highlight",
+        "find" => "FindFile",
+        "copy" | "move" => "CopyFiles",
+        "mkdir" => "MakeFolder",
+        "attr" => "FileAttrDlg",
+        "filter" => "FiltersMenu",
+        "hotplug" => "HotPlugList",
+        "shortcuts" => "FolderShortcuts",
+        "plugins" => "ChoosePluginMenu",
+        "assoc" => "FileAssoc",
+        "apply" => "ApplyCmd",
+        "screens" => "ScrSwitch",
+        "drive.left" | "drive.right" => "DriveDlg",
+        "usermenu" => "UserMenu",
+        "help.search" => "Help",
+        "macro.settings" => "KeyMacroSetting",
+        "macro.assign" | "macro.replace" => "KeyMacroAssign",
+        _ => return None,
+    };
+    let mut help = Help::localized(Topic::Main, language);
+    help.anchor = help.catalog.resolve(anchor)?.into();
+    Some(help)
 }

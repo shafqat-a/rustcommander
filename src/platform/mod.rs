@@ -6,15 +6,41 @@
 //!
 //! Layout follows Far Manager's `platform.*` split (`os::fs`, `os::env`, …).
 
+#[cfg(target_os = "linux")]
+pub(crate) mod native_events;
+#[cfg(target_os="linux")]
+mod native_dialog;
+#[cfg(target_os = "linux")]
+pub(crate) mod native_screen_info;
+#[cfg(target_os = "linux")]
+pub mod native_messages;
+#[cfg(target_os = "linux")]
+pub mod native_plugin;
+#[cfg(target_os = "linux")]
+pub(crate) mod native_macro;
+#[cfg(target_os = "linux")]
+mod native_menu;
+#[cfg(target_os = "linux")]
+pub(crate) mod native_panel;
+#[cfg(target_os = "linux")]
+mod native_password;
+#[cfg(target_os="linux")]
+pub(crate) mod native_analysis;
 pub mod chrono;
 pub mod clipboard;
+pub(crate) mod command_list;
 pub mod console;
+#[cfg(target_os="linux")]
+pub(crate) mod hotplug;
 pub mod collation;
 pub mod env;
 pub mod fs;
 pub(crate) mod fs_move;
+pub(crate) mod transfer_copy;
 #[cfg(target_os = "linux")]
 pub(crate) mod file_attributes;
+#[cfg(target_os = "linux")]
+pub(crate) mod plugin_discovery;
 pub mod path;
 pub(crate) mod panel_info;
 pub mod process;
@@ -82,7 +108,7 @@ pub fn remove_subst() -> std::io::Result<()> {
     ))
 }
 
-/// Remove a hotplug device. Linux cannot do it.
+/// Legacy untargeted removal request. The Linux device menu calls hotplug::remove with a device identity.
 pub fn remove_hotplug() -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,

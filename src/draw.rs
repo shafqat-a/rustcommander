@@ -6,7 +6,6 @@ use ratatui::style::Style;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::filelist::{Col, FileList};
-use crate::helptext::Topic;
 use crate::interf::{self, pad_fit, truncate};
 use crate::keys::{KeyArea, group_labels};
 use crate::palette::Palette;
@@ -92,6 +91,7 @@ pub fn layout(app: &App, area: Rect) -> Regions {
 }
 
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
+    if let Some(g)=&app.grabber {g.paint(buf); return;}
     let pal = app.config.palette();
     interf::fill(buf, area, pal.panel);
     if area.width < 20 || area.height < 6 {
@@ -149,20 +149,34 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     match app.screens.last() {
         Some(Screen::Viewer(v)) => draw_viewer(v, screen_area, buf, &pal),
         Some(Screen::Editor(e)) => draw_editor(e, screen_area, buf, &pal),
-        Some(Screen::Help(h)) => draw_help(h, screen_area, buf, &pal),
+        Some(Screen::Help(h)) => draw_help(h, help_rect(app,area), buf, &pal),
         Some(Screen::Find(f)) => draw_find(f, screen_area, buf, &pal),
         None => {}
     }
     if let Some(job) = &app.job {
-        if !job.paused() {
-            draw_job(job.title(), &job.line(), area, buf, &pal);
+        if !job.paused() && !matches!(job, crate::jobs::Job::Find(_)) {
+            let width = area.width.min(66);
+            let inner = usize::from(width.saturating_sub(4));
+            let lines = match job {
+                crate::jobs::Job::Transfer(t) => Some(t.progress_rows(inner)),
+                crate::jobs::Job::Delete(d) => Some(d.progress_rows(inner)),
+                _ => None,
+            };
+            if let Some(lines) = lines {
+                let rect = interf::center(area, width, ((lines.len() + 2) as u16).min(area.height));
+                interf::fill(buf, rect, pal.dialog);
+                interf::box_single(buf, rect, pal.dialog_box);
+                interf::title_on_top(buf, rect, job.title(), pal.dialog);
+                for (i, line) in lines.iter().take(usize::from(rect.height.saturating_sub(2))).enumerate() {
+                    interf::put_clip(buf, rect.x + 2, rect.y + i as u16 + 1, width.saturating_sub(4), line, pal.dialog);
+                }
+            } else { draw_job(job.title(), &job.line(), area, buf, &pal); }
         }
     }
     for modal in &app.modal {
         match modal {
             Modal::Help(help) => {
-                let height = regions.keybar.map_or(area.height, |bar| bar.y - area.y);
-                draw_help(help, Rect { height, ..area }, buf, &pal);
+                draw_help(help, help_rect(app,area), buf, &pal);
                 if let Some(bar) = regions.keybar {
                     draw_keybar(app, bar, buf, &pal);
                 }
@@ -183,6 +197,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
             Modal::Form(form) => draw_form(form, area, buf, &pal),
             Modal::Ask(msg) => draw_message(msg, area, buf, &pal),
         }
+    }
+    #[cfg(target_os="linux")]
+    if crate::platform::native_macro::recording::active(app) {
+        interf::put(buf, area.x, area.y, "R", pal.warn);
     }
 }
 
@@ -743,16 +761,12 @@ fn draw_keybar(app: &App, rect: Rect, buf: &mut Buffer, pal: &Palette) {
     };
     if let Some(v) = viewer {
         if app.group == KeyGroup::Main {
-            if v.hex {
-                labels[1] = crate::lang::msg("MViewF4Dump");
-                labels[3] = crate::lang::msg("MViewF4Text");
-            } else {
-                labels[1] = crate::lang::msg(if v.wrap { "MViewF2Unwrap" } else { "MViewF2" });
-                labels[3] = crate::lang::msg("MViewF4");
-            }
+            labels[1]=crate::lang::msg(if v.display_mode()==0 {if v.wrap {"MViewF2Unwrap"} else if v.word_wrap {"MViewShiftF2"} else {"MViewF2"}}
+                else if v.prefers_dump() {"MViewF4Text"} else {"MViewF4Dump"});
+            labels[3]=crate::lang::msg(if !v.hex {"MViewF4"} else if v.prefers_dump() {"MViewF4Dump"} else {"MViewF4Text"});
             labels[7] = v.encoding.toggle().label().to_string();
         } else if app.group == KeyGroup::Shift {
-            labels[1] = if v.hex { String::new() } else { crate::lang::msg("MViewShiftF2") };
+            labels[1] = if v.display_mode()!=0 { String::new() } else { crate::lang::msg(if v.word_wrap {"MViewF2"} else {"MViewShiftF2"}) };
         }
     }
     app.config.keybar_labels.apply(area, app.group, &mut labels);
@@ -773,42 +787,16 @@ fn draw_viewer(v: &crate::viewer::Viewer, area: Rect, buf: &mut Buffer, pal: &Pa
     interf::box_single(buf, area, pal.viewer_status);
     interf::title_on_top(buf, area, &v.title(), pal.viewer_status);
     let rows = area.height.saturating_sub(3) as usize;
-    if v.hex {
-        for (i, line) in v.hex_lines(rows).iter().enumerate() {
-            interf::put_clip(
-                buf,
-                area.x + 1,
-                area.y + 1 + i as u16,
-                area.width.saturating_sub(2),
-                line,
-                pal.viewer,
-            );
-        }
-    } else {
-        let width = area.width.saturating_sub(2) as usize;
-        for (i, line) in v.lines.iter().skip(v.top).take(rows).enumerate() {
-            let shown: String = line.chars().skip(v.left).collect();
-            let shown = if v.wrap {
-                truncate(&shown, width)
-            } else {
-                shown
-            };
-            interf::put_clip(
-                buf,
-                area.x + 1,
-                area.y + 1 + i as u16,
-                area.width.saturating_sub(2),
-                &shown,
-                pal.viewer,
-            );
-        }
+    let width=area.width.saturating_sub(2);
+    for (i,line) in v.visible_lines(width as usize,rows).iter().enumerate() {
+        interf::put_clip(buf,area.x+1,area.y+1+i as u16,width,line,pal.viewer);
     }
     let status = format!(
         " {}  {} bytes  {} {} ",
-        if v.hex { "Hex" } else { "Text" },
+        match v.display_mode() {1=>"Hex",2=>"Dump",_=>"Text"},
         v.size,
         v.encoding.label(),
-        if v.truncated { "truncated" } else { "" }
+        v.status.as_str()
     );
     interf::put_clip(
         buf,
@@ -830,19 +818,34 @@ fn draw_editor(e: &crate::editor::Editor, area: Rect, buf: &mut Buffer, pal: &Pa
         let y = area.y + 1 + i as u16;
         let num = format!("{:>4} ", e.top + i + 1);
         interf::put_clip(buf, area.x + 1, y, gutter, &num, pal.editor_ln);
-        interf::put_clip(
-            buf,
-            area.x + 1 + gutter,
-            y,
-            area.width.saturating_sub(gutter + 2),
-            line,
-            pal.editor,
-        );
+        let width=usize::from(area.width.saturating_sub(gutter+2));
+        let mut x=0usize;
+        let mut chars=line.chars().peekable();
+        let mut index=0;
+        while x<e.left+width {
+            let c=chars.next();
+            let n=match c {Some('\t')=> e.tab.max(1) - x%e.tab.max(1), Some(c)=>unicode_width::UnicodeWidthChar::width(c).unwrap_or(1), None=>1};
+            let last=x+n;
+            if last>e.left {
+                let cursor=e.row==e.top+i && e.col==index;
+                let selected=e.selected_at(e.top+i,index,x);
+                if c.is_none() && !selected && !cursor {break;}
+                let left=x.max(e.left);
+                let visible=last.min(e.left+width)-left;
+                let style=if cursor {pal.editor.add_modifier(ratatui::style::Modifier::REVERSED)}else if selected{pal.dialog_edit_sel}else{pal.editor};
+                let text=match c {Some(c) if c!='\t' && left==x && visible==n => c.to_string(), _=>" ".repeat(visible)};
+                interf::put_clip(buf, area.x+1+gutter+(left-e.left) as u16,y,visible as u16,&text,style);
+            }
+            x=last;
+            index+=1;
+            if c.is_none() && x<e.left {break;}
+        }
     }
     let status = format!(
-        " Line {}  Col {}  {}",
+        " Line {}  Col {}  {}  {}",
         e.row + 1,
         e.col + 1,
+        e.encoding.label(),
         if e.dirty { "Modified" } else { " " }
     );
     interf::put_clip(
@@ -855,35 +858,50 @@ fn draw_editor(e: &crate::editor::Editor, area: Rect, buf: &mut Buffer, pal: &Pa
     );
 }
 
+pub(crate) fn help_rect(app: &App, area: Rect) -> Rect {
+    let height = layout(app, area)
+        .keybar
+        .map_or(area.height, |bar| bar.y.saturating_sub(area.y));
+    let area = Rect { height, ..area };
+    if app.config.fullscreen_help || area.width < 28 || area.height < 12 {
+        area
+    } else {
+        area.inner(ratatui::layout::Margin {
+            horizontal: 4,
+            vertical: 2,
+        })
+    }
+}
+
 fn draw_help(h: &crate::helptext::Help, area: Rect, buf: &mut Buffer, pal: &Palette) {
     interf::fill(buf, area, pal.help);
     interf::box_single(buf, area, pal.help_topic);
-    let topic = h.current();
-    interf::title_on_top(buf, area, topic.title(), pal.help_topic);
-    let body: Vec<String> = topic.body().lines().map(|s| s.to_string()).collect();
-    let rows = area.height.saturating_sub(4) as usize;
-    for (i, line) in body.iter().skip(h.scroll).take(rows).enumerate() {
-        interf::put_clip(
-            buf,
-            area.x + 2,
-            area.y + 2 + i as u16,
-            area.width.saturating_sub(4),
-            line,
-            pal.help,
-        );
-    }
-    let mut x = area.x + 2;
-    for (i, t) in Topic::all().iter().enumerate() {
-        let style = if i == h.topic {
-            pal.help_topic_sel
-        } else {
-            pal.help_topic
-        };
-        let label = format!(" {} ", t.title());
-        interf::put(buf, x, area.y + area.height.saturating_sub(2), &label, style);
-        x += label.len() as u16 + 1;
-        if x + 8 > area.x + area.width {
-            break;
+    interf::title_on_top(buf, area, h.title(), pal.help_topic);
+    let width = area.width.saturating_sub(4) as usize;
+    for (i, row) in h
+        .rows(width)
+        .iter()
+        .skip(h.scroll)
+        .take(area.height.saturating_sub(4) as usize)
+        .enumerate()
+    {
+        let mut x = area.x.saturating_add(2);
+        for part in row {
+            let style = match part.link {
+                Some(index) if index == h.selected() => pal.help_topic_sel,
+                Some(_) => pal.help_topic,
+                None if part.highlight => pal.help_hot,
+                None => pal.help,
+            };
+            interf::put_clip(
+                buf,
+                x,
+                area.y + 2 + i as u16,
+                area.right().saturating_sub(x + 1),
+                &part.text,
+                style,
+            );
+            x = x.saturating_add(unicode_width::UnicodeWidthStr::width(part.text.as_str()) as u16);
         }
     }
 }
@@ -1014,7 +1032,7 @@ fn draw_hmenu(menu: &HMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
     }
 }
 
-fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
+pub(crate) fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
     let Some(rect) = menu.rect(area) else { return };
     let rows = menu.viewport_rows(area.height);
     let shown = menu.items.iter().enumerate().filter(|(_, item)| !item.hidden);
@@ -1034,6 +1052,9 @@ fn draw_vmenu(menu: &VMenu, area: Rect, buf: &mut Buffer, pal: &Palette) {
                 rect.width.saturating_sub(2),
                 pal.menu_box,
             );
+            if !item.label.is_empty() {
+                interf::put_clip(buf, rect.x + 3, y, rect.width.saturating_sub(5), &item.label, pal.menu_box);
+            }
             continue;
         }
         let selected = index == menu.cursor;
@@ -1217,7 +1238,7 @@ fn focus_len(form: &Form) -> usize {
     if form.buttons.is_empty() { n } else { n + 1 }
 }
 
-fn draw_message(msg: &Message, area: Rect, buf: &mut Buffer, pal: &Palette) {
+pub(crate) fn draw_message(msg: &Message, area: Rect, buf: &mut Buffer, pal: &Palette) {
     let (rect, buttons) = msg.layout(area);
     if rect.width < 4 || rect.height < 3 { return; }
     let bg = if msg.warn { pal.warn } else { pal.dialog };

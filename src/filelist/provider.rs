@@ -48,7 +48,23 @@ pub struct PanelListing {
     pub items: Vec<PanelItem>,
 }
 
-pub trait PanelProvider: fmt::Debug + Send + Sync {
+pub trait PanelProvider: fmt::Debug {
+    #[cfg(target_os = "linux")]
+    fn native_panel(&self) -> Option<&crate::platform::native_panel::NativePanel> {
+        None
+    }
+    fn process_key(&self, _app: &mut crate::App, _key: crate::keys::Key) -> bool {
+        false
+    }
+    fn set_directory(&self, _dir: &str, _key: Option<u64>) -> bool {
+        false
+    }
+    fn veto_close(&self) -> bool {
+        false
+    }
+    fn has_parent_directory(&self) -> bool {
+        false
+    }
     fn title(&self) -> &str;
     fn listing(&self) -> Result<PanelListing, String>;
     /// All currently marked keys in source order, after a selection gesture or reload.
@@ -107,7 +123,7 @@ impl PanelProvider for MemoryPanel {
     }
 }
 
-pub(super) fn entries(provider: &dyn PanelProvider) -> Result<Vec<Entry>, String> {
+pub(crate) fn entries(provider: &dyn PanelProvider) -> Result<Vec<Entry>, String> {
     let listing = provider.listing()?;
     let mut keys = HashSet::new();
     let mut entries = Vec::with_capacity(listing.items.len() + usize::from(listing.add_parent));

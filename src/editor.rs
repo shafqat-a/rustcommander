@@ -3,16 +3,35 @@
 use std::path::{Path, PathBuf};
 
 use crate::keys::{BaseKey, Key};
-use crate::platform::fs;
+pub(crate) mod file_dialogs;
+mod file_io;
+mod position;
+use crate::encoding::Encoding;
+mod editing;
+mod search;
+mod style;
+pub(crate) use editing::{cell_at, index_at};
+pub(crate) use search::SearchOptions;
 
 #[derive(Clone, Debug)]
 pub struct Editor {
+    pub(crate) native_id: isize,
+    #[cfg(target_os = "linux")]
+    pub(crate) native_plugins: Vec<std::rc::Rc<crate::platform::native_plugin::NativePlugin>>,
     pub path: PathBuf,
+    #[cfg(target_os="linux")]
+    pub(crate) plugin_document: Option<std::rc::Rc<crate::platform::native_panel::transfer::Document>>,
     pub(crate) temporary_source: bool,
+    pub(crate) bookmarks: crate::poscache::Bookmarks,
     pub lines: Vec<String>,
     pub row: usize,
     pub col: usize,
     pub top: usize,
+    pub left: usize,
+    editing: editing::Editing,
+    persistent_blocks: bool,
+    del_removes_blocks: bool,
+    pub(crate) search_options: SearchOptions,
     pub dirty: bool,
     pub search: String,
     pub replace: String,
@@ -21,7 +40,13 @@ pub struct Editor {
     /// Enter copies this line's leading spaces and tabs when set.
     pub auto_indent: bool,
     pub crlf: bool,
+    pub encoding: Encoding,
+    pub signature: bool,
+    pub(crate) eols: Vec<String>,
+    pub(crate) default_eol: String,
     pub exists: bool,
+    pending_save: Option<file_dialogs::SaveRequest>,
+    pub(crate) disk_stamp: Option<(u64, std::time::SystemTime)>,
 }
 
 pub enum EditorOut {
@@ -36,80 +61,90 @@ pub enum EditorOut {
 
 impl Editor {
     pub fn open(path: &Path, tab: usize, backup: bool, auto_indent: bool) -> Result<Self, String> {
-        let exists = fs::exists(path);
-        let (lines, crlf) = if exists {
-            let bytes = fs::read_bytes(path).map_err(|e| e.to_string())?;
-            if bytes.len() > 16 * 1024 * 1024 {
-                return Err("file is too large for the internal editor".into());
-            }
-            if bytes.contains(&0) {
-                return Err("binary file — use the viewer hex mode".into());
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            let crlf = text.contains("\r\n");
-            let lines: Vec<String> = text
-                .split('\n')
-                .map(|l| l.trim_end_matches('\r').to_string())
-                .collect();
-            (
-                if lines.is_empty() {
-                    vec![String::new()]
-                } else {
-                    lines
-                },
-                crlf,
-            )
-        } else {
-            (vec![String::new()], fs::prefer_crlf())
-        };
+        Self::open_encoded(path, tab, backup, auto_indent, None, true, None)
+    }
+    pub fn open_encoded(
+        path: &Path,
+        tab: usize,
+        backup: bool,
+        auto_indent: bool,
+        preferred: Option<Encoding>,
+        auto: bool,
+        explicit: Option<Encoding>,
+    ) -> Result<Self, String> {
+        let contents = file_io::Contents::read(path, preferred, auto, explicit)?;
         Ok(Self {
+            native_id: crate::manager::new_window_id(),
+            #[cfg(target_os = "linux")]
+            native_plugins: Vec::new(),
             path: path.to_path_buf(),
+            #[cfg(target_os="linux")]
+            plugin_document: None,
             temporary_source: false,
-            lines,
+            bookmarks: Default::default(),
+            lines: contents.lines,
             row: 0,
             col: 0,
             top: 0,
+            left: 0,
+            editing: Default::default(),
+            persistent_blocks: false,
+            del_removes_blocks: true,
+            search_options: Default::default(),
             dirty: false,
             search: String::new(),
             replace: String::new(),
             tab,
             backup,
             auto_indent,
-            crlf,
-            exists,
+            crlf: contents.default_eol == "\r\n",
+            default_eol: contents.default_eol,
+            eols: contents.endings,
+            encoding: contents.encoding,
+            signature: contents.signature,
+            exists: contents.exists,
+            pending_save: None,
+            disk_stamp: crate::platform::fs::editor_stamp(path),
         })
     }
 
-    fn write_to(&self, path: &Path, exists: bool) -> Result<(), String> {
-        if self.backup && exists && fs::exists(path) {
-            let mut name = path.as_os_str().to_owned();
-            name.push(".bak");
-            fs::copy_file(path, &PathBuf::from(name), fs::CopyFlag::AllowOverwrite, None)
-                .map_err(|err| format!("Cannot create backup: {err}"))?;
-        }
-        let nl = if self.crlf { "\r\n" } else { "\n" };
-        fs::write_bytes(path, self.lines.join(nl).as_bytes()).map_err(|e| e.to_string())
-    }
-
-    pub fn save(&mut self) -> Result<(), String> {
-        self.write_to(&self.path, self.exists)?;
-        self.dirty = false;
-        self.exists = true;
-        Ok(())
-    }
-
-    pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
-        self.write_to(&path, fs::exists(&path))?;
-        if self.path != path {
-            self.temporary_source = false;
-        }
-        self.path = path;
-        self.dirty = false;
-        self.exists = true;
-        Ok(())
-    }
-
     pub fn on_key(&mut self, key: Key, rows: usize) -> EditorOut {
+        if self.typing_key(key) {
+            return EditorOut::Stay;
+        }
+        if self.editing_key(key, rows) {
+            return EditorOut::Stay;
+        }
+        let mutation = matches!(
+            (key.ctrl, key.alt, key.shift, key.base),
+            (
+                false,
+                false,
+                false,
+                BaseKey::Char(_)
+                    | BaseKey::Delete
+                    | BaseKey::Enter
+                    | BaseKey::Backspace
+                    | BaseKey::Tab
+            ) | (true, false, false, BaseKey::Char('y' | 'Y'))
+        );
+        if mutation {
+            self.change(|ed| {
+                if ed.prepare_basic_edit(key) {
+                    return;
+                }
+                if matches!(key.base, BaseKey::Char(_) | BaseKey::Enter | BaseKey::Tab) && !key.ctrl
+                {
+                    ed.replace_block();
+                }
+                ed.basic_key(key, rows);
+            });
+            return EditorOut::Stay;
+        }
+        self.basic_key(key, rows)
+    }
+
+    fn basic_key(&mut self, key: Key, rows: usize) -> EditorOut {
         match (key.ctrl, key.alt, key.shift, key.base) {
             (false, false, false, BaseKey::F(1)) => return EditorOut::Help,
             (false, false, false, BaseKey::F(2)) => match self.save() {
@@ -118,7 +153,7 @@ impl Editor {
             },
             (false, false, false, BaseKey::F(6)) => return EditorOut::View,
             (false, false, false, BaseKey::F(10)) | (false, false, false, BaseKey::Esc) => {
-                return if self.dirty {
+                return if self.is_modified() {
                     EditorOut::AskSave
                 } else {
                     EditorOut::Close
@@ -126,7 +161,14 @@ impl Editor {
             }
             (true, false, false, BaseKey::Char('y') | BaseKey::Char('Y')) => {
                 if self.row < self.lines.len() {
+                    self.lines_changed(self.row, 1, false);
                     self.lines.remove(self.row);
+                    self.eols.remove(self.row);
+                    if let Some(last) = self.eols.last_mut() {
+                        last.clear();
+                    } else {
+                        self.eols.push(String::new());
+                    }
                     if self.lines.is_empty() {
                         self.lines.push(String::new());
                     }
@@ -138,28 +180,12 @@ impl Editor {
                 }
                 return EditorOut::Stay;
             }
-            (false, false, false, BaseKey::Up) => self.row = self.row.saturating_sub(1),
-            (false, false, false, BaseKey::Down) => {
-                if self.row + 1 < self.lines.len() {
-                    self.row += 1;
-                }
-            }
-            (false, false, false, BaseKey::Left) => self.left(),
-            (false, false, false, BaseKey::Right) => self.right(),
-            (false, false, false, BaseKey::Home) => self.col = 0,
-            (false, false, false, BaseKey::End) => self.col = self.line_len(),
-            (false, false, false, BaseKey::PageUp) => {
-                self.row = self.row.saturating_sub(rows.max(1))
-            }
-            (false, false, false, BaseKey::PageDown) => {
-                self.row = (self.row + rows.max(1)).min(self.lines.len().saturating_sub(1));
-            }
             (false, false, false, BaseKey::Backspace) => self.backspace(),
             (false, false, false, BaseKey::Delete) => self.delete(),
             (false, false, false, BaseKey::Enter) => self.enter(),
-            (false, false, false, BaseKey::Tab) => self.insert_text(&" ".repeat(self.tab.max(1))),
+            (false, false, false, BaseKey::Tab) => self.insert_raw(&" ".repeat(self.tab.max(1))),
             (false, false, false, BaseKey::Char(c)) if !key.ctrl && !key.alt => {
-                self.insert_text(&c.to_string())
+                self.insert_raw(&c.to_string())
             }
             _ => return EditorOut::Stay,
         }
@@ -169,6 +195,22 @@ impl Editor {
     }
 
     pub fn insert_text(&mut self, text: &str) {
+        self.change(|ed| {
+            ed.replace_block();
+            ed.insert_raw(text);
+        });
+    }
+    fn insert_raw(&mut self, text: &str) {
+        let normalized;
+        let text = if text.contains('\r') {
+            normalized = text
+                .replace("\r\r\n", "\n")
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            &normalized
+        } else {
+            text
+        };
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
                 self.split_line();
@@ -184,60 +226,20 @@ impl Editor {
         }
     }
 
-    pub fn search_next(&mut self) -> bool {
-        if self.search.is_empty() {
-            return false;
-        }
-        let needle = self.search.to_ascii_lowercase();
-        let mut r = self.row;
-        let mut c = self.col + 1;
-        for _ in 0..self.lines.len() {
-            let line = &self.lines[r];
-            let lower = line.to_ascii_lowercase();
-            let rest: String = lower.chars().skip(c).collect();
-            if let Some(found) = rest.find(&needle) {
-                let prefix: String = lower.chars().take(c).collect();
-                self.row = r;
-                self.col = prefix.chars().count() + found;
-                return true;
-            }
-            r = (r + 1) % self.lines.len();
-            c = 0;
-        }
-        false
-    }
-
-    pub fn replace_one(&mut self) -> bool {
-        if !self.search_at_cursor() {
-            if !self.search_next() {
-                return false;
-            }
-        }
-        let n = self.search.chars().count();
-        let col = self.col;
-        let replacement = self.replace.clone();
-        let row = self.current_mut();
-        let start = byte_index(row, col);
-        let end = byte_index(row, col + n);
-        row.replace_range(start..end, &replacement);
-        self.col += replacement.chars().count();
-        self.dirty = true;
-        true
-    }
-
-    fn search_at_cursor(&self) -> bool {
-        let line = &self.lines[self.row];
-        let rest: String = line.chars().skip(self.col).collect();
-        rest.to_ascii_lowercase()
-            .starts_with(&self.search.to_ascii_lowercase())
-    }
-
     pub fn ensure_visible(&mut self, rows: usize) {
         if self.row < self.top {
             self.top = self.row;
         } else if self.row >= self.top + rows {
             self.top = self.row + 1 - rows;
         }
+    }
+
+    pub(crate) fn fit_horizontal(&mut self, width: usize) {
+        let x = cell_at(&self.lines[self.row], self.col, self.tab);
+        self.left = self
+            .left
+            .min(x)
+            .max(x.saturating_sub(width.saturating_sub(1)));
     }
 
     fn left(&mut self) {
@@ -268,7 +270,9 @@ impl Editor {
             self.col = col;
             self.dirty = true;
         } else if self.row > 0 {
+            self.lines_changed(self.row, 1, false);
             let cur = self.lines.remove(self.row);
+            self.eols.remove(self.row - 1);
             self.row -= 1;
             self.col = self.line_len();
             self.lines[self.row].push_str(&cur);
@@ -285,7 +289,9 @@ impl Editor {
             row.replace_range(start..end, "");
             self.dirty = true;
         } else if self.row + 1 < self.lines.len() {
+            self.lines_changed(self.row + 1, 1, false);
             let next = self.lines.remove(self.row + 1);
+            self.eols.remove(self.row);
             self.lines[self.row].push_str(&next);
             self.dirty = true;
         }
@@ -318,6 +324,16 @@ impl Editor {
             let start = byte_index(row, col);
             row.split_off(start)
         };
+        let old = self.eols[self.row].clone();
+        self.eols.insert(
+            self.row,
+            if old.is_empty() {
+                self.default_eol.clone()
+            } else {
+                old
+            },
+        );
+        self.lines_changed(self.row + usize::from(col != 0), 1, true);
         self.lines.insert(self.row + 1, rest);
         self.row += 1;
         self.col = 0;
@@ -348,13 +364,17 @@ impl Editor {
         &mut self.lines[self.row]
     }
 
+    pub fn is_modified(&self) -> bool {
+        self.dirty
+    }
+
     pub fn title(&self) -> String {
         let name = self
             .path
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| self.path.display().to_string());
-        if self.dirty {
+            .unwrap_or_else(|| if self.path.as_os_str().is_empty() { "Untitled".into() } else { self.path.display().to_string() });
+        if self.is_modified() {
             format!("{name} *")
         } else {
             name

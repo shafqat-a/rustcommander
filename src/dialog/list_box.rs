@@ -44,6 +44,30 @@ impl ListBox {
         self.cursor.map(|row| self.items[row].0)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn native_position(&self) -> (isize, isize) {
+        let top = self
+            .items
+            .get(self.first_visible(self.rows.into()))
+            .map_or(-1, |(i, _)| *i as isize);
+        (self.selection().map_or(-1, |i| i as isize), top)
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn native_select(&mut self, index: isize, top: isize) {
+        let index = index.max(0) as usize;
+        let forward = self.selection().is_none_or(|old| index >= old);
+        let row = self.items.partition_point(|(id, _)| *id < index);
+        let row = if !forward && self.items.get(row).is_none_or(|(id, _)| *id > index) {
+            row.saturating_sub(1)
+        } else {
+            row
+        };
+        self.seek(row, forward, false);
+        if top >= 0 {
+            self.first = self.items.partition_point(|(id, _)| *id < top as usize);
+        }
+        self.first = self.first_visible(self.rows.into());
+    }
     fn first_visible(&self, rows: usize) -> usize {
         let pos = self.cursor.unwrap_or(0);
         self.first

@@ -94,6 +94,40 @@ pub(crate) fn rename_new(src: &Path, dst: &Path) -> io::Result<RenameOutcome> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Stage(PathBuf);
+
+impl Stage {
+    pub(crate) fn new(parent: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(parent)?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        loop {
+            let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = parent.join(format!(".rc-move-{}-{counter}", std::process::id()));
+            let mut options = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                options.mode(0o700);
+            }
+            match options.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    pub(crate) fn entry(&self) -> PathBuf {
+        self.0.join("entry")
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.entry());
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
 pub(crate) fn transfer_file_entry(
     src: &Path,
     dst: &Path,
@@ -117,23 +151,8 @@ pub(crate) fn transfer_file_entry(
     std::fs::create_dir_all(parent)?;
     // Stage on the destination filesystem. A failed copy leaves an existing
     // destination (including a symbolic link) and its referent untouched.
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let stage = loop {
-        let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = parent.join(format!(".rc-move-{}-{counter}", std::process::id()));
-        let mut options = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            options.mode(0o700);
-        }
-        match options.create(&dir) {
-            Ok(()) => break dir,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let temp = stage.join("entry");
+    let stage = Stage::new(parent)?;
+    let temp = stage.entry();
     let copied = (|| {
         let bytes = if link && !follow {
             let target = std::fs::read_link(src)?;
@@ -158,8 +177,6 @@ pub(crate) fn transfer_file_entry(
         }
         Ok(bytes)
     })();
-    let _ = std::fs::remove_file(&temp);
-    let _ = std::fs::remove_dir(&stage);
     copied
 }
 
@@ -170,7 +187,7 @@ pub(crate) struct Source {
     original: std::fs::Metadata,
 }
 impl Source {
-    fn remove_file(&self) -> io::Result<()> {
+    pub(crate) fn remove_file(&self) -> io::Result<()> {
         self.check(true)?;
         std::fs::remove_file(&self.path)
     }
@@ -230,6 +247,22 @@ impl Source {
         }
         Ok(())
     }
+}
+
+pub(crate) fn preserve_copy_metadata(dst: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    let target = std::fs::File::open(dst)?;
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() & 0o1777);
+    }
+    target.set_permissions(permissions)?;
+    target.set_times(
+        std::fs::FileTimes::new()
+            .set_accessed(meta.accessed()?)
+            .set_modified(meta.modified()?),
+    )
 }
 
 pub(crate) fn preserve_metadata(

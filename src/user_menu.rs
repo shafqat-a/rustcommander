@@ -6,11 +6,13 @@ use crate::{
     menus,
     platform::{env, fs},
     state::App,
-    widgets::Modal,
+    widgets::{Modal, VItem, VMenu},
 };
 use std::{io, ops::Range, path::Path};
 
+#[derive(Clone, Debug)]
 struct Record {
+    children: Option<Range<usize>>,
     item: UserItem,
     header: Range<usize>,
     commands: Vec<Range<usize>>,
@@ -35,21 +37,30 @@ fn far_header(line: &str) -> Option<(&str, &str)> {
 }
 
 fn records(text: &str) -> Vec<Record> {
+    records_in(text, 0..text.len())
+}
+
+fn records_in(text: &str, scope: Range<usize>) -> Vec<Record> {
     let mut result: Vec<Record> = Vec::new();
-    let mut offset = 0;
+    let mut offset = scope.start;
     let mut depth = 0usize;
-    for line in text.split_inclusive('\n') {
+    for line in text[scope.clone()].split_inclusive('\n') {
         let header = offset..offset + line.len();
         offset = header.end;
         let content = line.trim_end_matches(['\r', '\n']);
-        if content == "{" {
+        if content.trim_end() == "{" {
             if depth == 0 && result.last().is_some_and(|row| row.hotkey.is_some()) {
-                result.pop();
+                result.last_mut().unwrap().children = Some(header.end..scope.end);
             }
             depth += 1;
             continue;
         }
-        if content == "}" {
+        if content.trim_end() == "}" {
+            if depth == 1 {
+                if let Some(range) = result.last_mut().and_then(|r| r.children.as_mut()) {
+                    range.end = header.start;
+                }
+            }
             depth = depth.saturating_sub(1);
             continue;
         }
@@ -77,6 +88,7 @@ fn records(text: &str) -> Vec<Record> {
             continue;
         };
         result.push(Record {
+            children: None,
             item: UserItem {
                 label: label.into(),
                 command: command.into(),
@@ -125,37 +137,121 @@ pub(crate) fn serialize(item: &UserItem, eol: &str) -> String {
     write_record(item, eol, None)
 }
 
+fn display_item(record: &Record) -> UserItem {
+    let mut item = record.item.clone();
+    if let Some(key) = record
+        .hotkey
+        .as_deref()
+        .filter(|key| key.chars().count() == 1)
+    {
+        if let Some((at, _)) = item
+            .label
+            .char_indices()
+            .find(|(_, c)| c.to_string().eq_ignore_ascii_case(key))
+        {
+            item.label.insert(at, '&');
+        } else {
+            item.label = format!("&{key}  {}", item.label);
+        }
+    }
+    item
+}
+
 pub(crate) fn read(path: &Path) -> Vec<UserItem> {
-    let mut items = Vec::new();
-    if let Ok(bytes) = fs::read_bytes(path) {
-        items = records(&String::from_utf8_lossy(&bytes))
-            .into_iter()
-            .map(|mut r| {
-                if let Some(key) = r.hotkey.filter(|key| !key.is_empty()) {
-                    if key.chars().count() == 1 {
-                        if let Some((at, _)) = r
-                            .item
-                            .label
-                            .char_indices()
-                            .find(|(_, c)| c.to_string().eq_ignore_ascii_case(&key))
-                        {
-                            r.item.label.insert(at, '&');
-                        } else {
-                            r.item.label = format!("&{key}  {}", r.item.label);
-                        }
-                    } else {
-                        r.item.label = format!("{key}  {}", r.item.label);
-                    }
-                }
-                r.item
-            })
-            .collect();
+    match current_text(path) {
+        Ok(Some(text)) => records(&text).iter().map(display_item).collect(),
+        _ => Config::default().user_menu,
     }
-    if items.is_empty() {
-        Config::default().user_menu
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Page {
+    source: std::sync::Arc<String>,
+    scope: Range<usize>,
+    entries: Vec<Record>,
+    pub nested: bool,
+}
+
+impl Page {
+    fn menu(
+        source: std::sync::Arc<String>,
+        scope: Range<usize>,
+        title: &str,
+        nested: bool,
+    ) -> VMenu {
+        let entries = records_in(&source, scope.clone());
+        let mut items = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let key = entry.hotkey.as_deref().unwrap_or("");
+            let mut item = VItem::item(
+                &i.to_string(),
+                &display_item(entry).label,
+                if key.starts_with(['F', 'f']) && key.len() > 1 {
+                    key
+                } else {
+                    ""
+                },
+            );
+            item.separator = key == "--";
+            items.push(item);
+        }
+        let mut menu = VMenu::new("usermenu", title, items);
+        menu.user_page = Some(Page {
+            source,
+            scope,
+            entries,
+            nested,
+        });
+        menu
+    }
+
+    pub(crate) fn submenu_at(&self, index: usize) -> bool {
+        self.entries
+            .get(index)
+            .is_some_and(|r| r.children.is_some())
+    }
+}
+
+pub(crate) fn open(app: &mut App) {
+    let path = env::config_dir().join("usermenu.txt");
+    match current_text(&path) {
+        Ok(Some(text)) => {
+            app.config.user_menu = records(&text).iter().map(display_item).collect();
+            let len = text.len();
+            app.modal.push(Modal::List(Page::menu(
+                std::sync::Arc::new(text),
+                0..len,
+                "User menu",
+                false,
+            )));
+        }
+        Ok(None) => app.modal.push(Modal::List(menus::user_menu(app))),
+        Err(e) => actions::warn(app, "User menu", &e.to_string()),
+    }
+}
+
+pub(crate) fn choose(app: &mut App, index: usize) -> bool {
+    let Some(Modal::List(menu)) = app.modal.last() else {
+        return false;
+    };
+    let Some(page) = menu.user_page.as_ref() else {
+        return false;
+    };
+    let Some(entry) = page.entries.get(index) else {
+        return true;
+    };
+    if let Some(scope) = entry.children.clone() {
+        let title = format!("{} » {}", menu.title, entry.item.label);
+        let submenu = Page::menu(page.source.clone(), scope, &title, true);
+        app.modal.push(Modal::List(submenu));
     } else {
-        items
+        let command = entry.item.command.clone();
+        while matches!(app.modal.last(), Some(Modal::List(m)) if m.id == "usermenu") {
+            app.modal.pop();
+        }
+        actions::run_user_command(app, command);
     }
+    true
 }
 
 fn current_text(path: &Path) -> io::Result<Option<String>> {
@@ -168,6 +264,77 @@ fn current_text(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+pub(crate) fn delete(app: &mut App, confirmed: bool) {
+    let Some(Modal::List(menu)) = app.modal.last() else {
+        return;
+    };
+    let cursor = menu.cursor;
+    let path = env::config_dir().join("usermenu.txt");
+    let (text, scope) = if let Some(page) = &menu.user_page {
+        (page.source.to_string(), page.scope.clone())
+    } else {
+        let text: String = app
+            .config
+            .user_menu
+            .iter()
+            .map(|item| serialize(item, "\n"))
+            .collect();
+        let len = text.len();
+        (text, 0..len)
+    };
+    let rows = records_in(&text, scope);
+    let Some(row) = rows.get(cursor) else { return };
+    if !confirmed {
+        let question = if row.children.is_some() {
+            "Delete this submenu and its entries?"
+        } else {
+            "Delete this menu entry?"
+        };
+        actions::ask(
+            app,
+            "usermenu.delete",
+            "User menu",
+            vec![question.into(), row.item.label.clone()],
+            &["&Delete", "&Cancel"],
+            true,
+        );
+        return;
+    }
+    match current_text(&path) {
+        Ok(current) if current.as_deref() == menu.user_page.as_ref().map(|p| p.source.as_str()) => {
+        }
+        Ok(_) => {
+            actions::warn(
+                app,
+                "User menu",
+                "The file changed. Reopen the menu before deleting.",
+            );
+            return;
+        }
+        Err(e) => {
+            actions::warn(app, "User menu", &e.to_string());
+            return;
+        }
+    }
+    let mut updated = text.clone();
+    if let Some(children) = &row.children {
+        let end = text[children.end..]
+            .find('\n')
+            .map_or(text.len(), |n| children.end + n + 1);
+        updated.replace_range(row.header.start..end, "");
+    } else {
+        for range in row.commands.iter().rev() {
+            updated.replace_range(range.clone(), "");
+        }
+        updated.replace_range(row.header.clone(), "");
+    }
+    env::ensure_dirs();
+    match fs::replace_bytes(&path, updated.as_bytes(), false) {
+        Ok(()) => refresh(app),
+        Err(e) => actions::warn(app, "User menu", &e.to_string()),
+    }
+}
+
 pub(crate) fn edit(app: &mut App, insert: bool) {
     let Some(Modal::List(menu)) = app
         .modal
@@ -177,6 +344,7 @@ pub(crate) fn edit(app: &mut App, insert: bool) {
         return;
     };
     let index = menu.cursor;
+    let page = menu.user_page.clone();
     let path = env::config_dir().join("usermenu.txt");
     let original = match current_text(&path) {
         Ok(text) => text,
@@ -189,7 +357,17 @@ pub(crate) fn edit(app: &mut App, insert: bool) {
         .clone()
         .unwrap_or_else(|| "# label | command\n".into());
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    if records(&text).is_empty() {
+    if let Some(page) = &page {
+        if original.as_ref() != Some(&page.source) {
+            actions::warn(
+                app,
+                "User menu",
+                "The file changed. Reopen the menu before editing.",
+            );
+            return;
+        }
+    }
+    if page.is_none() && records(&text).is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push_str(eol);
         }
@@ -197,12 +375,13 @@ pub(crate) fn edit(app: &mut App, insert: bool) {
             text.push_str(&serialize(item, eol));
         }
     }
-    let entries = records(&text);
+    let scope = page.as_ref().map_or(0..text.len(), |p| p.scope.clone());
+    let entries = records_in(&text, scope.clone());
     let item = entries.get(index);
     if item.is_none() && !insert {
         return;
     }
-    let at = item.map_or(text.len()..text.len(), |r| {
+    let at = item.map_or(scope.end..scope.end, |r| {
         if insert {
             r.header.start..r.header.start
         } else {
@@ -273,12 +452,31 @@ pub(crate) fn edit(app: &mut App, insert: bool) {
 
 pub(crate) fn refresh(app: &mut App) {
     app.config.user_menu = read(&env::config_dir().join("usermenu.txt"));
-    let items = menus::user_menu(app).items;
-    if let Some(Modal::List(menu)) = app.modal.last_mut() {
-        if menu.id == "usermenu" {
-            let cursor = menu.cursor;
-            menu.replace_items(items);
-            menu.cursor = cursor.min(menu.items.len().saturating_sub(1));
+    let path = env::config_dir().join("usermenu.txt");
+    let Ok(Some(text)) = current_text(&path) else {
+        return;
+    };
+    let source = std::sync::Arc::new(text);
+    let mut scope = 0..source.len();
+    for modal in &mut app.modal {
+        let Modal::List(menu) = modal else { continue };
+        if menu.id != "usermenu" {
+            continue;
         }
+        let index = menu.cursor;
+        let mut refreshed = Page::menu(
+            source.clone(),
+            scope,
+            &menu.title,
+            menu.user_page.as_ref().is_some_and(|p| p.nested),
+        );
+        refreshed.cursor = index.min(refreshed.items.len().saturating_sub(1));
+        scope = refreshed
+            .user_page
+            .as_ref()
+            .and_then(|p| p.entries.get(index))
+            .and_then(|r| r.children.clone())
+            .unwrap_or(0..0);
+        *menu = refreshed;
     }
 }

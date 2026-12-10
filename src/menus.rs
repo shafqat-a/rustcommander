@@ -271,6 +271,19 @@ pub fn drive_menu(side: SideId) -> VMenu {
     VMenu::new(id, "Change drive", items)
 }
 
+pub(crate) fn app_drive_menu(app:&App, side:SideId)->VMenu {
+    let menu=drive_menu(side);
+    #[cfg(target_os = "linux")]
+    let menu={
+        let mut menu=menu;
+        crate::plugin_menu::add_disks(app,&mut menu);
+        menu
+    };
+    #[cfg(not(target_os="linux"))]
+    let _=app;
+    menu
+}
+
 pub fn history_menu(id: &str, title: &str, rows: &[String]) -> VMenu {
     let items = if rows.is_empty() {
         vec![VItem::item("", "(empty)", "").disable(true)]
@@ -320,7 +333,7 @@ pub fn screen_menu(app: &App) -> VMenu {
         let (kind, name, dirty) = match screen {
             Screen::Viewer(v) => (msg("MScreensView"), v.path.display().to_string(), false),
             Screen::Editor(e) => (msg("MScreensEdit"), e.path.display().to_string(), e.dirty),
-            Screen::Help(h) => (msg("MHelpType"), h.current().title().into(), false),
+            Screen::Help(h) => (msg("MHelpType"), h.title().into(), false),
             Screen::Find(f) => ("Find".into(), format!("{} ({})", f.mask, f.hits.len()), false),
         };
         rows.push((format!("screen.{i}"), kind, name, dirty));
@@ -338,12 +351,29 @@ pub fn screen_menu(app: &App) -> VMenu {
     menu
 }
 
+fn show_builtin_plugin(app:&App, name:&str)->bool {
+    #[cfg(target_os = "linux")]
+    { !crate::plugin_menu::replaces_builtin(app, name) }
+    #[cfg(not(target_os = "linux"))]
+    { let _=(app,name); true }
+}
+
 pub fn plugin_menu(app: &App) -> VMenu {
+    #[cfg(not(target_os = "linux"))]
     let mut items = Vec::new();
-    if app.config.plugin_hello {
+    #[cfg(target_os = "linux")]
+    let mut items = crate::plugin_menu::command_items(app);
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::plugin_menu::is_panel_context(app) {
+            if items.is_empty() {items.push(VItem::item("", "(no plugins)", "").disable(true));}
+            return VMenu::new("plugins", "Plugin commands", items);
+        }
+    }
+    if app.config.plugin_hello && show_builtin_plugin(app, "hello") {
         items.push(VItem::item("hello", "&Hello plugin", ""));
     }
-    if app.config.plugin_temp {
+    if app.config.plugin_temp && show_builtin_plugin(app, "temp") {
         items.push(VItem::item("tmp.open", "&Temporary panel", ""));
         items.push(VItem::item(
             "tmp.add",
@@ -352,7 +382,7 @@ pub fn plugin_menu(app: &App) -> VMenu {
         ));
         items.push(VItem::item("tmp.clear", "&Clear temporary panel", ""));
     }
-    if app.config.plugin_proc {
+    if app.config.plugin_proc && show_builtin_plugin(app, "proc") {
         items.push(VItem::item("proc", "&Process list", ""));
     }
     items.push(VItem::item("arc", "&Archive commands", ""));

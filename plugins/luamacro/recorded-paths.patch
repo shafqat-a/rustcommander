@@ -1,0 +1,62 @@
+--- utils.lua
++++ utils.lua
+@@ -459,7 +459,7 @@
+   local key = srctable.key
+   -- check correspondence between (a) filename and (b) area_key
+   if ("%s_%s"):format(area, (key:gsub(".",CharNames))):lower() ~=
+-     filename:gsub("^.*\\",""):sub(1,-5):lower() then return
++     filename:gsub("^.*/",""):sub(1,-5):lower() then return
+   end
+ 
+   if srctable.code and srctable.code:sub(1,1) ~= "@" then
+@@ -874,29 +874,21 @@
+ end
+ 
+ local function WriteOneMacro (dir, macro, keyname, delete)
+-  local fname = ("%s\\%s_%s.lua"):format(dir, macro.area, (keyname:gsub(".", CharNames)))
+-  local attr = win.GetFileAttr(fname)
+-  if attr then
+-    win.SetFileAttr(fname, "")
+-    win.DeleteFile(fname)
+-  end
+-
+-  if delete then return end
+-
+-  -- operation "write"
+-  local fp, msg = io.open(fname, "w")
+-  if fp then
+-    fp:write(([[
++  local fname = JoinPath(dir, ("%s_%s.lua"):format(macro.area, (keyname:gsub(".", CharNames))))
++  if delete then
++    return not win.GetFileAttr(fname) or os.remove(fname)
++  end
++  local data = ([[
+ Macro {
+   description=%q;
+   area=%q; key=%q;
+   flags=%q;
+   code=%q;
+ }
+-]]):format(macro.description, macro.area, macro.key, FlagsToString(macro.flags), macro.code))
+-    fp:close()
+-    macro.FileName = fname
+-  end
++]]):format(macro.description, macro.area, macro.key, FlagsToString(macro.flags), macro.code)
++  if not linux.WriteFile(fname, data) then return false end
++  macro.FileName = fname
++  return true
+ end
+ 
+ local function WriteMacros()
+@@ -909,7 +901,10 @@
+     for keyname,macroarray in pairs(area) do
+       local macro = macroarray.recorded
+       if macro and macro.needsave then
+-        WriteOneMacro(dir, macro, macro.key, macro.disabled)
++        if not WriteOneMacro(dir, macro, macro.key, macro.disabled) then
++          ErrMsg("Cannot save recorded macro: "..macro.key)
++          return false
++        end
+         macro.needsave = nil
+         if macro.disabled then
+           macroarray.recorded = nil

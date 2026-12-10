@@ -6,6 +6,7 @@ use crate::archive;
 use crate::config::{self, SortBy};
 use crate::dizlist::FlushOutcome;
 use crate::editor::Editor;
+use crate::encoding::Encoding;
 use crate::filelist::{self, Entry, FileList, Place};
 use crate::findfile::FindQuery;
 use crate::helptext::{Help, Topic};
@@ -216,8 +217,8 @@ pub fn run_menu(app: &mut App, id: &str) {
         return;
     }
     match id {
-        "view" => view(app),
-        "edit" => edit(app, false),
+        "view" => panel_document(app, false, false),
+        "edit" => panel_document(app, true, false),
         "copy" => transfer_dialog(app, false),
         "move" => transfer_dialog(app, true),
         "link" => crate::links::open(app),
@@ -245,7 +246,7 @@ pub fn run_menu(app: &mut App, id: &str) {
         }
         "find" => find_dialog(app),
         "history" => crate::command_history::open(app),
-        "video" => video_info(app),
+        "video" => app.toggle_video(),
         "findfolder" => crate::tree::open_picker(app, crate::tree::PickerRoot::Active),
         "viewhs" => app.modal.push(Modal::List(menus::path_menu(
             "history.view",
@@ -288,7 +289,9 @@ pub fn run_menu(app: &mut App, id: &str) {
         "opt.tree" => tree_settings(app),
         "opt.interface" => interface_settings(app),
         "opt.language" => language_menu(app),
-        "opt.plugcfg" => flags(
+        #[cfg(target_os = "linux")]
+        "opt.plugcfg" if !app.native_plugins.is_empty() => crate::plugin_menu::configuration(app),
+        "opt.plugcfg" | "plugins.builtins" => flags(
             app,
             "opt.plugcfg",
             "Plugins",
@@ -340,7 +343,7 @@ fn panel_cmd(app: &mut App, side: SideId, cmd: &str) {
         }
         "toggle" => app.toggle_panel(side),
         "reread" => app.side_mut(side).files.reload(None),
-        "drive" => app.modal.push(Modal::List(menus::drive_menu(side))),
+        "drive" => app.modal.push(Modal::List(menus::app_drive_menu(app, side))),
         _ => {}
     }
 }
@@ -369,8 +372,80 @@ fn open_tree(app: &mut App, side: SideId) {
 fn open_procs(app: &mut App, side: SideId) {
     let list = crate::state::ProcList::load();
     let panel = app.side_mut(side);
-    panel.procs = list;
     panel.change_view(PanelView::Procs);
+    if panel.view == PanelView::Procs { panel.procs = list; }
+}
+
+pub(crate) fn panel_document(app: &mut App, editor: bool, alternate: bool) {
+    let side = app.active_side();
+    if side.view == PanelView::Files && matches!(side.files.place, Place::Dir(_)) {
+        if let Some(entry) = side.files.current().filter(|e| e.is_file_target() && !e.info.is_dir).cloned() {
+            let action = match (editor, alternate) {
+                (false, false) => FileAction::View, (false, true) => FileAction::AlternateView,
+                (true, false) => FileAction::Edit, (true, true) => FileAction::AlternateEdit,
+            };
+            if open_associations(app, &entry, action) { return; }
+        }
+        let (external, template) = if editor {
+            (app.config.editor.use_external_editor, &app.config.editor.external_editor_name)
+        } else {
+            (app.config.viewer.use_external_viewer, &app.config.viewer.external_viewer_name)
+        };
+        if external != alternate && !template.trim().is_empty() {
+            if let Some(entry) = app.active_side().files.current().filter(|e| e.is_file_target() && !e.info.is_dir) {
+                let template = template.clone();
+                queue_current_command(app, &template, entry.clone());
+                return;
+            }
+        }
+    }
+    if editor {
+        edit(app, false);
+    } else {
+        view(app);
+    }
+}
+
+#[cfg(target_os="linux")]
+fn open_native_document(app: &mut App, entry: &Entry, edit: bool) -> bool {
+    use crate::platform::native_panel::transfer::Document;
+    if let Place::Provider(p) = &app.active_side().files.place {
+        if !entry.is_up
+            && !entry.info.is_dir
+            && p.native_panel()
+                .is_some_and(|panel| panel.uses_real_names())
+        {
+            let path = Path::new(&entry.info.name);
+            if path.is_absolute() {
+                if edit {
+                    open_editor(app, path);
+                } else {
+                    open_viewer(app, path);
+                }
+                return true;
+            }
+        }
+    }
+    let Some(result) = Document::extract(&app.active_side().files.place, entry, edit) else {
+        return false;
+    };
+    let screen = result.and_then(|doc| {
+        if edit {
+            let mut ed = configured_editor(app, &doc.path, true, None)?;
+            ed.plugin_document = Some(doc);
+            Ok(Screen::Editor(ed))
+        } else {
+            let mut viewer = make_viewer(app, &doc.path)?;
+            viewer.temporary_source = true;
+            viewer.plugin_document = Some(doc);
+            Ok(Screen::Viewer(viewer))
+        }
+    });
+    match screen {
+        Ok(screen) => app.screens.push(screen),
+        Err(error) => warn(app, if edit { "Editor" } else { "Viewer" }, &error),
+    }
+    true
 }
 
 pub fn view(app: &mut App) {
@@ -378,16 +453,20 @@ pub fn view(app: &mut App) {
     let Some(entry) = app.active_side().files.current().cloned() else {
         return;
     };
+    #[cfg(target_os="linux")]
+    if open_native_document(app,&entry,false) {return;}
     if !entry.is_file_target() {
         return;
     }
     if entry.info.is_dir && entry.inner.is_none() {
-        app.job = Some(Job::Count(jobs::plan_count(entry.info.path.clone())));
+        let mut count=jobs::plan_count(entry.info.path.clone());
+        count.stats.follow_links=app.config.system.scan_junction;
+        app.job=Some(Job::Count(count));
         return;
     }
     if entry.inner.is_some() {
         if let Some(path) = materialize(&entry) {
-            match configured_viewer(app, &path) {
+            match make_viewer(app, &path) {
                 Ok(mut viewer) => {
                     viewer.temporary_source = true;
                     app.screens.push(Screen::Viewer(viewer));
@@ -398,6 +477,11 @@ pub fn view(app: &mut App) {
         return;
     }
     open_viewer(app, &entry.info.path);
+    let files=&app.active_side().files;
+    let names=files.view.iter().map(|&i| &files.entries[i])
+        .filter(|e|e.is_file_target() && !e.info.is_dir && e.inner.is_none())
+        .map(|e|e.info.path.clone()).collect();
+    if let Some(Screen::Viewer(v))=app.screens.last_mut() {v.names=names;}
 }
 
 pub(crate) fn open_viewer(app: &mut App, path: &Path) {
@@ -411,18 +495,17 @@ pub(crate) fn open_viewer(app: &mut App, path: &Path) {
 }
 
 pub fn edit(app: &mut App, create: bool) {
-    if app.active_side().view == PanelView::Tree || app.active_side().files.is_provider() {
+    if app.active_side().view == PanelView::Tree || (create && app.active_side().files.is_provider()) {
         return;
     }
     if create {
-        app.modal.push(Modal::Dialog(text_dialog(
-            "newfile",
-            "New file",
-            "File name:",
-            "",
-            "&Edit",
-            "&Cancel",
-        )));
+        let mut dialog = crate::dialog::DialogBuilder::new("newfile", "New file", 60);
+        dialog.history_edit("&File name", "", "NewEdit", app.config.dialog.edit_history);
+        let mut pages = vec![(-1, "Default".into())];
+        pages.extend(Encoding::choices());
+        dialog.value_combo("&Code page", pages, -1);
+        dialog.ok_cancel_with("&Edit", "&Cancel");
+        app.modal.push(Modal::Dialog(dialog.build()));
         return;
     }
     let Some(entry) = app.active_side().files.current().cloned() else {
@@ -431,9 +514,12 @@ pub fn edit(app: &mut App, create: bool) {
     if entry.is_up || entry.info.is_dir {
         return;
     }
+    #[cfg(target_os="linux")]
+    if open_native_document(app,&entry,true) {return;}
+    if app.active_side().files.is_provider() {return;}
     if entry.inner.is_some() {
         if let Some(path) = materialize(&entry) {
-            match configured_editor(app, &path) {
+            match configured_editor(app, &path, true, None) {
                 Ok(mut editor) => {
                     editor.temporary_source = true;
                     app.screens.push(Screen::Editor(editor));
@@ -446,24 +532,51 @@ pub fn edit(app: &mut App, create: bool) {
     open_editor(app, &entry.info.path);
 }
 
+fn open_new_editor(app: &mut App, path: &Path, page: Option<Encoding>) {
+    if !path.as_os_str().is_empty() && app.config.editor.use_external_editor && !app.config.editor.external_editor_name.trim().is_empty() {
+        let command = app.config.editor.external_editor_name.clone();
+        let directory = path.parent().map(Path::to_owned).unwrap_or_else(|| app.work_dir());
+        if !fs::is_dir(&directory) || fs::is_dir(path) {
+            warn(app, "Editor", "Enter a file name in a directory.");
+            return;
+        }
+        queue_document_command(app, &command, path, directory);
+    } else {
+        match configured_editor(app, path, false, page) {
+            Ok(ed) => app.screens.push(Screen::Editor(ed)),
+            Err(err) => warn(app, "Editor", &err),
+        }
+    }
+}
+
 pub fn edit_path(app: &mut App, path: &Path) {
     open_editor(app, path);
 }
 
 fn open_editor(app: &mut App, path: &Path) {
-    match configured_editor(app, path) {
+    match configured_editor(app, path, false, None) {
         Ok(ed) => app.screens.push(Screen::Editor(ed)),
         Err(err) => warn(app, "Editor", &err),
     }
 }
 
-fn configured_editor(app: &App, path: &Path) -> Result<Editor, String> {
-    Editor::open(
-        path,
-        editor_tab_width(app.config.editor.tab_size),
-        app.config.editor_backup,
-        app.config.editor.auto_indent,
-    )
+fn configured_editor(app: &App, path: &Path, temporary: bool, explicit: Option<Encoding>) -> Result<Editor, String> {
+    let cached = if temporary || path.as_os_str().is_empty() { None } else {
+        crate::poscache::editor_codepage(app, path).and_then(Encoding::from_id)
+    };
+    let settings = &app.config.editor;
+    let override_page = explicit.or(cached);
+    let mut editor = Editor::open_encoded(
+        path, editor_tab_width(settings.tab_size), app.config.editor_backup, settings.auto_indent,
+        override_page.or_else(|| Encoding::from_id(settings.default_code_page)),
+        settings.auto_detect_code_page, override_page,
+    )?;
+    editor.configure_editing(settings);
+    #[cfg(target_os = "linux")]
+    { editor.native_plugins.clone_from(&app.native_plugins); }
+    editor.temporary_source = temporary;
+    if !temporary && !path.as_os_str().is_empty() { crate::poscache::restore_editor(app, &mut editor); }
+    Ok(editor)
 }
 
 pub(crate) fn switch_to_editor(app: &mut App) {
@@ -473,10 +586,14 @@ pub(crate) fn switch_to_editor(app: &mut App) {
         return;
     }
     let temporary_source = viewer.temporary_source;
-    let result = configured_editor(app, &viewer.path);
+    let byte = viewer.byte_position();
+    let result = configured_editor(app, &viewer.path, temporary_source, Some(viewer.encoding));
     match result {
         Ok(mut editor) => {
-            editor.temporary_source = temporary_source;
+            #[cfg(target_os="linux")]
+            {editor.plugin_document.clone_from(&viewer.plugin_document);}
+            editor.seek_view_position(byte);
+            crate::poscache::save_current(app);
             *app.screens.last_mut().unwrap() = Screen::Editor(editor);
         }
         Err(error) => warn(app, "Editor", &error),
@@ -485,6 +602,7 @@ pub(crate) fn switch_to_editor(app: &mut App) {
 
 pub(crate) fn request_editor_view(app: &mut App) {
     let Some(Screen::Editor(editor)) = app.screens.last() else { return };
+    if editor.path.as_os_str().is_empty() { crate::editor::file_dialogs::save_for(app, "view"); return; }
     let present = fs::exists(&editor.path);
     if present && !fs::is_file(&editor.path) {
         warn(app, "Editor", "Cannot switch to a non-regular file.");
@@ -514,11 +632,21 @@ fn switch_to_viewer(app: &mut App, save: bool) {
             return;
         }
     }
+    let pos = editor.view_position();
+    let encoding = editor.encoding;
     let path = editor.path.clone();
     let temporary_source = editor.temporary_source;
-    match configured_viewer(app, &path) {
+    #[cfg(target_os="linux")]
+    let plugin_document=editor.plugin_document.clone();
+    let result=if temporary_source {make_viewer(app,&path)} else {configured_viewer(app,&path)};
+    match result {
         Ok(mut viewer) => {
+            if let Err(error) = viewer.set_encoding(encoding) { warn(app,"Viewer",&error); return; }
+            viewer.seek_byte(pos);
             viewer.temporary_source = temporary_source;
+            #[cfg(target_os="linux")]
+            {viewer.plugin_document=plugin_document;}
+            crate::poscache::save_current(app);
             *app.screens.last_mut().unwrap() = Screen::Viewer(viewer);
             if save { app.refresh_both(); }
         }
@@ -565,8 +693,54 @@ fn confirmed_targets(app: &mut App) -> Option<(Vec<Entry>, Option<crate::tree::O
     }
 }
 
+#[cfg(target_os = "linux")]
+fn archive_selection(app: &mut App) -> Vec<Entry> {
+    let files = &mut app.active_side_mut().files;
+    files.reset_selection(false);
+    let mut entries = Vec::new();
+    while let Some(entry) = files.next_selected() {
+        if !entry.is_up && entry.provider.is_some() { entries.push(entry.clone()); }
+    }
+    entries
+}
+
 pub fn transfer_dialog(app: &mut App, moving: bool) {
-    if (app.active_side().view != PanelView::Tree && app.active_side().files.is_provider()) || app.side(app.active.other()).files.is_provider() {
+    #[cfg(target_os = "linux")]
+    if !moving && app.active_side().view == PanelView::Files
+        && matches!(app.side(app.active.other()).files.place, Place::Dir(_))
+        && matches!(&app.active_side().files.place, Place::Provider(p) if p.native_panel().and_then(|n| n.archive_path()).is_some())
+    {
+        let entries = archive_selection(app);
+        if !entries.is_empty() {
+            let prompt = if entries.len() == 1 { format!("Extract {} to", entries[0].info.name) }
+                else { format!("Extract {} items to", entries.len()) };
+            let dest = platform::path::display(&app.other_dir());
+            app.modal.push(Modal::Dialog(text_dialog("archive.extract", "Extract", &prompt, &dest, "&Extract", "&Cancel")));
+        }
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if !moving
+        && matches!(app.active_side().files.place, Place::Dir(_))
+        && app.active_side().view == PanelView::Files
+        && matches!(&app.side(app.active.other()).files.place, Place::Provider(p) if p.native_panel().is_some())
+    {
+        let targets = app.active_side_mut().files.job_targets();
+        if !targets.is_empty() {
+            let passive = &app.side(app.active.other()).files;
+            let mut lines = vec![format!("Copy {} item(s) to {}?", targets.len(), passive.place.title())];
+            if matches!(&passive.place, Place::Provider(p) if p.native_panel().and_then(|n| n.archive_path()).is_some())
+                && targets.iter().any(|source| passive.entries.iter().any(|dst| dst.info.name == source.info.name))
+            {
+                lines.push("Existing archive members with matching names will be replaced.".into());
+            }
+            ask(app, "plugin.put", "Copy to plugin panel", lines, &["&Copy", "&Cancel"], false);
+        }
+        return;
+    }
+    if (app.active_side().view != PanelView::Tree && app.active_side().files.is_provider())
+        || app.side(app.active.other()).files.is_provider()
+    {
         return;
     }
     app.current_transfer = None;
@@ -575,6 +749,11 @@ pub fn transfer_dialog(app: &mut App, moving: bool) {
         return;
     }
     let dest = platform::path::display(&app.other_dir());
+    let dest = if !moving && dest.contains([',', ';']) {
+        format!("\"{dest}\"")
+    } else {
+        dest
+    };
     show_transfer_dialog(app, moving, &targets, &dest);
 }
 
@@ -619,10 +798,14 @@ fn show_transfer_dialog(app: &mut App, moving: bool, targets: &[Entry], dest: &s
     dialog.label(&prompt.replace('&', "&&"));
     dialog.history_edit("", dest, "Copy", app.config.dialog.edit_history);
     dialog.checkbox("Follow &symbolic links", false);
+    let multi = dialog.checkbox(&crate::lang::msg("MCopyMultiActions"), !moving && app.config.multi_copy);
+    dialog.set_disabled(multi, moving);
+    let filter = dialog.checkbox(&crate::lang::msg("MCopyUseFilter"), false);
+    dialog.set_disabled(filter, targets.len() == 1 && !targets[0].info.is_dir);
     crate::tree::destination_buttons(
         &mut dialog,
         !app.config.tree.turn_off_completely,
-        None,
+        Some(filter),
         if moving { "&Move" } else { "&Copy" },
         "&Cancel",
     );
@@ -637,6 +820,34 @@ enum DeleteMode {
 }
 
 fn delete_dialog(app: &mut App, mode: DeleteMode) {
+    app.pending_delete = None;
+    #[cfg(target_os = "linux")]
+    if let Place::Provider(provider) = &app.active_side().files.place {
+        if let Some(panel) = provider.native_panel() {
+            let files = &app.active_side().files;
+            let mut keys: Vec<_> = files
+                .view
+                .iter()
+                .map(|&i| &files.entries[i])
+                .filter(|e| e.selected)
+                .filter_map(|e| e.provider.as_ref().map(|p| p.key))
+                .collect();
+            if keys.is_empty() {
+                keys.extend(
+                    files
+                        .current()
+                        .and_then(|e| e.provider.as_ref())
+                        .map(|p| p.key),
+                );
+            }
+            let result = panel.delete_keys(&keys);
+            app.active_side_mut().files.reload(None);
+            if let Err(msg) = result {
+                warn(app, "Plugin panel", &msg);
+            }
+        }
+        return;
+    }
     let wipe = mode == DeleteMode::Wipe;
     let targets = operation_targets(app, true);
     if targets.is_empty() {
@@ -646,25 +857,44 @@ fn delete_dialog(app: &mut App, mode: DeleteMode) {
         remove_from_temp(app, targets);
         return;
     }
-    let names: Vec<String> = targets
-        .iter()
-        .take(8)
-        .map(|e| {
-            if app.active_side().view == PanelView::Tree {
-                platform::path::display(&e.info.path)
-            } else {
-                e.info.name.clone()
-            }
-        })
-        .collect();
-    let mut lines = vec![format!("Delete {} item(s)?", targets.len())];
-    lines.extend(names);
+    let recycle = mode == DeleteMode::Configured && app.config.use_trash;
+    let verb = if wipe {
+        "Wipe"
+    } else if recycle {
+        "Recycle"
+    } else {
+        "Delete"
+    };
+    let mut lines = vec![format!("{verb} {} item(s)?", targets.len())];
+    let limit = usize::from(app.rows / 2).clamp(1, 10).min(targets.len());
+    let visible = if targets.len() == limit + 1 {
+        targets.len()
+    } else {
+        limit
+    };
+    for entry in targets.iter().take(visible) {
+        lines.push(if app.active_side().view == PanelView::Tree {
+            platform::path::display(&entry.info.path)
+        } else {
+            entry.info.name.clone()
+        });
+    }
+    if targets.len() > visible {
+        lines.push(format!("… and {} more", targets.len() - visible));
+    }
+    if targets.len() == 1 {
+        if let Some(target) = &targets[0].info.link_target {
+            lines.push(format!("Link target: {target}"));
+        }
+    }
     if wipe {
         lines.push("Wipe overwrites file data before removal.".into());
-    } else if mode == DeleteMode::Configured && app.config.use_trash {
+    } else if recycle {
         lines.push("Items go to the trash folder.".into());
     }
     if app.config.confirm_delete {
+        let job = jobs::plan_delete(&targets, wipe, recycle);
+        app.pending_delete = Some((targets, job));
         ask(
             app,
             match mode {
@@ -674,8 +904,17 @@ fn delete_dialog(app: &mut App, mode: DeleteMode) {
             },
             if wipe { "Wipe" } else { "Delete" },
             lines,
-            &["&Delete", "&Cancel"],
-            true,
+            &[
+                if wipe {
+                    "&Wipe"
+                } else if recycle {
+                    "&Recycle"
+                } else {
+                    "&Delete"
+                },
+                "&Cancel",
+            ],
+            !recycle,
         );
     } else {
         start_delete(app, mode);
@@ -694,16 +933,37 @@ fn select_dialog(app: &mut App, select: bool) {
 }
 
 fn find_dialog(app: &mut App) {
+    if app.job.is_some() {
+        if let Some(index) = app.screens.iter().position(|s| matches!(s, Screen::Find(f) if f.scanning)) {
+            app.screens.activate(Some(index));
+        }
+        return;
+    }
     if app.active_side().files.is_provider() {
         return;
     }
     let dir = platform::path::display(&app.work_dir());
     let mut dialog = crate::dialog::DialogBuilder::new("find", "Find file", 64);
-    dialog.edit("A file mask", "*.*");
-    dialog.edit("Containing text", "");
+    let last = app.last_find.as_ref();
+    dialog.edit("A file mask", last.map_or("*.*", |q| q.mask.as_str()));
+    dialog.edit("Containing text", last.map_or("", |q| q.text.as_str()));
     dialog.edit("Search in", &dir);
-    dialog.checkbox("&Case sensitive", false);
+    dialog.checkbox("&Case sensitive", last.is_some_and(|q| q.case_sensitive));
+    dialog.checkbox("Search in &archives", last.is_some_and(|q| q.archives));
+    dialog.checkbox("Find &folders", app.config.find_file.folders);
+    dialog.checkbox("Follow symbolic &links", app.config.find_file.links);
+    dialog.combo("Search area", crate::findfile::SCOPES.iter().map(|s| s.to_string()).collect(), app.config.find_file.scope);
+    dialog.checkbox("&Not containing", app.config.find_file.not_containing);
     dialog.ok_cancel_with("&Search", "&Cancel");
+    let groups = app.config.mask_groups.clone();
+    dialog.on_close(move |draft, accept| {
+        let mask = draft.first_edit_text().unwrap_or_default();
+        if accept.is_some() && !mask.trim().is_empty()
+            && !crate::filemasks::FileMasks::new().set_with_groups(mask, &groups) {
+            return Err("Enter a valid file mask.".into());
+        }
+        Ok(())
+    });
     app.modal.push(Modal::Dialog(dialog.build()));
 }
 
@@ -711,14 +971,15 @@ fn apply_dialog(app: &mut App) {
     if app.active_side().files.is_provider() {
         return;
     }
-    app.modal.push(Modal::Dialog(text_dialog(
-        "apply",
-        "Apply command",
-        "Command  (!.! full  !@ name  !^ stem  ! ext)",
-        "echo !.!",
-        "&Apply",
-        "&Cancel",
-    )));
+    let mut dialog = crate::dialog::DialogBuilder::new("apply", "Apply command", 68);
+    dialog.history_edit(
+        "Command  (!.! name  ! stem  !@! list  !! literal !)",
+        &app.last_apply_command,
+        "ApplyCmd",
+        app.config.dialog.edit_history,
+    );
+    dialog.ok_cancel_with("&Apply", "&Cancel");
+    app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 fn describe_dialog(app: &mut App) {
@@ -1255,13 +1516,55 @@ fn selected_highlight(app: &App) -> Option<usize> {
     item.id.parse().ok()
 }
 
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum FileAction { Execute, AlternateExecute, View, AlternateView, Edit, AlternateEdit }
+const FILE_ACTION_LABELS: [&str; 6] = ["Execute (Enter)", "Alternate execute (Ctrl+PgDn)", "View (F3)", "Alternate view (Alt+F3)", "Edit (F4)", "Alternate edit (Alt+F4)"];
+
+fn update_association(app: &mut App, index: Option<usize>, new: Option<config::Association>) {
+    if let Some(path) = &app.config.live_history_db {
+        let existing = index.and_then(|i| app.config.associations.get(i)).and_then(|a| a.db_id);
+        match crate::configdb::ConfigDb::open_at(path).and_then(|db| db.change_association(existing, new.as_ref())) {
+            Ok(items) => app.config.associations = items,
+            Err(err) => warn(app, "File associations", &err.to_string()),
+        }
+    } else if let Some(association) = new {
+        if let Some(old) = index.and_then(|i| app.config.associations.get_mut(i)) { *old = association; }
+        else { app.config.associations.push(association); }
+    } else { app.config.associations.clear(); }
+}
+
+fn association_dialog(app: &mut App, index: Option<usize>) {
+    let id = index.map_or_else(|| "assoc.add".into(), |i| format!("assoc.edit.{i}"));
+    let assoc = index.and_then(|i| app.config.associations.get(i)).cloned()
+        .unwrap_or_else(|| config::Association { mask: "*.*".into(), command: "echo !.!".into(), ..Default::default() });
+    let mut dialog = crate::dialog::DialogBuilder::new(&id, "Association", 64);
+    dialog.edit("&Mask", &assoc.mask);
+    dialog.edit("&Description", &assoc.description);
+    for (i, command) in assoc.commands().iter().enumerate() {
+        let enabled = dialog.checkbox(FILE_ACTION_LABELS[i], !assoc.disabled[i]);
+        let field = dialog.edit("", command);
+        dialog.link_disable(enabled, field);
+    }
+    dialog.ok_cancel_with(if index.is_some() { "&Save" } else { "&Add" }, "&Cancel");
+    let groups = app.config.mask_groups.clone();
+    dialog.on_close(move |draft, accept| {
+        if accept.is_some() && !crate::filemasks::FileMasks::new()
+            .set_with_groups(draft.first_edit_text().unwrap_or_default(), &groups) {
+            return Err("Enter a valid file mask.".into());
+        }
+        Ok(())
+    });
+    app.modal.push(Modal::Dialog(dialog.build()));
+}
+
 fn assoc_menu(app: &mut App) {
     let mut items: Vec<VItem> = app
         .config
         .associations
         .iter()
         .enumerate()
-        .map(|(i, a)| VItem::item(&format!("{i}"), &format!("{}  {}", a.mask, a.command), ""))
+        .map(|(i, a)| VItem::item(&format!("{i}"), &format!("{}  {}", a.mask, if a.description.is_empty() {&a.command} else {&a.description}), ""))
         .collect();
     items.push(VItem::sep());
     items.push(VItem::item("add", "&Add association", ""));
@@ -1289,9 +1592,13 @@ fn shortcut_menu(app: &mut App) {
 }
 
 fn hotplug(app: &mut App) {
-    let vols = fs::volumes();
+    #[cfg(target_os="linux")]
+    let mut items: Vec<_> = platform::hotplug::devices().into_iter()
+        .map(|d|VItem::item(&d.key,&d.label,"Del")).collect();
+    #[cfg(not(target_os="linux"))]
     let mut items = Vec::new();
-    for vol in vols {
+    #[cfg(not(target_os="linux"))]
+    for vol in fs::volumes() {
         if matches!(
             vol.kind,
             fs::VolumeKind::Removable | fs::VolumeKind::CdRom | fs::VolumeKind::Remote
@@ -1308,19 +1615,32 @@ fn hotplug(app: &mut App) {
         .push(Modal::List(VMenu::new("hotplug", "Hotplug", items)));
 }
 
-fn video_info(app: &mut App) {
-    info(
-        app,
-        "Video mode",
-        &format!(
-            "Terminal size  {} x {}\nThe host terminal owns the real video mode.\nCtrl+Up/Down changes the panel height. Ctrl+Left/Right changes the split.",
-            app.cols, app.rows
-        ),
-    );
+#[cfg(target_os="linux")]
+pub(crate) fn hotplug_key(app:&mut App,key:crate::keys::Key)->bool {
+    use crate::keys::BaseKey;
+    let Some(Modal::List(menu))=app.modal.last() else{return false};
+    if menu.id!="hotplug"{return false;}
+    if key.ctrl && !key.alt && matches!(key.base,BaseKey::Char('r'|'R')){
+        app.modal.pop();hotplug(app);return true;
+    }
+    if key!=crate::keys::Key::plain(BaseKey::Delete){return false;}
+    if let Some(row)=menu.items.get(menu.cursor).filter(|i|!i.disabled) {
+        let key=row.id.clone();
+        if app.config.confirmations.remove_hot_plug {
+            ask(app,&format!("hotplug.remove:{key}"),"Remove device",vec![format!("Safely remove {}?",row.label)],&["&Remove","&Cancel"],true);
+        }else{remove_device(app,&key);}
+    }
+    true
+}
+#[cfg(target_os="linux")]
+fn remove_device(app:&mut App,key:&str){
+    let result=platform::hotplug::remove(key);
+    if matches!(app.modal.last(),Some(Modal::List(m)) if m.id=="hotplug"){app.modal.pop();hotplug(app);}
+    if let Err(e)=result{warn(app,"Remove device",&e.to_string());}
 }
 
 pub fn help(app: &mut App, topic: Topic) {
-    app.screens.push(Screen::Help(Help::open(topic)));
+    app.screens.push(Screen::Help(Help::localized(topic,&app.config.language.help)));
 }
 
 pub fn quit_ask(app: &mut App) {
@@ -1349,22 +1669,32 @@ fn finish_quit(app: &mut App) {
     if app.config.auto_save {
         let _ = app.save();
     }
+    if let Some(path) = &app.config.live_history_db {
+        if let Err(error) = crate::configdb::ConfigDb::open_at(path).and_then(|db| db.compact_history()) {
+            // Quitting must still work when a profile becomes read-only.
+            eprintln!("History cleanup failed: {error}");
+        }
+    }
+    crate::poscache::finish(app);
     app.quit = true;
 }
 
 pub fn on_done(app: &mut App, done: Done) {
     match done {
+        #[cfg(target_os="linux")]
+        Done::Dialog(result) if result.id=="macro.settings" => crate::platform::native_macro::recording::settings_done(app,result),
         Done::Dialog(result) if matches!(result.id.as_str(), "copy" | "move") => {
             if let Some(dest) = result.texts.first() { crate::dialog::history::remember_copy(app, dest); }
             on_form(app, &result.id, &result.texts, &result.checks, &[])
         }
+        Done::UserMenuDelete => crate::user_menu::delete(app, false),
         Done::UserMenuEdit(insert) => crate::user_menu::edit(app, insert),
         Done::Dialog(result) if result.id == "usermenu.item" => crate::user_menu::refresh(app),
         Done::Dialog(result) if result.id == "transfer.rename" => {
             if let Some(Job::Transfer(t)) = app.job.as_mut() {
                 match jobs::rename_conflict(t, &result.texts[0], result.checks[0]) {
                     Err(err) => warn(app, "Rename", &err),
-                    Ok(()) if app.config.dialog.edit_history => {
+                    Ok(()) if app.config.dialog.edit_history && app.history_allowed(crate::state::HistoryKind::Dialog) => {
                         if let Some(db) = app
                             .config
                             .live_history_db
@@ -1378,6 +1708,7 @@ pub fn on_done(app: &mut App, done: Done) {
                 }
             }
         }
+        Done::Dialog(result) if result.id == "saveas" || result.id.starts_with("saveas.") => crate::editor::file_dialogs::accept_save(app, result),
         Done::Dialog(result) if result.id == "link" => crate::links::submit(app, result),
         Done::Dialog(result) if result.id == "opt.highlight.edit" =>
             apply_highlight_edit(app, &result.texts, &result.checks, result.highlight_colors),
@@ -1466,6 +1797,7 @@ fn open_history_path(app: &mut App, action: HistoryPathAction, index: usize) {
 
 fn on_pick(app: &mut App, menu: &str, item: &str) {
     match menu {
+        "editor.codepage" => crate::editor::file_dialogs::choose_encoding(app, item),
         "highlight.components" => { if let Ok(index) = item.parse() { crate::dialog::highlight::open(app, index); } },
         "dialog.edit.history" => crate::dialog::history::accept(app, item),
         "panel.info.sections" => {
@@ -1479,8 +1811,14 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
         "sort" => sort_pick(app, app.active, item),
         "sort.left" => sort_pick(app, SideId::Left, item),
         "sort.right" => sort_pick(app, SideId::Right, item),
+        #[cfg(target_os = "linux")]
+        "drive.left" | "drive.right" if item.starts_with("native.") => crate::plugin_menu::choose(app,menu,item),
         "drive.left" => open_on_side(app, SideId::Left, PathBuf::from(item)),
         "drive.right" => open_on_side(app, SideId::Right, PathBuf::from(item)),
+        #[cfg(target_os = "linux")]
+        "plugins.prefix" => crate::plugin_menu::prefix_pick(app,item),
+        #[cfg(target_os="linux")]
+        "plugins.analyse" => crate::plugin_menu::analysis_pick(app,item),
         "history.cmd" => {
             app.cmdline.clear();
             app.cmdline.insert(item);
@@ -1499,27 +1837,24 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             }
         }
         "screens" => screen_pick(app, item),
+        #[cfg(target_os = "linux")]
+        "plugins" | "plugins.configure" if item.starts_with("native.") => crate::plugin_menu::choose(app, menu, item),
+        #[cfg(target_os = "linux")]
+        "plugins.configure" if item=="builtins" => run_menu(app,"plugins.builtins"),
         "plugins" => plugin_pick(app, item),
+        "association.run" => {
+            let command = item.split_once(':').and_then(|(i, action)| {
+                let assoc = app.config.associations.get(i.parse::<usize>().ok()?)?;
+                assoc.commands().get(action.parse::<usize>().ok()?).map(|s| s.to_string())
+            });
+            if let (Some(template), Some(entry)) = (command, current_file(app)) {
+                queue_current_command(app, &template, entry);
+            }
+        }
         "usermenu" => {
             if let Ok(i) = item.parse::<usize>() {
                 if let Some(cmd) = app.config.user_menu.get(i).map(|u| u.command.clone()) {
-                    if cmd.is_empty() {
-                        app.shell = Some(ShellCmd {
-                            line: platform::process::shell_program(),
-                            cwd: app.work_dir(),
-                        });
-                    } else if let Some(entry) = current_file(app) {
-                        let line = expand_template(&cmd, &entry.info.path);
-                        app.shell = Some(ShellCmd {
-                            line,
-                            cwd: app.work_dir(),
-                        });
-                    } else {
-                        app.shell = Some(ShellCmd {
-                            line: cmd,
-                            cwd: app.work_dir(),
-                        });
-                    }
+                    run_user_command(app, cmd);
                 }
             }
         }
@@ -1542,6 +1877,14 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
                 }
             }
         }
+        "viewer.mode" | "viewer.encoding" => {
+            if let (Some(Screen::Viewer(v)), Ok(id))=(app.screens.last_mut(),item.parse::<i64>()) {
+                if menu=="viewer.mode" {v.set_display_mode(id);}
+                else if let Some(enc)=crate::encoding::Encoding::from_id(id) {
+                    if let Err(e)=v.set_encoding(enc){warn(app,"Viewer",&e);}
+                }
+            }
+        }
         "opt.codepage" => {
             if app.config.choose_code_page(item) {
                 if let Ok(db) = crate::configdb::ConfigDb::open() {
@@ -1550,23 +1893,9 @@ fn on_pick(app: &mut App, menu: &str, item: &str) {
             }
         }
         "assoc" => match item {
-            "add" => {
-                let mut dialog = crate::dialog::DialogBuilder::new("assoc.add", "Association", 64);
-                dialog.edit("&Mask", "*.*");
-                dialog.edit("&Command", "echo !.!");
-                dialog.ok_cancel_with("&Add", "&Cancel");
-                let groups = app.config.mask_groups.clone();
-                dialog.on_close(move |draft, accept| {
-                    if accept.is_some() && !crate::filemasks::FileMasks::new()
-                        .set_with_groups(draft.first_edit_text().unwrap_or_default(), &groups) {
-                        return Err("Enter a valid file mask.".into());
-                    }
-                    Ok(())
-                });
-                app.modal.push(Modal::Dialog(dialog.build()));
-            }
-            "clear" => app.config.associations.clear(),
-            _ => {}
+            "add" => association_dialog(app, None),
+            "clear" => update_association(app, None, None),
+            _ => if let Ok(index) = item.parse::<usize>() { association_dialog(app, Some(index)); },
         },
         "shortcuts" => {
             if let Some(n) = item.strip_prefix("go.") {
@@ -1687,8 +2016,91 @@ fn plugin_pick(app: &mut App, item: &str) {
     }
 }
 
+pub(crate) fn confirm_editor_change(app: &mut App, action: &str) -> bool {
+    let Some(Screen::Editor(ed)) = app.screens.last() else { return false };
+    if ed.path.as_os_str().is_empty() {
+        crate::editor::file_dialogs::save_for(app, action);
+        return true;
+    }
+    if ed.disk_stamp == fs::editor_stamp(&ed.path) { return false; }
+    ask(app, &format!("editor.force.{action}"), "Save",
+        vec![format!("{} changed on disk. Save over it?", ed.path.display())],
+        &["&Save", "&Cancel"], true);
+    true
+}
+
+fn prompt_editor_replacement(app:&mut App){
+    let Some(Screen::Editor(e))=app.screens.last_mut() else{return};
+    e.ensure_visible(usize::from(app.rows.saturating_sub(5)).max(1));
+    e.fit_horizontal(usize::from(app.cols.saturating_sub(8)));
+    let Some((found, replacement)) = e.replacement_preview() else { return; };
+    let lines=vec![format!("Replace “{found}” with “{replacement}”?")];
+    ask(app,"editor.replace.match","Replace",lines,&["&Replace","Replace &all","&Skip","&Cancel"],false);
+}
+pub(crate) fn after_editor_save(app: &mut App, action: &str) {
+    match action {
+        "view" => switch_to_viewer(app, false),
+        "editor.save" | "quit.editor" => {
+            crate::poscache::save_current(app);
+            app.screens.pop();
+            app.refresh_both();
+            if action == "quit.editor" { finish_quit(app); }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn open_help_url(app: &mut App, url: &str) {
+    if let Err(error) = crate::platform::process::open_help_url(url) {
+        warn(app,"Open help link",&error.to_string());
+    }
+}
 fn on_ask(app: &mut App, id: &str, button: usize) {
+    if let Some(url) = id.strip_prefix("help.url:") {
+        if button == 0 {open_help_url(app,url)}
+        return;
+    }
+    #[cfg(target_os="linux")]
+    if matches!(id, "macro.assign" | "macro.replace") {
+        crate::platform::native_macro::recording::accept(app,id,button);
+        return;
+    }
+    if id=="editor.replace.match" {
+        if let Some(Screen::Editor(ed))=app.screens.last_mut(){
+            if ed.answer_replacement(button){prompt_editor_replacement(app);}
+        }
+        return;
+    }
+    if crate::editor::file_dialogs::answer(app, id, button) { return; }
+    if let Some(action) = id.strip_prefix("editor.force.") {
+        if button != 0 { return; }
+        let Some(Screen::Editor(ed)) = app.screens.last_mut() else { return };
+        ed.disk_stamp = fs::editor_stamp(&ed.path);
+        match action {
+            "save" => if let Err(err) = ed.save() { warn(app,"Editor",&err); },
+            "view" => switch_to_viewer(app,true),
+            "editor.save" | "quit.editor" => on_ask(app,action,0),
+            _ => {}
+        }
+        return;
+    }
+    if id == "delete.job" {
+        if let Some(Job::Delete(d)) = app.job.as_mut() { d.respond(button); }
+        return;
+    }
+    #[cfg(target_os="linux")]
+    if let Some(device)=id.strip_prefix("hotplug.remove:"){
+        if button==0{remove_device(app,device);}return;
+    }
     match id {
+        "editor.new.directory" => {
+            if let Some((path, page)) = app.pending_editor_path.take().filter(|_| button == 0) {
+                match fs::create_dir(path.parent().unwrap()) {
+                    Ok(()) => open_new_editor(app, &path, page),
+                    Err(err) => warn(app, "New file", &err.to_string()),
+                }
+            }
+        }
         "history.cmd.clear" if button == 0 => crate::command_history::clear(app),
         "link.error" => crate::links::resume(app, button),
         "mkdir.error" => crate::mkdir::resume(app, button),
@@ -1708,16 +2120,37 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
                 app.pending_description = None;
             }
         }
+        "usermenu.delete" if button == 0 => crate::user_menu::delete(app, true),
+        #[cfg(target_os = "linux")]
+        "plugin.put" if button == 0 => {
+            let entries = app.active_side_mut().files.job_targets();
+            if let (Place::Dir(dir), Place::Provider(p)) = (
+                &app.active_side().files.place,
+                &app.side(app.active.other()).files.place,
+            ) {
+                if let Some(panel) = p.native_panel() {
+                    let result = panel.put_disk_items(dir, &entries);
+                    app.passive_side_mut().files.reload(None);
+                    if let Err(msg) = result {
+                        warn(app, "Plugin panel", &msg);
+                    }
+                }
+            }
+        }
         "quit" if button == 0 => finish_quit(app),
         "delete" if button == 0 => start_delete(app, DeleteMode::Configured),
         "wipe" if button == 0 => start_delete(app, DeleteMode::Wipe),
         "tree.delete.permanent" if button == 0 => start_delete(app, DeleteMode::Permanent),
-        "delete" | "wipe" | "tree.delete.permanent" => app.pending_tree_target = None,
-        "editor.view" if button <= 1 => switch_to_viewer(app, button == 0),
+        "delete" | "wipe" | "tree.delete.permanent" => {
+            app.pending_tree_target = None;
+            app.pending_delete = None;
+        }
+        "editor.view" if button <= 1 => { if button != 0 || !confirm_editor_change(app,"view") { switch_to_viewer(app,button == 0); } },
         "editor.view.recreate" if button == 0 => switch_to_viewer(app, true),
         "editor.save" | "quit.editor" => {
             if button > 1 { return; }
             if button == 0 {
+                if confirm_editor_change(app,id) { return; }
                 let saved = match app.screens.last_mut() {
                     Some(Screen::Editor(ed)) => ed.save(),
                     _ => Ok(()),
@@ -1726,9 +2159,11 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
                     warn(app, "Editor", &err);
                     return;
                 }
+                crate::poscache::save_current(app);
                 app.screens.pop();
                 app.refresh_both();
             } else if button == 1 {
+                crate::poscache::save_current(app);
                 app.screens.pop();
             }
             if id == "quit.editor" {
@@ -1758,6 +2193,8 @@ fn on_ask(app: &mut App, id: &str, button: usize) {
                 1 => OverwriteChoice::All,
                 2 => OverwriteChoice::Skip,
                 3 => OverwriteChoice::SkipAll,
+                5 => OverwriteChoice::Append,
+                6 => OverwriteChoice::AppendAll,
                 _ => OverwriteChoice::Cancel,
             };
             if let Some(Job::Transfer(t)) = app.job.as_mut() {
@@ -1797,6 +2234,21 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
         return;
     }
     match id {
+        #[cfg(target_os = "linux")]
+        "archive.extract" => {
+            let entries = archive_selection(app);
+            if entries.is_empty() { return; }
+            let Place::Provider(provider) = &app.active_side().files.place else { return; };
+            let Some(panel) = provider.native_panel() else { return; };
+            let dest = texts.first().map(String::as_str).unwrap_or("");
+            match jobs::plan_native_extract(panel, entries, dest, &app.other_dir()) {
+                Ok(mut job) => {
+                    if !app.config.confirm_overwrite { job.policy = jobs::Policy::Overwrite; }
+                    app.job = Some(Job::Transfer(job));
+                }
+                Err(error) => warn(app, "Extract", &error),
+            }
+        }
         "copy" | "move" => {
             let dest = texts.first().map(|s| s.as_str()).unwrap_or("");
             let follow = checks.first().copied().unwrap_or(false);
@@ -1816,16 +2268,20 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 let base = tree_target.as_ref().map(|target| target.entry.info.path.clone()).unwrap_or_else(|| app.work_dir());
                 (targets, tree_target, base, app.active)
             };
-            let dest = if current_only {
-                dest.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(dest)
-            } else { dest };
-            if current_only && (dest.is_empty() || dest == targets[0].info.name) {
+            let multiple = !moving && checks.get(1).copied().unwrap_or(false);
+            if !moving { app.config.multi_copy = multiple; }
+            let destinations = crate::mkdir::names(&platform::env::expand_percent(dest), multiple);
+            if current_only && destinations.iter().any(|name| name == &targets[0].info.name) {
                 warn(app, "File operation", "Source and destination are the same.");
                 return;
             }
-            match jobs::plan_transfer(&targets, dest, &base, moving, follow) {
+            match jobs::plan_destinations(&targets, destinations, &base, moving, follow) {
                 Ok(mut job) => {
                     job.current_only = current_only;
+                    if checks.get(2) == Some(&true) {
+                        job.enable_filter(app.config.panel_filters.clone());
+                    }
+                    if app.config.interface.copy_show_total { job.enable_totals(); }
                     if tree_target.is_none() {
                         job.track_descriptions(&app.side(source_side).files, &targets);
                     }
@@ -1846,7 +2302,7 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 .select_mask(&mask, id == "select", folders);
         }
         "find" => {
-            let mask = texts.first().cloned().unwrap_or_else(|| "*.*".into());
+            let mask = texts.first().filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| "*".into());
             let text = texts.get(1).cloned().unwrap_or_default();
             let root = texts
                 .get(2)
@@ -1857,24 +2313,33 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
                 text,
                 root,
                 case_sensitive: checks.first().copied().unwrap_or(false),
-                archives: false,
+                archives: checks.get(1).copied().unwrap_or(false),
             };
-            let session = crate::findfile::FindSession::start(&query);
-            app.screens.push(Screen::Find(session));
-            app.job = Some(Job::Find(jobs::plan_find_with_groups(query, &app.config.mask_groups)));
+            app.config.find_file.not_containing = checks.get(4).copied().unwrap_or(false);
+            app.config.find_file.folders = checks.get(2).copied().unwrap_or(true);
+            app.config.find_file.links = checks.get(3).copied().unwrap_or(true);
+            app.config.find_file.scope = combos.first().and_then(|v| usize::try_from(*v).ok()).filter(|v| *v < crate::findfile::SCOPES.len()).unwrap_or(4);
+            crate::findfile::start(app, query);
         }
         "panel.filter.new" | "panel.filter.edit" => crate::filtermenu::submit(app, id, texts, checks, combos),
         "apply" => {
             let tmpl = texts.first().cloned().unwrap_or_default();
+            let keep_history=app.history_allowed(crate::state::HistoryKind::Dialog);
+            if keep_history {app.last_apply_command.clone_from(&tmpl);}
+            if keep_history && app.config.dialog.edit_history && !tmpl.is_empty() {
+                if let Some(path) = &app.config.live_history_db {
+                    if let Err(error) = crate::configdb::ConfigDb::open_at(path)
+                        .and_then(|db| db.save_dialog_history("ApplyCmd", &tmpl)) {
+                        warn(app, "Command history", &error.to_string());
+                    }
+                }
+            }
             let targets = app.active_side_mut().files.job_targets();
             let cwd = app.work_dir();
-            let mut script = String::new();
-            for ent in &targets {
-                script.push_str(&expand_template(&tmpl, &ent.info.path));
-                script.push('\n');
-            }
-            if !script.is_empty() {
-                app.shell = Some(ShellCmd { line: script, cwd });
+            let paths: Vec<_> = targets.iter().map(|entry| entry.info.path.clone()).collect();
+            if !paths.is_empty() && !tmpl.trim().is_empty() {
+                app.active_side_mut().files.save_selection();
+                queue_file_commands(app, targets.iter().map(|entry| (entry.info.path.as_path(), Some(entry), tmpl.as_str())), &paths, cwd, true);
             }
         }
         "describe" => {
@@ -1916,12 +2381,17 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             app.job = Some(Job::Transfer(jobs::plan_zip_add(&targets, &dest)));
         }
         "newfile" => {
-            let name = texts.first().cloned().unwrap_or_default();
-            if name.is_empty() {
-                return;
+            let name = texts.first().map(|s| s.trim()).unwrap_or("");
+            let name = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(name);
+            let path = if name.is_empty() { PathBuf::new() } else { app.work_dir().join(platform::path::typed_path(name)) };
+            let page = combos.first().copied().and_then(Encoding::from_id);
+            if let Some(parent) = path.parent().filter(|dir| !fs::exists(dir)) {
+                let question = format!("Create the directory {}?", parent.display());
+                app.pending_editor_path = Some((path, page));
+                ask(app, "editor.new.directory", "New file", vec![question], &["&Create", "&Cancel"], false);
+            } else {
+                open_new_editor(app, &path, page);
             }
-            let path = platform::path::parse_user(&app.work_dir(), &name);
-            open_editor(app, &path);
         }
         "opt.panel" => {
             app.config.panel.apply_form(texts, checks);
@@ -2082,14 +2552,15 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             }
         }
         "opt.highlight.edit" => apply_highlight_edit(app, texts, checks, None),
-        "assoc.add" => {
-            let mask = texts.first().cloned().unwrap_or_default();
-            let command = texts.get(1).cloned().unwrap_or_default();
-            if !mask.is_empty() && !command.is_empty() {
-                app.config
-                    .associations
-                    .push(crate::config::Association { mask, command });
-            }
+        id if id == "assoc.add" || id.starts_with("assoc.edit.") => {
+            let text = |i| texts.get(i).cloned().unwrap_or_default();
+            let assoc = config::Association {
+                mask: text(0), description: text(1), command: text(2), alternate_execute: text(3),
+                view: text(4), alternate_view: text(5), edit: text(6), alternate_edit: text(7),
+                disabled: std::array::from_fn(|i| checks.get(i) == Some(&false)), db_id: None,
+            };
+            let index = id.strip_prefix("assoc.edit.").and_then(|s| s.parse::<usize>().ok());
+            update_association(app, index, Some(assoc));
         }
         "shortcut.set" => {
             if let Some(i) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
@@ -2103,26 +2574,39 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             }
         }
         "goto" => {
-            if let Some(n) = texts.first().and_then(|s| s.trim().parse::<usize>().ok()) {
-                if let Some(Screen::Viewer(v)) = app.screens.last_mut() {
-                    v.goto_line(n);
-                } else if let Some(viewer) = app.active_side_mut().auxiliary.viewer_mut() {
-                    viewer.goto_line(n);
-                }
+            let value=texts.first().map_or("",String::as_str);
+            if let Some(Screen::Viewer(v))=app.screens.last_mut() {
+                v.goto_hex=checks.first().copied();
+                if let Err(e)=v.goto_position(value) {warn(app,"Go to",&e);}
+            } else if let (Ok(n),Some(v))=(value.trim().parse(),app.active_side_mut().auxiliary.viewer_mut()){
+                v.goto_line(n);
+            }
+        }
+        "help.search" => {
+            if let Some(query)=texts.first() {
+                if let Some(Modal::Help(h))=app.modal.last_mut(){h.search(query);}
+                else if let Some(Screen::Help(h))=app.screens.last_mut(){h.search(query);}
             }
         }
         "search" => {
             let text = texts.first().cloned().unwrap_or_default();
             match app.screens.last_mut() {
                 Some(Screen::Viewer(v)) => {
-                    v.search = text;
-                    if !v.search_next() {
-                        // leave a note in status via search string
-                    }
+                    v.search=text;
+                    v.search_case=checks.first()==Some(&true);
+                    v.search_hex=checks.get(1)==Some(&true);
+                    v.search_regex=checks.get(3)==Some(&true);
+                    v.start_search(checks.get(2)==Some(&true));
                 }
                 Some(Screen::Editor(e)) => {
                     e.search = text;
-                    e.search_next();
+                    e.search_options.case_sensitive = checks.first() == Some(&true);
+                    e.search_options.whole_words = checks.get(1) == Some(&true);
+                    e.search_options.regex = checks.get(3) == Some(&true);
+                    let found = e.find_direction(checks.get(2) == Some(&true), false);
+                    e.ensure_visible(usize::from(app.rows.saturating_sub(5)).max(1));
+                    e.fit_horizontal(usize::from(app.cols.saturating_sub(8)));
+                    if !found { let error = e.search_options.error.clone(); warn(app, "Search", error.as_deref().unwrap_or("Text not found")); }
                 }
                 Some(Screen::Help(h)) => {
                     let _ = h;
@@ -2142,7 +2626,15 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
             if let Some(Screen::Editor(e)) = app.screens.last_mut() {
                 e.search = find;
                 e.replace = repl;
-                e.replace_one();
+                e.search_options.case_sensitive = checks.first() == Some(&true);
+                e.search_options.whole_words = checks.get(1) == Some(&true);
+                e.search_options.regex = checks.get(3) == Some(&true);
+                e.search_options.preserve_style = checks.get(4) == Some(&true);
+                let all=checks.get(2)==Some(&true);
+                let found = if all {e.replace_all() != 0} else {e.prepare_replacement()};
+                e.ensure_visible(usize::from(app.rows.saturating_sub(5)).max(1));
+                e.fit_horizontal(usize::from(app.cols.saturating_sub(8)));
+                if !found { let error = e.search_options.error.clone(); warn(app, "Replace", error.as_deref().unwrap_or("Text not found")); } else if !all {prompt_editor_replacement(app);}
             }
         }
         "saveas" => {
@@ -2162,14 +2654,28 @@ fn on_form(app: &mut App, id: &str, texts: &[String], checks: &[bool], combos: &
 }
 
 fn start_delete(app: &mut App, mode: DeleteMode) {
-    let Some((targets, tree_target)) = confirmed_targets(app) else {
-        return;
+    let (targets, tree_target, mut job) = if let Some((targets, job)) = app.pending_delete.take() {
+        (targets, app.pending_tree_target.take(), job)
+    } else {
+        let Some((targets, tree_target)) = confirmed_targets(app) else {
+            return;
+        };
+        let job = jobs::plan_delete(
+            &targets,
+            mode == DeleteMode::Wipe,
+            mode == DeleteMode::Configured && app.config.use_trash,
+        );
+        (targets, tree_target, job)
     };
-    let mut job = jobs::plan_delete(
-        &targets,
-        mode == DeleteMode::Wipe,
-        mode == DeleteMode::Configured && app.config.use_trash,
-    );
+    if app.config.interface.del_show_total {
+        job.enable_total();
+    }
+    job.confirm_folders = app.config.confirmations.delete_folder;
+    job.confirm_readonly = app.config.confirmations.ro;
+    if job.wipe {
+        job.wipe_symbol =
+            crate::configdb::ConfigDb::open().map_or(0, |db| db.get_i64("System", "WipeSymbol", 0));
+    }
     if tree_target.is_none() {
         app.active_side_mut().files.save_selection();
         job.track_descriptions(&app.active_side().files, &targets);
@@ -2303,64 +2809,176 @@ fn edit_user_menu(app: &mut App) {
 }
 
 pub fn expand_template(tmpl: &str, file: &Path) -> String {
-    let name = file
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
+    let names = crate::command_template::PanelNames {
+        current: file,
+        selected: &[],
+        directory: file.parent().unwrap_or(Path::new("")),
+    };
+    crate::command_template::expand(tmpl, &names, &names, None)
+        .expect("substitution without temporary files is infallible")
+}
+
+fn queue_file_commands<'a>(
+    app: &mut App,
+    commands: impl IntoIterator<Item = (&'a Path, Option<&'a Entry>, &'a str)>,
+    selected: &[PathBuf],
+    cwd: PathBuf,
+    apply: bool,
+) {
+    use crate::command_template::{expand, PanelNames};
+    let other_dir = app.other_dir();
+    let passive_files = &mut app.passive_side_mut().files;
+    let other_current = passive_files
+        .current()
+        .map(|e| e.info.path.clone())
         .unwrap_or_default();
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let ext = file
-        .extension()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let full = file.to_string_lossy().to_string();
-    let mut out = tmpl.replace("!!", "\u{1}");
-    out = out.replace("!.!", &full);
-    out = out.replace("!@", &name);
-    out = out.replace("!^", &stem);
-    out = out.replace('!', &ext);
-    out.replace('\u{1}', "!")
+    let other_selected: Vec<_> = passive_files
+        .job_targets()
+        .into_iter()
+        .map(|e| e.info.path)
+        .collect();
+    let other = PanelNames {
+        current: &other_current,
+        directory: &other_dir,
+        selected: &other_selected,
+    };
+    let mut command = ShellCmd::new(String::new(), cwd.clone());
+    for (path, file, template) in commands {
+        let active = PanelNames {
+            current: path,
+            directory: &cwd,
+            selected,
+        };
+        let Some(template) = crate::command_template::guarded_template(template, &active, &other)
+        else {
+            continue;
+        };
+        let line = match expand(template, &active, &other, Some(&mut command)) {
+            Ok(line) => line,
+            Err(err) => {
+                warn(app, "Command", &err.to_string());
+                return;
+            }
+        };
+        if !command.line.is_empty() {
+            command.line.push('\n');
+        }
+        let start = command.line.len();
+        command.line.push_str(&line);
+        let mark = file
+            .filter(|_| apply)
+            .map(|entry| (app.active, entry.selection_item()));
+        command.batch.push((start..command.line.len(), mark));
+    }
+    if !command.line.is_empty() {
+        if apply {
+            command.line.push('\n');
+        }
+        app.shell = Some(command);
+    }
+}
+
+fn queue_current_command(app: &mut App, template: &str, file: Entry) {
+    queue_document_command(app, template, &file.info.path, app.work_dir());
+}
+
+fn queue_document_command(app: &mut App, template: &str, path: &Path, cwd: PathBuf) {
+    let selected: Vec<_> = app
+        .active_side_mut()
+        .files
+        .job_targets()
+        .into_iter()
+        .map(|e| e.info.path)
+        .collect();
+    queue_file_commands(
+        app,
+        [(path, None, template)],
+        &selected,
+        cwd,
+        false,
+    );
 }
 
 pub fn run_current_or_insert(app: &mut App) {
-    match app.activate_current() {
-        crate::state::Activate::RunFile(entry) => {
-            if let Some(cmd) = association_for(app, &entry) {
-                let line = expand_template(&cmd, &entry.info.path);
-                app.shell = Some(ShellCmd {
-                    line,
-                    cwd: app.work_dir(),
-                });
-                return;
-            }
-            if fs::is_executable(&entry.info) && entry.inner.is_none() {
-                app.shell = Some(ShellCmd {
-                    line: platform::path::quote_if_needed(&entry.info.path.to_string_lossy()),
-                    cwd: app.work_dir(),
-                });
-                return;
-            }
-            let name = if app.config.quote_names {
-                platform::path::quote_if_needed(&entry.info.name)
-            } else {
-                entry.info.name.clone()
-            };
-            crate::input::insert_command_text(app, &name);
-        }
-        _ => {}
+    if let Some(entry) = current_file(app).filter(|e| !e.info.is_dir && matches!(app.active_side().files.place, Place::Dir(_))) {
+        if open_associations(app, &entry, FileAction::Execute) { return; }
+    }
+    if let crate::state::Activate::RunFile(entry)=app.activate_current() {
+        run_file_or_insert(app, &entry);
     }
 }
 
-fn association_for(app: &App, entry: &Entry) -> Option<String> {
-    let mask_name = &entry.info.name;
-    for assoc in &app.config.associations {
-        if crate::filemasks::Mask::with_groups(&assoc.mask, &app.config.mask_groups).matches(mask_name, entry.info.is_dir) {
-            return Some(assoc.command.clone());
+pub(crate) fn alternate_open(app: &mut App) {
+    if let Some(entry) = current_file(app).filter(|e| !e.info.is_dir && matches!(app.active_side().files.place, Place::Dir(_))) {
+        if open_associations(app, &entry, FileAction::AlternateExecute) { return; }
+    }
+    app.activate_current();
+}
+
+pub(crate) fn run_file_or_insert(app:&mut App,entry:&Entry) {
+    if !matches!(app.active_side().files.place, Place::Dir(_)) && open_associations(app, entry, FileAction::Execute) { return; }
+    if fs::is_executable(&entry.info) && entry.inner.is_none() {
+        app.shell=Some(ShellCmd::program(entry.info.path.clone(),app.work_dir()));
+        return;
+    }
+    let name=if app.config.quote_names {
+        platform::path::quote_if_needed(&entry.info.name)
+    } else {entry.info.name.clone()};
+    crate::input::insert_command_text(app,&name);
+}
+
+fn open_associations(app: &mut App, entry: &Entry, action: FileAction) -> bool {
+    let mut matched = false;
+    let mut choices = Vec::new();
+    let cwd = app.work_dir();
+    let other_dir = app.other_dir();
+    let other_file = app
+        .side(app.active.other())
+        .files
+        .current()
+        .map(|e| e.info.path.as_path())
+        .unwrap_or(Path::new(""));
+    let active = crate::command_template::PanelNames {
+        current: &entry.info.path,
+        directory: &cwd,
+        selected: &[],
+    };
+    let passive = crate::command_template::PanelNames {
+        current: other_file,
+        directory: &other_dir,
+        selected: &[],
+    };
+    for (index, assoc) in app.config.associations.iter().enumerate() {
+        let template = assoc.commands()[action as usize];
+        if assoc.disabled[action as usize] || template.is_empty()
+            || !crate::filemasks::Mask::with_groups(&assoc.mask, &app.config.mask_groups)
+                .matches(&entry.info.name, entry.info.is_dir)
+        {
+            continue;
+        }
+        matched = true;
+        if let Some(template) =
+            crate::command_template::guarded_template(template, &active, &passive)
+        {
+            let label = crate::command_template::expand(template, &active, &passive, None)
+                .expect("preview does not write lists");
+            choices.push(VItem::item(
+                &format!("{index}:{}", action as usize),
+                &if assoc.description.is_empty() { label } else { assoc.description.clone() }.replace('&', "&&"),
+                "",
+            ));
         }
     }
-    None
+    if choices.len() == 1 {
+        on_pick(app, "association.run", &choices[0].id);
+    } else if !choices.is_empty() {
+        app.modal.push(Modal::List(VMenu::new(
+            "association.run",
+            "Select association",
+            choices,
+        )));
+    }
+    matched
 }
 
 pub fn execute_cmdline(app: &mut App) {
@@ -2370,16 +2988,29 @@ pub fn execute_cmdline(app: &mut App) {
         return;
     }
     let cwd = app.command_directory();
-    if let Err(error) = app.config.remember_command(&line, &cwd) {
-        warn(app, "Command history", &error.to_string());
+    if app.history_allowed(crate::state::HistoryKind::Command) {
+        if let Err(error) = app.config.remember_command(&line, &cwd) {
+            warn(app, "Command history", &error.to_string());
+        }
     }
     app.cmdline.clear();
+    let Some(line) = crate::command_template::guarded(&line, &cwd).map(str::to_owned) else { return };
     #[cfg(target_os = "linux")]
     if crate::cmdline::directory_command(app, &line, &cwd) { return; }
-    app.shell = Some(ShellCmd { line, cwd });
+    #[cfg(target_os = "linux")]
+    if crate::plugin_menu::command_line(app, &line) { return; }
+    app.shell = Some(ShellCmd::new(line, cwd));
 }
 
 pub fn poll_job_prompt(app: &mut App) {
+    if app.modal.is_empty() {
+        if let Some(Job::Delete(d)) = &app.job {
+            if let Some((title, lines, buttons)) = d.buttons() {
+                ask(app, "delete.job", title, lines, buttons, true);
+                return;
+            }
+        }
+    }
     let need = matches!(&app.job, Some(Job::Transfer(t)) if t.paused.is_some());
     if need && app.modal.is_empty() {
         let Some(Job::Transfer(t)) = &app.job else {
@@ -2390,7 +3021,7 @@ pub fn poll_job_prompt(app: &mut App) {
         };
         let label = |id| crate::interf::strip_hotkey(&crate::lang::msg(id));
         let lines = vec![
-            format!("{}: {}", label("MCopySource"), conflict.src.display()),
+            format!("{}: {}", label("MCopySource"), t.display_source(&conflict.src)),
             format!("{}: {}", label("MCopyDest"), conflict.dst.display()),
             "Overwrite it?".into(),
         ];
@@ -2405,6 +3036,8 @@ pub fn poll_job_prompt(app: &mut App) {
                 "&Skip",
                 "S&kip all",
                 &crate::lang::msg("MCopyRename"),
+                "A&ppend",
+                "Append a&ll",
                 "&Cancel",
             ],
             true,
@@ -2465,23 +3098,43 @@ pub fn finish_if_done(app: &mut App, done: bool) {
                 warn(app, "Find", &err);
             }
         }
-        Job::Count(c) => {
-            info(
-                app,
-                "Folder",
-                &format!(
-                    "{}\n{} directories\n{} files\n{} bytes",
-                    c.title,
-                    c.dirs,
-                    c.files,
-                    crate::interf::thousands(c.bytes)
-                ),
-            );
+        Job::Count(c) if !c.cancel => {
+            let mut result = format!("{}\n{} directories\n{} files\n{} bytes\n{} bytes allocated\n{} bytes slack",
+                c.title, c.dirs,c.files,crate::interf::thousands(c.bytes),crate::interf::thousands(c.allocated),crate::interf::thousands(c.slack));
+            if let Some(error) = &c.error { result.push_str(&format!("\nIncomplete: {error}")); }
+            info(app,"Folder",&result);
         }
+        Job::Count(_) => {}
     }
 }
 
+pub(crate) fn help_search(app:&mut App, initial:&str) {
+    app.modal.push(Modal::Dialog(text_dialog("help.search","Search help","Search for",initial,"&Find","&Cancel")));
+}
+
 pub fn search_dialog(app: &mut App) {
+    if let Some(Screen::Viewer(v))=app.screens.last() {
+        let mut d=crate::dialog::DialogBuilder::new("search","Search",56);
+        d.edit("&Find",&v.search);
+        d.checkbox("&Case sensitive",v.search_case);
+        d.checkbox("&Hex bytes",v.search_hex);
+        d.checkbox("&Reverse search",false);
+        d.checkbox("Regular e&xpressions",v.search_regex);
+        d.ok_cancel_with("&Search","&Cancel");
+        app.modal.push(Modal::Dialog(d.build()));
+        return;
+    }
+    if let Some(Screen::Editor(e)) = app.screens.last() {
+        let mut d=crate::dialog::DialogBuilder::new("search","Search",56);
+        d.edit("&Find", &e.search);
+        d.checkbox("&Case sensitive",e.search_options.case_sensitive);
+        d.checkbox("&Whole words",e.search_options.whole_words);
+        d.checkbox("&Reverse search",false);
+        d.checkbox("Regular e&xpressions",e.search_options.regex);
+        d.ok_cancel_with("&Search","&Cancel");
+        app.modal.push(Modal::Dialog(d.build()));
+        return;
+    }
     app.modal.push(Modal::Dialog(text_dialog(
         "search", "Search", "Find", "", "&Find", "&Cancel",
     )));
@@ -2489,40 +3142,32 @@ pub fn search_dialog(app: &mut App) {
 
 pub fn replace_dialog(app: &mut App) {
     let mut dialog = crate::dialog::DialogBuilder::new("replace", "Replace", 50);
-    dialog.edit("Find", "");
-    dialog.edit("Replace with", "");
+    let Some(Screen::Editor(e)) = app.screens.last() else {return;};
+    dialog.edit("&Find", &e.search);
+    dialog.edit("Replace &with", &e.replace);
+    dialog.checkbox("&Case sensitive", e.search_options.case_sensitive);
+    dialog.checkbox("&Whole words", e.search_options.whole_words);
+    dialog.checkbox("Replace &all", false);
+    dialog.checkbox("Regular e&xpressions", e.search_options.regex);
+    dialog.checkbox("&Preserve style", e.search_options.preserve_style);
     dialog.ok_cancel_with("&Replace", "&Cancel");
     app.modal.push(Modal::Dialog(dialog.build()));
 }
 
 pub fn goto_dialog(app: &mut App) {
-    app.modal.push(Modal::Dialog(text_dialog(
-        "goto", "Go to", "Line", "1", "&Go", "&Cancel",
-    )));
+    if let Some(Screen::Viewer(v))=app.screens.last() {
+        let mut dialog=crate::dialog::DialogBuilder::new("goto","Go to",50);
+        dialog.edit("Byte offset or percent","");
+        dialog.checkbox("&Hexadecimal",v.goto_hex.unwrap_or(v.hex));
+        dialog.ok_cancel_with("&Go","&Cancel");
+        app.modal.push(Modal::Dialog(dialog.build()));
+    } else {
+        app.modal.push(Modal::Dialog(text_dialog("goto","Go to","Line","1","&Go","&Cancel")));
+    }
 }
 
 pub fn save_as_dialog(app: &mut App) {
-    let name = app
-        .screens
-        .last()
-        .and_then(|s| match s {
-            Screen::Editor(e) => Some(
-                e.path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-            ),
-            _ => None,
-        })
-        .unwrap_or_default();
-    app.modal.push(Modal::Dialog(text_dialog(
-        "saveas",
-        "Save as",
-        "File name",
-        &name,
-        "&Save",
-        "&Cancel",
-    )));
+    crate::editor::file_dialogs::save_as(app);
 }
 
 pub fn kill_proc_ask(app: &mut App) {
@@ -2573,6 +3218,19 @@ pub(crate) fn apply_panel_flags(app: &mut App) {
     app.right.files.opt.show_dots_in_root = app.config.panel.show_dots_in_root;
     app.left.files.reload(None);
     app.right.files.reload(None);
+}
+
+pub fn viewer_menu(app:&mut App,codepages:bool) {
+    let Some(Screen::Viewer(v))=app.screens.last() else {return;};
+    let (id,title,choices,current)=if codepages {
+        ("viewer.encoding","Code pages",crate::encoding::Encoding::choices(),v.encoding.id())
+    } else {
+        ("viewer.mode","View mode",vec![(0,"Text".into()),(1,"Hex".into()),(2,"Dump".into())],v.display_mode())
+    };
+    let items=choices.iter().map(|(i,name)|VItem::item(&i.to_string(),name,"").check(*i==current)).collect();
+    let mut menu=VMenu::new(id,title,items);
+    menu.cursor=choices.iter().position(|(i,_)|*i==current).unwrap_or(0);
+    app.modal.push(Modal::List(menu));
 }
 
 fn code_page_menu(app: &mut App) {
@@ -3337,12 +3995,23 @@ fn plugins_manager_settings(app: &mut App) {
 
 /// `wrap` stays `config.viewer_wrap`. Tab size and visible NUL come from `Viewer` rows.
 pub(crate) fn configured_viewer(app: &App, path: &Path) -> Result<Viewer, String> {
-    Viewer::open(
+    let mut viewer=make_viewer(app,path)?;
+    crate::poscache::restore_viewer(app,&mut viewer);
+    Ok(viewer)
+}
+
+pub(crate) fn make_viewer(app:&App,path:&Path)->Result<Viewer,String>{
+    let mut viewer=Viewer::open(
         path,
         app.config.viewer_wrap,
         app.config.viewer.tab_size,
         app.config.viewer.visible_0x00,
-    )
+    )?;
+    let settings=&app.config.viewer;
+    let fallback=crate::encoding::Encoding::from_id(settings.default_code_page).unwrap_or(crate::encoding::Encoding::Utf8);
+    viewer.configure_encoding(settings.auto_detect_code_page,fallback)?;
+    if settings.detect_dump_mode {viewer.detect_dump();}
+    Ok(viewer)
 }
 
 fn viewer_settings(app: &mut App) {
@@ -3507,26 +4176,39 @@ pub(crate) fn warn(app: &mut App, title: &str, text: &str) {
 }
 
 pub fn user_menu(app: &mut App) {
-    // Reload in case the user just edited the file.
-    let path = platform::env::config_dir().join("usermenu.txt");
-    if fs::exists(&path) {
-        app.config.user_menu = crate::user_menu::read(&path);
+    crate::user_menu::open(app);
+}
+
+pub(crate) fn run_user_command(app: &mut App, cmd: String) {
+    if cmd.is_empty() {
+        app.shell = Some(ShellCmd::new(
+            platform::process::shell_program(),
+            app.work_dir(),
+        ));
+    } else {
+        let file = current_file(app);
+        let selected: Vec<_> = app
+            .active_side_mut()
+            .files
+            .job_targets()
+            .into_iter()
+            .map(|e| e.info.path)
+            .collect();
+        queue_file_commands(
+            app,
+            cmd.lines().map(|line| (file.as_ref().map_or(Path::new(""), |e| e.info.path.as_path()), None, line)),
+            &selected,
+            app.work_dir(),
+            false,
+        );
     }
-    app.modal.push(Modal::List(menus::user_menu(app)));
 }
 
 pub fn adjacent_file(app: &mut App, next: bool) -> Option<PathBuf> {
-    let files = &app.active_side().files;
-    let cur = files.cursor as isize + if next { 1 } else { -1 };
-    if cur < 0 || cur >= files.len_view() as isize {
-        return None;
-    }
-    let idx = files.view[cur as usize];
-    let ent = &files.entries[idx];
-    if !ent.is_file_target() || ent.info.is_dir {
-        return None;
-    }
-    Some(ent.info.path.clone())
+    let Some(Screen::Viewer(v))=app.screens.last() else {return None;};
+    let index=v.names.iter().position(|p|p==&v.path)?;
+    let target=if next {index.checked_add(1)?} else {index.checked_sub(1)?};
+    v.names.get(target).cloned()
 }
 
 #[cfg(test)]

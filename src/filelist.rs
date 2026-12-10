@@ -481,7 +481,7 @@ pub(crate) struct SelectionItem {
     index_hint: usize,
 }
 
-fn new_item_id() -> u64 {
+pub(crate) fn new_item_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -767,6 +767,30 @@ impl FileList {
         self.previous_panel = Some(Box::new(previous));
     }
 
+    #[cfg(target_os = "linux")]
+    /// Mount a handle returned by the supplied plugin.
+    ///
+    /// # Safety
+    /// The caller transfers exclusive ownership of a live panel handle from
+    /// this module's OpenW entry point, including responsibility for ClosePanelW.
+    pub unsafe fn open_native_panel(
+        &mut self,
+        plugin: std::rc::Rc<crate::platform::native_plugin::NativePlugin>,
+        handle: std::ptr::NonNull<std::ffi::c_void>,
+    ) -> Result<(), String> {
+        let provider = crate::platform::native_panel::NativePanel::new(plugin, handle);
+        self.mount_native_panel(provider)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn mount_native_panel(&mut self, provider: crate::platform::native_panel::NativePanel) -> Result<(), String> {
+        self.set_provider(Arc::new(provider));
+        if let Some(error) = self.error.clone() {
+            self.leave_provider();
+            return Err(error);
+        }
+        Ok(())
+    }
     pub fn leave_provider(&mut self) {
         if let Some(mut previous) = self.previous_panel.take() {
             previous.opt.filters = self.opt.filters.clone();
@@ -789,6 +813,10 @@ impl FileList {
     }
 
     pub fn reload(&mut self, keep_name: Option<&str>) {
+        self.reload_with_selection(keep_name, true);
+    }
+
+    pub(crate) fn reload_with_selection(&mut self, keep_name: Option<&str>, keep_selection: bool) {
         self.revision = self.revision.wrapping_add(1);
         self.selection_order = Default::default();
         self.selection_start = false;
@@ -828,8 +856,10 @@ impl FileList {
                 .get_mut(&ent.refresh_key())
                 .and_then(VecDeque::pop_front)
             {
-                ent.selected = selected;
-                ent.prev_selected = prev_selected;
+                if keep_selection {
+                    ent.selected = selected;
+                    ent.prev_selected = prev_selected;
+                }
                 ent.id = id;
             }
         }

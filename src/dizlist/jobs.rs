@@ -68,11 +68,11 @@ impl DescriptionUpdates {
         );
     }
 
-    pub(crate) fn retarget(&mut self, item: SelectionItem, src: &Path, dst: &Path) {
-        if let Some(record) = self.planned.get_mut(&item) {
-            if self.source_dir.join(&record.name) == src {
-                record.destination = Some(dst.to_owned());
-            }
+    pub(crate) fn complete_transfer(&mut self, item: SelectionItem, destination: &Path) {
+        if let Some(record) = self.planned.get(&item) {
+            let mut completed = record.clone();
+            completed.destination = Some(destination.into());
+            self.completed.push(completed);
         }
     }
     pub(crate) fn complete(&mut self, item: SelectionItem) {

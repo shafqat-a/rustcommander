@@ -1,5 +1,7 @@
 //! Item-based focus and draft state for Far dialogs.
 mod editor_lines;
+#[cfg(target_os="linux")]
+mod native;
 mod movement;
 pub(crate) mod history;
 mod input_field;
@@ -17,7 +19,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ItemId(usize);
+pub struct ItemId(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonRole {
@@ -63,6 +65,7 @@ pub struct DialogItem {
     enabled_by: Option<ItemId>,
     history: Option<&'static str>,
     checked_by: Option<ItemId>,
+    checkbox_choice: Option<(ItemId, fn(i64) -> bool)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +87,7 @@ impl DialogItem {
 
 #[derive(Debug, Clone)]
 pub struct Dialog {
+    pub(crate) native_id: isize,
     pub id: String,
     pub title: String,
     pub width: u16,
@@ -143,6 +147,7 @@ impl DialogBuilder {
     pub fn new(id: &str, title: &str, width: u16) -> Self {
         Self {
             dialog: Dialog {
+                native_id: crate::manager::new_window_id(),
                 id: id.into(),
                 title: title.into(),
                 width,
@@ -171,6 +176,7 @@ impl DialogBuilder {
             enabled_by: None,
             history: None,
             checked_by: None,
+            checkbox_choice: None,
         });
         id
     }
@@ -327,6 +333,11 @@ impl DialogBuilder {
         );
         self.dialog.items[target.0].enabled_by = Some(parent);
     }
+    /// Enable a checkbox for the specified choices and select it when entering
+    /// the enabled range. Switching within the range preserves the user's value.
+    pub(crate) fn checkbox_for_choices(&mut self, combo: ItemId, checkbox: ItemId, allowed: fn(i64)->bool) {
+        self.dialog.items[checkbox.0].checkbox_choice = Some((combo, allowed));
+    }
     /// Checking the parent forces the dependent checkbox on and locks it.
     pub(crate) fn link_force_checked(&mut self, parent: ItemId, target: ItemId) {
         assert!(matches!(
@@ -371,6 +382,9 @@ impl Dialog {
     pub fn enabled(&self, id: ItemId) -> bool {
         let item = &self.items[id.0];
         !item.disabled
+            && item.checkbox_choice.is_none_or(|(parent, allowed)| {
+                matches!(&self.items[parent.0].control, Control::Combo(choice) if allowed(choice.value_at(choice.selected)))
+            })
             && !item.checked_by.is_some_and(|parent| {
                 matches!(self.items[parent.0].control, Control::Checkbox(true))
             })
@@ -513,6 +527,16 @@ impl Dialog {
                     })
                     .collect(),
             }))
+        }
+    }
+    fn choice_changed(&mut self, parent: ItemId, before: i64, after: i64) {
+        if before == after { return; }
+        for item in &mut self.items {
+            if let Some((combo, allowed)) = item.checkbox_choice {
+                if combo == parent && allowed(before) != allowed(after) {
+                    item.control = Control::Checkbox(allowed(after));
+                }
+            }
         }
     }
     fn sync_forced_checks(&mut self, parent: ItemId) {
@@ -962,8 +986,11 @@ impl Dialog {
                         .take()
                         .filter(|(id, n)| *id == popup.id && Some(*n) == index)
                     {
+                        let before = choice.value_at(choice.selected);
+                        let after = choice.value_at(n);
                         choice.selected = n;
                         choice.preview = None;
+                        self.choice_changed(popup.id,before,after);
                     }
                 }
                 _ => {}

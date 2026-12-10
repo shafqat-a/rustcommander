@@ -1,5 +1,11 @@
 //! Open screens in creation order, with an independent focus history.
 use crate::state::Screen;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+pub(crate) fn new_window_id() -> isize {
+    static NEXT_ID: AtomicIsize = AtomicIsize::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ScreenManager {

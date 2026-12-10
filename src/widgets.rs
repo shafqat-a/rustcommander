@@ -66,6 +66,7 @@ pub struct VMenu {
     pub modes_insert: bool,
     /// `opt.highlight` Ins. The edit form id stays `opt.highlight.edit` either way.
     pub highlight_insert: bool,
+    pub(crate) user_page: Option<crate::user_menu::Page>,
     pub(crate) command_records: Vec<crate::command_history::Record>,
     pub(crate) filter_editor: Option<Box<crate::filtermenu::FilterEditor>>,
 }
@@ -84,6 +85,7 @@ impl VMenu {
             highlight_insert: false,
             filter_editor: None,
             command_records: Vec::new(),
+            user_page: None,
         };
         menu.skip_to_enabled(1);
         menu
@@ -139,7 +141,21 @@ impl VMenu {
             }
         }
         if cfg!(target_os = "linux") && self.id == "usermenu" && !key.ctrl && !key.alt {
+            if let Some(page) = self.user_page.as_ref() {
+                match key.base {
+                    BaseKey::Right if page.submenu_at(self.cursor) => return self.activate(),
+                    BaseKey::Left if page.nested => return WidgetOut::Cancel,
+                    BaseKey::F(n) if !key.shift => {
+                        if let Some(i) = self.items.iter().position(|item| item.accel.eq_ignore_ascii_case(&format!("F{n}"))) {
+                            self.cursor = i;
+                            return self.activate();
+                        }
+                    }
+                    _ => {}
+                }
+            }
             match key.base {
+                BaseKey::Delete if !key.shift => return WidgetOut::Done(Done::UserMenuDelete),
                 BaseKey::Insert if !key.shift => return WidgetOut::Done(Done::UserMenuEdit(true)),
                 BaseKey::F(4) => return WidgetOut::Done(Done::UserMenuEdit(false)),
                 _ => {}
@@ -1320,6 +1336,7 @@ pub enum HistoryPathAction {
 #[derive(Clone, Debug)]
 pub enum Done {
     UserMenuEdit(bool),
+    UserMenuDelete,
     HistoryPath(HistoryPathAction, usize),
     HistoryDraft(String),
     Dialog(crate::dialog::DialogResult),

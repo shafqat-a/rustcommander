@@ -150,10 +150,13 @@ fn get_sel_name_delete_failure_leaves_failed_and_pending_rows_marked() {
     assert!(!jobs::step(&mut app));
     assert!(!fs::exists(&src.0.join("c")));
     assert_eq!(app.left.files.real_selected_count(), 2);
-    assert!(jobs::step(&mut app));
-    fs::rename(&dst.0.join("b"), &src.0.join("b")).unwrap();
-    actions::finish_if_done(&mut app, true);
+    assert!(!jobs::step(&mut app));
+    actions::poll_job_prompt(&mut app);
     assert!(!app.modal.is_empty());
+    press(&mut app, BaseKey::Esc);
+    fs::rename(&dst.0.join("b"), &src.0.join("b")).unwrap();
+    assert!(jobs::step(&mut app));
+    actions::finish_if_done(&mut app, true);
     assert_eq!(app.left.files.real_selected_count(), 2);
     assert!(app.left.files.is_selected_name("b") && app.left.files.is_selected_name("a"));
 }
@@ -341,7 +344,7 @@ fn marked_file_commands_use_only_visible_rows_in_panel_order() {
         combos: vec![],
         button: 0,
     };
-    actions::on_done(&mut app, form("apply", "!@".into()));
+    actions::on_done(&mut app, form("apply", "!.!".into()));
     assert_eq!(app.shell.take().unwrap().line, "zz\naa\n");
     let zip = dst.0.join("files.zip");
     actions::on_done(&mut app, form("zipadd", zip.to_str().unwrap().into()));
@@ -620,4 +623,176 @@ fn file_scrollbar_renders_and_dragging_to_the_end_selects_the_last_file() {
     mouse(&mut app, MouseKind::Down(MouseButton::Left), x, top+1);
     mouse(&mut app, MouseKind::Drag(MouseButton::Left), x+2, top+height);
     assert_eq!(app.left.files.cursor, app.left.files.len_view()-1);
+}
+
+#[test]
+fn apply_command_expands_far_tokens_once_and_keeps_selected_list_until_shell_returns() {
+    use crate::widgets::Done;
+    let src = Scratch::new("apply-src");
+    let dst = Scratch::new("apply-dst");
+    let name = "a! b.txt";
+    std::fs::write(src.0.join(name), b"").unwrap();
+    let mut app = App::fresh(src.0.clone(), dst.0.clone());
+    app.left.files.position_on(name);
+    actions::on_done(
+        &mut app,
+        Done::Form {
+            id: "apply".into(),
+            texts: vec!["!!. !^!.! | ! | !` | !@FQU!".into()],
+            checks: vec![],
+            combos: vec![],
+            button: 0,
+        },
+    );
+    let command = app.shell.take().unwrap();
+    let (prefix, list) = command.line.trim_end().rsplit_once(" | ").unwrap();
+    assert_eq!(prefix, "!. 'a! b.txt' | 'a! b' | txt");
+    let path = std::path::PathBuf::from(list);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("\"{}\"\n", src.0.join(name).display())
+    );
+    drop(command);
+    assert!(!path.exists());
+}
+
+#[test]
+fn process_local_filetypes_offers_only_associations_whose_conditions_match() {
+    use crate::config::Association;
+    use crate::widgets::{Done, Modal};
+    let src = Scratch::new("associate");
+    std::fs::write(src.0.join("file name.txt"), b"").unwrap();
+    let mut app = App::fresh(src.0.clone(), src.0.clone());
+    app.left.files.position_on("file name.txt");
+    app.config.associations = [
+        "if exist missing echo hidden",
+        "if exist \"!.!\" if not defined RC_MISSING_ASSOC_TEST echo first",
+        "echo second",
+    ]
+    .map(|command| Association {
+        mask: "*.txt".into(),
+        command: command.into(),
+        ..Default::default()
+    })
+    .into();
+    actions::run_current_or_insert(&mut app);
+    let Some(Modal::List(menu)) = app.modal.pop() else {
+        panic!("missing association choice")
+    };
+    assert_eq!(
+        menu.items
+            .iter()
+            .map(|i| i.label.as_str())
+            .collect::<Vec<_>>(),
+        ["echo first", "echo second"]
+    );
+    actions::on_done(
+        &mut app,
+        Done::Pick {
+            menu: menu.id,
+            item: menu.items[0].id.clone(),
+        },
+    );
+    assert_eq!(app.shell.unwrap().line, "echo first");
+}
+
+#[test]
+#[cfg(unix)]
+fn apply_command_passes_filename_as_one_shell_argument_with_or_without_template_quotes() {
+    use crate::widgets::Done;
+    let src = Scratch::new("quoted-apply");
+    let name = "Far's \"budget $5\".txt";
+    std::fs::write(src.0.join(name), b"").unwrap();
+    let mut app = App::fresh(src.0.clone(), src.0.clone());
+    app.left.files.position_on(name);
+    actions::on_done(
+        &mut app,
+        Done::Form {
+            id: "apply".into(),
+            texts: vec![r#"printf '%s\n' !.! "!.!" '!.!' > output"#.into()],
+            checks: vec![],
+            combos: vec![],
+            button: 0,
+        },
+    );
+    let command = app.shell.take().unwrap();
+    let status = std::process::Command::new("sh")
+        .args(["-c", &command.line])
+        .current_dir(&command.cwd)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        std::fs::read_to_string(src.0.join("output")).unwrap(),
+        format!("{name}\n").repeat(3)
+    );
+}
+
+#[test]
+fn apply_command_reopens_with_last_accepted_template_and_exposes_edit_history() {
+    use crate::dialog::Control;
+    use crate::widgets::{Done, Modal};
+    let src = Scratch::new("apply-history");
+    std::fs::write(src.0.join("a"), b"").unwrap();
+    let mut app = App::fresh(src.0.clone(), src.0.clone());
+    app.left.files.position_on("a");
+    app.config.dialog.edit_history = true;
+    actions::on_done(
+        &mut app,
+        Done::Form {
+            id: "apply".into(),
+            texts: vec!["echo !".into()],
+            checks: vec![],
+            combos: vec![],
+            button: 0,
+        },
+    );
+    actions::run_menu(&mut app, "apply");
+    let Some(Modal::Dialog(d)) = app.modal.last() else {
+        panic!("missing Apply command dialog");
+    };
+    assert!(d
+        .items()
+        .any(|(_, item)| matches!(&item.control, Control::Edit(e) if e.text == "echo !")));
+    let mut key = Key::plain(BaseKey::Down);
+    key.ctrl = true;
+    input::on_input(&mut app, Input::Key(key));
+    assert!(matches!(app.modal.last(), Some(Modal::List(m)) if m.items[0].label == "echo !"));
+}
+
+#[test]
+fn process_user_menu_checks_guards_and_runs_each_command_independently() {
+    let src = Scratch::new("usermenu-conditions");
+    std::fs::write(src.0.join("a.txt"), b"").unwrap();
+    let mut app = App::fresh(src.0.clone(), src.0.clone());
+    app.left.files.position_on("a.txt");
+    actions::run_user_command(
+        &mut app,
+        "if exist missing echo skip\nexit 0\nprintf '%s' !.! > output".into(),
+    );
+    let shell = app
+        .shell
+        .take()
+        .expect("user menu queued the remaining lines");
+    assert_eq!(shell.execute(&mut app).unwrap(), 0);
+    assert_eq!(
+        std::fs::read_to_string(src.0.join("output")).unwrap(),
+        "a.txt"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn execute_directly_launches_selected_executable_with_literal_linux_filename() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = Scratch::new("execute-file");
+    let file = src.0.join("cost $5");
+    std::fs::write(&file, b"#!/bin/sh\nprintf done > launched\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut app = App::fresh(src.0.clone(), src.0.clone());
+    app.config.associations.clear();
+    app.left.files.position_on("cost $5");
+    actions::run_current_or_insert(&mut app);
+    assert_eq!(app.shell.take().unwrap().execute(&mut app).unwrap(), 0);
+    assert_eq!(std::fs::read(src.0.join("launched")).unwrap(), b"done");
 }

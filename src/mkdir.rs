@@ -32,20 +32,54 @@ pub(crate) struct Pending {
     skip_errors: bool,
 }
 
-fn source_dir(app: &App) -> Option<&Path> {
+fn source_dir(app: &App) -> Option<PathBuf> {
     let side = app.active_side();
     let dir = match side.view {
         PanelView::Files => match &side.files.place {
-            Place::Dir(path) => path,
+            Place::Dir(path) => path.clone(),
+            #[cfg(target_os = "linux")]
+            Place::Provider(provider) => {
+                let panel = provider.native_panel()?;
+                let path = PathBuf::from(panel.current_directory());
+                if !panel.filesystem_mkdir() || !path.is_absolute() {
+                    return None;
+                }
+                path
+            }
             _ => return None,
         },
-        PanelView::Tree => &side.tree.current()?.path,
+        PanelView::Tree => side.tree.current()?.path.clone(),
         _ => return None,
     };
-    fs::is_dir(dir).then_some(dir)
+    fs::is_dir(&dir).then_some(dir)
 }
 
 pub fn open(app: &mut App) {
+    #[cfg(target_os = "linux")]
+    if app.active_side().view == PanelView::Files {
+        if let Place::Provider(provider) = &app.active_side().files.place {
+            if let Some(panel) = provider
+                .native_panel()
+                .filter(|panel| !panel.filesystem_mkdir())
+            {
+                let result = panel.make_directory();
+                let name = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|name| name.as_deref())
+                    .and_then(|name| name.rsplit(['/', '\\']).next());
+                app.active_side_mut().files.reload(name);
+                if let Err(name) = result {
+                    actions::warn(
+                        app,
+                        &msg("MError"),
+                        &format!("{} {}", msg("MCannotCreateFolder"), name),
+                    );
+                }
+                return;
+            }
+        }
+    }
     if source_dir(app).is_none() {
         return;
     }
@@ -53,7 +87,12 @@ pub fn open(app: &mut App) {
     let history = &app.config.new_folder_history;
     let use_history = app.config.dialog.edit_history;
     dialog.label(&msg("MCreateFolder"));
-    dialog.history_edit("", if use_history { &history[0] } else { "" }, "NewFolder", use_history);
+    dialog.history_edit(
+        "",
+        if use_history { &history[0] } else { "" },
+        "NewFolder",
+        use_history,
+    );
     dialog.separator();
     let kind = dialog.combo(
         &msg("MMakeFolderLinkType"),
@@ -69,7 +108,8 @@ pub fn open(app: &mut App) {
     let target = dialog.history_edit(
         &msg("MMakeFolderLinkTarget"),
         if use_history { &history[1] } else { "" },
-        "NewFolderLinkTarget", use_history,
+        "NewFolderLinkTarget",
+        use_history,
     );
     dialog.link_disable(kind, target);
     dialog.checkbox(&msg("MMultiMakeDir"), app.config.multi_make_dir);
@@ -115,7 +155,7 @@ pub fn submit(app: &mut App, result: DialogResult) {
     let multi = result.checks.first().copied().unwrap_or(false);
     let kind = result.combos.first().copied().unwrap_or(0);
     app.config.multi_make_dir = multi;
-    if app.config.dialog.edit_history {
+    if app.config.dialog.edit_history && app.history_allowed(crate::state::HistoryKind::Dialog) {
         let history_db = app
             .config
             .live_history_db

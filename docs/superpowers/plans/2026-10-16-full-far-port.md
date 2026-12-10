@@ -228,6 +228,8 @@ The scaffold's `src/filelist.rs` is rewritten to these methods. Do not wrap the 
 
 ## Phase F — file operations
 
+The [Linux integration record](2026-12-10-phase-f-file-operations.md) lists the tested workflows and remaining source-parity and plugin dependencies.
+
 Port `copy.cpp`, `delete.cpp`, `findfile.cpp`, `dirinfo.cpp`, and `execute.cpp` as the real jobs.
 
 Copy destination rules from `Copy::ShellCopy`: one file onto an existing directory copies into it; a trailing separator copies into it; several files copy into the destination directory; a cross-device move is copy plus delete. Overwrite has Ask, All, Skip, Skip all, and Cancel, including the append and rename choices Far's dialog shows.
@@ -236,9 +238,13 @@ Delete and wipe follow `Delete::ShellDelete`, including the recycle path already
 
 Find file walks with `ScanTree` and honors the archive flag by asking the archive plugin once Phase I exists. Until then the flag is stored and the walker still searches the directory.
 
+The Linux Alt+F7 dialog retains the last accepted mask, text, case, archive and negative-search choices for the running process. Files-first depth-first traversal handles all seven search areas, stops symlink cycles using active ancestors, and advances one entry or content block per job step. UTF-8 matching spans block boundaries. Search scope, folder matching and symlink traversal use Far's `System` profile values. The result screen supports stopping a search, opening a hit in the viewer, and locating it on a file panel. `tests/f_find_files.rs` exercises these paths. The complete upstream searcher also has filter actions, additional code pages, hex and whole-word modes, and plugin streams. Those methods remain open in the ledger.
+
 Apply command expands `!!`, `!.!`, `!@`, `!^`, and `!` the way `execute.cpp` does, then suspends the TUI.
 
 ## Phase G — viewer and editor
+
+[Linux integration milestone and remaining source parity](2026-12-10-phase-g-viewer-editor.md)
 
 `viewer.cpp` and `editor.cpp` are 4k–7k lines. Port by class method, not by rewriting the scaffold's 200-line versions in place.
 
@@ -248,9 +254,13 @@ Editor: undo, vertical and stream blocks, search and replace, code pages, bookma
 
 ## Phase H — plugin host
 
+[Linux host implementation, tested exports and remaining parity](2026-12-10-phase-h-plugin-host.md)
+
 `old/far/plugapi.cpp`, `plugins.cpp`, and `plclass.cpp` define the panel, viewer, editor, and dialog plugin calls. On Linux the native module is a `cdylib` loaded with `libloading`, using a C ABI that matches Far's exported names (`GetGlobalInfoW`, `SetStartupInfoW`, `OpenW`, `GetFindDataW`, `ProcessPanelInputW`, and the rest of `PluginA.hpp`). Document each exported function in the ledger as it is implemented. The F11 menu lists plugins from this host. Delete the hard-coded hello, temp, and process entries when their real plugins load.
 
 ## Phase I — bundled plugins
+
+[Linux modules, archive search and remaining parity](2026-12-10-phase-i-bundled-plugins.md)
 
 Port these trees function by function, Linux first, in this order:
 
@@ -263,13 +273,19 @@ The built-in zip/tar code in `src/archive.rs` stays only until arclite or multia
 
 ## Phase J — macros
 
+[Linux LuaMacro integration, supported bindings and remaining parity](2026-12-10-phase-j-macros.md)
+
 `old/far/macro.cpp` and `old/plugins/luamacro`. This phase starts only after Phase H can load a plugin. The Lua macro plugin is the Far one, ported, not a new macro language.
 
 ## Phase K — help and the rest of the menus
 
+[Linux help, menu dispatch and remaining parity](2026-12-10-phase-k-l-linux.md)
+
 `help.cpp` reads `FarEng.hlf`. Ship that English help, then the other `.hlf` files. Every `HItem` in `config.cpp`'s menu tables must call the Far function that item calls. Audit by reading the menu builder and checking the ledger. Any item that still opens a one-line note is an open row.
 
 ## Phase L — remaining windows
+
+[Console windows, shortcuts and verification](2026-12-10-phase-k-l-linux.md)
 
 `grabber.cpp`, `fastfind.cpp`, `hotplug.cpp`, screen switching, panel bookmarks, and the console video commands. `elevation.cpp` is `linux-fail`: Linux has no UAC elevate-this-file. The function exists and returns the error.
 
@@ -283,11 +299,13 @@ The built-in zip/tar code in `src/archive.rs` stays only until arclite or multia
 
 All of these are true:
 
-- Every row in `docs/far-coverage.md` for `old/far` and `old/plugins` is checked or marked `linux-fail`.
+- Every row in `docs/far-coverage.md` and `docs/far-plugin-coverage.md` is checked or marked `linux-fail`.
 - `cargo test` is green.
 - `cargo run --release` on Linux opens the current directory and the home directory, and the F9 menus run the Far commands rather than a note.
 - A headless render of a temp directory shows the Full-mode header, `..` first, and the key bar labels from `keybar.cpp`.
 
 ## Execution
 
-Phase A is done. The Phase B plan is written and approved. Do not start it until asked. Do not jump to the editor or plugins while the ledger for the current phase is open.
+The Linux integration work has reached Phase L. The phase records above describe the verified workflows and their remaining source-parity gaps. Subsequent Linux work includes native ZIP extraction and updates, macro recording and browsing, viewer and editor regex search, native panel and dialog callbacks, and installed plugin help. The core and plugin function checklists remain the acceptance criteria for full parity.
+
+On December 11, 2026, all 659 workspace tests passed offline. All six Linux plugins built into an isolated profile. The release binary passed the terminal workflow tests and the xterm maximize/restore check. The ledgers contained 277 checked core functions and 44 checked plugin routines. Physical removal of a test drive remains unverified.

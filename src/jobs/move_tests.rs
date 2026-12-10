@@ -306,3 +306,21 @@ fn moving_link_over_its_own_target_preserves_data_and_unrelated_links_can_move()
     assert!(fs::metadata(&independent).unwrap().is_symlink);
     assert_eq!(fs::read_bytes(&target).unwrap(), b"keep");
 }
+
+#[test]
+fn rename_suggestion_splits_the_last_dot_and_skips_occupied_names() {
+    let tmp = TestScratchDir::new();
+    for (name, expected) in [
+        (".profile", " (2).profile"),
+        ("a.tar.gz", "a.tar (2).gz"),
+        ("file.", "file (2)."),
+        ("plain", "plain (2)"),
+    ] {
+        let path = tmp.file(name);
+        fs::write_bytes(&path, b"occupied").unwrap();
+        assert_eq!(
+            suggest_rename(&path, path.parent().unwrap()),
+            tmp.file(expected)
+        );
+    }
+}

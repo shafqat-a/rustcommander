@@ -13,6 +13,32 @@ pub struct ProcessInfo {
     pub memory: u64,
 }
 
+pub(crate) fn open_help_url(url: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::process::Stdio;
+        let (program, args) = super::fs::open_helper_command(Path::new(url));
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = url;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "URL activation is unavailable on this platform",
+        ))
+    }
+}
+
 pub fn shell_program() -> String {
     #[cfg(windows)]
     {
@@ -40,15 +66,41 @@ pub fn run_with_directory_stack(command: &str, cwd: &Path, stack_top: Option<&Pa
     let mut cmd = Command::new(shell_program());
     if let Some(top) = stack_top { cmd.env("FARDIRSTACK", top); }
     cmd.arg(shell_flag()).arg(command).current_dir(cwd);
-    let status = cmd.status()?;
-    Ok(status.code().unwrap_or(1))
+    cmd.status().map(exit_code)
+}
+
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
 }
 
 pub fn run_program(path: &Path, cwd: &Path) -> io::Result<i32> {
-    let mut cmd = Command::new(path);
-    cmd.current_dir(cwd);
-    let status = cmd.status()?;
-    Ok(status.code().unwrap_or(1))
+    run_program_with_stack(path, cwd, None)
+}
+
+pub(crate) fn run_program_with_stack(
+    path: &Path,
+    cwd: &Path,
+    stack_top: Option<&Path>,
+) -> io::Result<i32> {
+    let run = |cmd: &mut Command| {
+        if let Some(top) = stack_top {
+            cmd.env("FARDIRSTACK", top);
+        }
+        cmd.current_dir(cwd).status().map(exit_code)
+    };
+    let result = run(&mut Command::new(path));
+    #[cfg(unix)]
+    if result
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(libc::ENOEXEC))
+    {
+        return run(Command::new("/bin/sh").arg(path));
+    }
+    result
 }
 
 pub fn run_args(program: &str, args: &[String], cwd: &Path) -> io::Result<i32> {

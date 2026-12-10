@@ -435,57 +435,13 @@ fn invalid_encoding(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
-const CP1252_EXTRA: [char; 32] = [
-    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
-    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
-];
 fn cp1252_decode(byte: u8) -> io::Result<char> {
-    if matches!(byte, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("undefined CP1252 byte 0x{byte:02x}"),
-        ));
-    }
-    Ok(if (0x80..=0x9f).contains(&byte) {
-        CP1252_EXTRA[(byte - 0x80) as usize]
-    } else {
-        byte as char
-    })
+    crate::encoding::Encoding::Windows1252.single_char(byte)
+        .ok_or_else(|| invalid_encoding(format!("undefined CP1252 byte 0x{byte:02x}")))
 }
-fn cp1252_encode(c: char) -> Option<u8> {
-    let n = c as u32;
-    if n < 0x80 || (0xa0..=0xff).contains(&n) {
-        Some(n as u8)
-    } else {
-        CP1252_EXTRA
-            .iter()
-            .position(|x| {
-                *x == c && !matches!(x, '\u{81}' | '\u{8d}' | '\u{8f}' | '\u{90}' | '\u{9d}')
-            })
-            .map(|i| i as u8 + 0x80)
-    }
-}
-const CP437_EXTRA: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
-fn cp437_decode(byte: u8) -> char {
-    if byte < 0x80 {
-        byte as char
-    } else {
-        CP437_EXTRA
-            .chars()
-            .nth((byte - 0x80) as usize)
-            .unwrap_or('\u{fffd}')
-    }
-}
-fn cp437_encode(c: char) -> Option<u8> {
-    if c as u32 <= 0x7f {
-        Some(c as u8)
-    } else {
-        CP437_EXTRA
-            .chars()
-            .position(|x| x == c)
-            .map(|i| i as u8 + 0x80)
-    }
-}
+fn cp1252_encode(c: char) -> Option<u8> {crate::encoding::Encoding::Windows1252.single_byte(c)}
+fn cp437_decode(byte: u8) -> char {crate::encoding::Encoding::Oem437.single_char(byte).unwrap()}
+fn cp437_encode(c: char) -> Option<u8> {crate::encoding::Encoding::Oem437.single_byte(c)}
 
 #[cfg(test)]
 mod tests {

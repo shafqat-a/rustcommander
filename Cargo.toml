@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 crossterm = "0.28"
+fancy-regex = "0.16"
 flate2 = "1"
 ratatui = "0.29"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -27,3 +28,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
+[workspace]
+members = ["plugins/luamacro"]
+default-members = ["."]
+resolver = "2"

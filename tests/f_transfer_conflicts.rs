@@ -225,3 +225,187 @@ fn source_replaced_during_rename_dialog_is_never_moved_or_unmarked() {
     assert_eq!(fs::read_bytes(&f.dst.join("one.txt")).unwrap(), b"target");
     assert_eq!(f.app.left.files.selected_snapshot(), ["one.txt"]);
 }
+
+#[test]
+fn copy_to_new_directory_yields_progress_and_cancel_keeps_the_source_mark() {
+    let mut f = Fixture::new();
+    let bytes = vec![17; 5 * 1024 * 1024];
+    fs::write_bytes(&f.src.join("one.txt"), &bytes).unwrap();
+    f.app.refresh_both();
+    f.app.left.files.position_on("one.txt");
+    f.app.left.files.toggle_select(false);
+    f.key(BaseKey::F(5));
+    f.paste(&format!("{}/", f.dst.join("new/nested").display()));
+    f.key(BaseKey::Enter);
+    let done = jobs::step(&mut f.app);
+    assert!(!done && !f.app.job.as_ref().unwrap().paused());
+    let line = f.app.job.as_ref().unwrap().line();
+    assert!(line.contains('%'), "{line}");
+    assert!(!f.dst.join("new/nested/one.txt").exists());
+    f.key(BaseKey::Esc);
+    f.pump();
+    assert!(!f.dst.join("new/nested/one.txt").exists());
+    assert_eq!(
+        fs::read_directory(&f.dst.join("new/nested")).unwrap().len(),
+        0
+    );
+    assert_eq!(f.app.left.files.selected_snapshot(), ["one.txt"]);
+    assert_eq!(fs::read_bytes(&f.src.join("one.txt")).unwrap(), bytes);
+}
+
+#[test]
+fn append_and_move_appends_bytes_before_removing_the_source() {
+    for moving in [false, true] {
+        let mut f = Fixture::new();
+        f.start(moving);
+        let Some(Modal::Ask(ask)) = f.app.modal.last() else {
+            panic!("overwrite prompt")
+        };
+        assert!(ask.buttons.iter().any(|b| b.contains("ppend")));
+        f.key(BaseKey::Char('p'));
+        f.pump();
+        assert!(f.app.job.is_none());
+        assert_eq!(
+            fs::read_bytes(&f.dst.join("one.txt")).unwrap(),
+            b"targetsource"
+        );
+        assert_eq!(f.src.join("one.txt").exists(), !moving);
+    }
+}
+
+#[test]
+fn copy_multiple_destinations_parses_quoted_directories_and_clears_mark_after_both() {
+    let mut f = Fixture::new();
+    f.app.config.multi_copy = true;
+    f.app.left.files.position_on("one.txt");
+    f.app.left.files.toggle_select(false);
+    f.key(BaseKey::F(5));
+    f.paste(&format!(
+        "\"{}/a,b/\";{}/second/",
+        f.dst.display(),
+        f.dst.display()
+    ));
+    f.key(BaseKey::Enter);
+    f.pump();
+    for dir in ["a,b", "second"] {
+        assert_eq!(
+            fs::read_bytes(&f.dst.join(dir).join("one.txt")).unwrap(),
+            b"source"
+        );
+    }
+    assert!(f.app.left.files.selected_snapshot().is_empty());
+}
+
+#[test]
+fn move_with_copy_filter_leaves_excluded_children_at_source() {
+    use rustcommander::filefilterparams::{FilterArea, FFF_INCLUDE};
+    let mut f = Fixture::new();
+    let dir = f.src.join("group");
+    fs::create_dir(&dir).unwrap();
+    fs::write_bytes(&dir.join("included.txt"), b"yes").unwrap();
+    fs::write_bytes(&dir.join("excluded.log"), b"no").unwrap();
+    let mut rule = rustcommander::filefilter::extension_rule("*.txt");
+    rule.set_flags(FilterArea::Copy, FFF_INCLUDE);
+    std::sync::Arc::make_mut(&mut f.app.config.panel_filters)
+        .rules
+        .push(rule);
+    f.app.refresh_both();
+    f.app.left.files.position_on("group");
+    f.app.left.files.toggle_select(false);
+    f.key(BaseKey::F(6));
+    f.key(BaseKey::Tab);
+    f.key(BaseKey::Tab);
+    f.key(BaseKey::Char(' '));
+    f.key(BaseKey::Enter);
+    f.pump();
+    assert!(dir.join("excluded.log").exists());
+    assert!(!dir.join("included.txt").exists());
+    assert!(!f.dst.join("group/excluded.log").exists());
+    assert_eq!(
+        fs::read_bytes(&f.dst.join("group/included.txt")).unwrap(),
+        b"yes"
+    );
+}
+
+#[test]
+fn file_created_while_copying_prompts_before_publication() {
+    let mut f = Fixture::new();
+    fs::write_bytes(&f.src.join("one.txt"), &vec![7; 1024 * 1024]).unwrap();
+    std::fs::remove_file(f.dst.join("one.txt")).unwrap();
+    f.app.refresh_both();
+    f.app.left.files.position_on("one.txt");
+    f.key(BaseKey::F(5));
+    f.key(BaseKey::Enter);
+    assert!(!jobs::step(&mut f.app));
+    fs::write_bytes(&f.dst.join("one.txt"), b"new occupant").unwrap();
+    f.pump();
+    assert!(matches!(f.app.modal.last(), Some(Modal::Ask(a)) if a.id == "overwrite"));
+    assert_eq!(
+        fs::read_bytes(&f.dst.join("one.txt")).unwrap(),
+        b"new occupant"
+    );
+    f.key(BaseKey::Esc);
+    f.pump();
+    assert_eq!(fs::read_directory(&f.dst).unwrap().len(), 1);
+}
+
+#[test]
+fn cancelling_overwrite_or_append_preserves_existing_destination_and_recovers_stage() {
+    for moving in [false, true] {
+        for append in [false, true] {
+            if moving && !append {
+                continue;
+            } // A same-device rename completes in one step.
+            let mut f = Fixture::new();
+            fs::write_bytes(&f.src.join("one.txt"), &vec![3; 2 * 1024 * 1024]).unwrap();
+            f.start(moving);
+            if append {
+                f.key(BaseKey::Char('p'));
+            } else {
+                f.key(BaseKey::Enter);
+            }
+            assert!(!jobs::step(&mut f.app));
+            assert_eq!(fs::read_bytes(&f.dst.join("one.txt")).unwrap(), b"target");
+            f.key(BaseKey::Esc);
+            f.pump();
+            assert_eq!(fs::read_bytes(&f.dst.join("one.txt")).unwrap(), b"target");
+            assert_eq!(fs::read_directory(&f.dst).unwrap().len(), 1);
+            assert_eq!(f.app.left.files.selected_snapshot(), ["one.txt"]);
+        }
+    }
+}
+
+#[test]
+fn progress_window_draws_recursive_totals_and_current_file_progress() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let mut f = Fixture::new();
+    let dir = f.src.join("group");
+    fs::create_dir(&dir).unwrap();
+    fs::write_bytes(&dir.join("content"), &vec![3; 1024 * 1024]).unwrap();
+    f.app.config.interface.copy_show_total = true;
+    f.app.refresh_both();
+    f.app.left.files.position_on("group");
+    f.key(BaseKey::F(5));
+    f.key(BaseKey::Enter);
+    assert!(!jobs::step(&mut f.app));
+    assert!(!jobs::step(&mut f.app));
+    let area = Rect::new(0, 0, 100, 30);
+    let mut buf = Buffer::empty(area);
+    rustcommander::draw::render(&f.app, area, &mut buf);
+    let text = (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "Current file: 25%",
+        "Total: 25%",
+        "262 144 / 1 048 576",
+        "0 / 2",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}

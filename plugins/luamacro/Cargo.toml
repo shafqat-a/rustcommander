@@ -1,0 +1,12 @@
+[package]
+name = "rustcommander-luamacro"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1.2"
+lua-src = "=548.1.2"

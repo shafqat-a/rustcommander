@@ -83,7 +83,7 @@ fn is_id(line: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn language_string(line: &str) -> Option<String> {
+pub(crate) fn language_string(line: &str) -> Option<String> {
     let line = line.strip_prefix("upd:").unwrap_or(line).trim();
     let inner = line.strip_prefix('"')?.strip_suffix('"')?;
     Some(decode(inner))

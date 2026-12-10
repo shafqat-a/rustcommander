@@ -33,6 +33,10 @@ pub struct Config {
     pub width_decrement: Option<i32>,
     #[serde(default)]
     pub height_decrements: [u16; 2],
+    #[serde(default)]
+    pub fullscreen_help: bool,
+    #[serde(skip, default = "default_help_url_rule")]
+    pub help_url_rule: i64,
     pub show_clock: bool,
     pub show_keybar: bool,
     pub use_mouse: bool,
@@ -64,6 +68,8 @@ pub struct Config {
     /// Far tree rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub tree: TreeSettings,
+    #[serde(skip)]
+    pub(crate) find_file: crate::findfile::Preferences,
     /// Far interface rows. Not part of the scaffold JSON document.
     #[serde(skip)]
     pub interface: InterfaceSettings,
@@ -342,10 +348,25 @@ impl HighlightRule {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Association {
+    #[serde(skip)]
+    pub(crate) db_id: Option<i64>,
     pub mask: String,
     pub command: String,
+    pub alternate_execute: String,
+    pub view: String,
+    pub alternate_view: String,
+    pub edit: String,
+    pub alternate_edit: String,
+    pub description: String,
+    pub disabled: [bool; 6],
+}
+impl Association {
+    pub(crate) fn commands(&self) -> [&str; 6] {
+        [&self.command, &self.alternate_execute, &self.view, &self.alternate_view, &self.edit, &self.alternate_edit]
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1957,6 +1978,8 @@ fn interface_row_stored(db: &crate::configdb::ConfigDb, key: &str, name: &str) -
     db.get_i64(key, name, -1) != -1
 }
 
+fn default_help_url_rule() -> i64 { 1 }
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -1978,6 +2001,8 @@ impl Default for Config {
             split: 50,
             width_decrement: None,
             height_decrements: [0; 2],
+            fullscreen_help: false,
+            help_url_rule: default_help_url_rule(),
             show_clock: true,
             show_keybar: true,
             use_mouse: true,
@@ -2001,6 +2026,7 @@ impl Default for Config {
             system: SystemSettings::default(),
             panel: PanelSettings::default(),
             tree: TreeSettings::default(),
+            find_file: Default::default(),
             interface: InterfaceSettings::default(),
             language: LanguageSettings::default(),
             keybar_labels: Default::default(),
@@ -2090,6 +2116,7 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
     cfg.left_sort_flags = (cfg.dirs_first, cfg.select_on_top, cfg.sort_groups);
     cfg.right_sort_flags = cfg.left_sort_flags;
     if let Some(db) = db {
+        if let Ok(associations) = db.associations(&cfg.associations) { cfg.associations = associations; }
         cfg.read_system(db);
         let migrated = db.migrate_command_history();
         if !cfg.system.save_history {
@@ -2102,6 +2129,8 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_mkdir(db);
         cfg.multi_copy = db.get_bool("System", "MultiCopy", false);
         cfg.read_panel(db);
+        cfg.help_url_rule = db.get_i64("Help","ActivateURL",cfg.help_url_rule);
+        cfg.fullscreen_help = db.get_bool("Layout","FullscreenHelp",cfg.fullscreen_help);
         if let Some(value) = db.get_optional_i64("Layout", "WidthDecrement") {
             cfg.width_decrement = Some(value.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
         }
@@ -2116,6 +2145,9 @@ fn load_with(db: Option<&crate::configdb::ConfigDb>, path: &Path) -> Config {
         cfg.read_panel_sort_state(db);
         cfg.sort_group_rules = crate::filelist::read_sort_group_rules(db);
         cfg.read_tree(db);
+        cfg.find_file.scope = usize::try_from(db.get_i64("System","FileSearchMode",4)).ok().filter(|n| *n < crate::findfile::SCOPES.len()).unwrap_or(4);
+        cfg.find_file.folders = db.get_bool("System","FindFolders",true);
+        cfg.find_file.links = db.get_bool("System","FindSymLinks",true);
         cfg.read_interface(db);
         cfg.read_language(db);
         cfg.read_plugins_manager(db);
@@ -2235,6 +2267,8 @@ fn save_with(
         }
         cfg.write_mkdir(db).map_err(|err| err.to_string())?;
         cfg.write_panel(db).map_err(|err| err.to_string())?;
+        db.set_i64("Help","ActivateURL",cfg.help_url_rule).map_err(|e| e.to_string())?;
+        db.set_bool("Layout","FullscreenHelp",cfg.fullscreen_help).map_err(|e| e.to_string())?;
         if let Some(decrement) = cfg.width_decrement {
             db.set_i64("Layout", "WidthDecrement", i64::from(decrement)).map_err(|e| e.to_string())?;
         }
@@ -2244,6 +2278,9 @@ fn save_with(
         cfg.write_sort_layers(db).map_err(|err| err.to_string())?;
         cfg.write_panel_sort_state(db).map_err(|err| err.to_string())?;
         cfg.write_tree(db).map_err(|err| err.to_string())?;
+        db.set_i64("System","FileSearchMode",cfg.find_file.scope as i64).map_err(|e|e.to_string())?;
+        db.set_bool("System","FindFolders",cfg.find_file.folders).map_err(|e|e.to_string())?;
+        db.set_bool("System","FindSymLinks",cfg.find_file.links).map_err(|e|e.to_string())?;
         cfg.write_interface(db).map_err(|err| err.to_string())?;
         cfg.write_language(db).map_err(|err| err.to_string())?;
         cfg.write_plugins_manager(db)
@@ -8730,20 +8767,20 @@ mod tests {
 
             let nul = scratch.0.join("nul.bin");
             crate::platform::fs::write_bytes(&nul, &[b'a', 0, b'b']).unwrap();
-            let err = crate::editor::Editor::open(&nul, 2, true, true).unwrap_err();
-            assert_eq!(err, "binary file — use the viewer hex mode");
+            let binary = crate::editor::Editor::open(&nul, 2, true, true).unwrap();
+            assert_eq!(binary.lines, ["a\0b"]);
             let only_nul = scratch.0.join("zero.bin");
             crate::platform::fs::write_bytes(&only_nul, &[0]).unwrap();
             assert_eq!(
-                crate::editor::Editor::open(&only_nul, 8, false, false).unwrap_err(),
-                "binary file — use the viewer hex mode"
+                crate::editor::Editor::open(&only_nul, 8, false, false).unwrap().lines,
+                ["\0"]
             );
             let big_path = scratch.0.join("big.txt");
             let big = vec![b'a'; 16 * 1024 * 1024 + 1];
             crate::platform::fs::write_bytes(&big_path, &big).unwrap();
             assert_eq!(
-                crate::editor::Editor::open(&big_path, 2, false, true).unwrap_err(),
-                "file is too large for the internal editor"
+                crate::editor::Editor::open(&big_path, 2, false, true).unwrap().lines[0].len(),
+                big.len()
             );
 
             let mut cfg = Config::default();

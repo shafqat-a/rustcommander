@@ -504,7 +504,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `GetCodePageInfo`
 - [ ] `IsCodePageSupported`
 - [ ] `IsVirtualCodePage`
-- [ ] `IsUtf16CodePage`
+- [x] `IsUtf16CodePage`
 - [ ] `IsStandardCodePage`
 - [ ] `IsUtfCodePage`
 - [ ] `ShortReadableCodepageName`
@@ -1301,7 +1301,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `EnumStmt`
 - [ ] `Enum`
 - [ ] `DeleteAndAddAsync`
-- [ ] `DeleteOldUnlocked`
+- [x] `DeleteOldUnlocked`
 - [ ] `EnumLargeHistoriesStmt`
 - [ ] `EnumLargeHistories`
 - [ ] `CloseEnumLargeHistories`
@@ -1313,15 +1313,15 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `GetNext`
 - [ ] `GetPrev`
 - [ ] `CyclicGetPrev`
-- [ ] `SetEditorPos`
-- [ ] `GetEditorPos`
-- [ ] `SetEditorBookmark`
-- [ ] `GetEditorBookmark`
-- [ ] `SetViewerPos`
-- [ ] `GetViewerPos`
-- [ ] `SetViewerBookmark`
-- [ ] `GetViewerBookmark`
-- [ ] `DeleteOldPositions`
+- [x] `SetEditorPos`
+- [x] `GetEditorPos`
+- [x] `SetEditorBookmark`
+- [x] `GetEditorBookmark`
+- [x] `SetViewerPos`
+- [x] `GetViewerPos`
+- [x] `SetViewerBookmark`
+- [x] `GetViewerBookmark`
+- [x] `DeleteOldPositions`
 - [ ] `is_uuid`
 - [ ] `config_provider::TryImportDatabase`
 - [ ] `config_provider::ImportDatabase`
@@ -1576,7 +1576,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `set_file_time`
 - [ ] `CmpFullNames`
 - [ ] `CheckNulOrCon`
-- [ ] `GenerateName`
+- [x] `GenerateName`
 - [ ] `CheckAndUpdateConsole`
 - [ ] `ShellCopy::CopyDlgProc`
 - [ ] `GetSelCount`
@@ -1611,7 +1611,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `copy_progress::undo`
 - [ ] `copy_progress::get_total_bytes`
 - [ ] `copy_progress::CheckEsc`
-- [ ] `copy_progress::FormatCounter`
+- [x] `copy_progress::FormatCounter`
 - [ ] `copy_progress::Flush`
 - [ ] `copy_progress::reset_current`
 - [ ] `copy_progress::set_current_total`
@@ -1620,8 +1620,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `copy_progress::set_total_bytes`
 - [ ] `copy_progress::add_total_bytes`
 - [ ] `copy_progress::SetNames`
-- [ ] `copy_progress::SetCurrentProgress`
-- [ ] `copy_progress::SetTotalProgress`
+- [x] `copy_progress::SetCurrentProgress`
+- [x] `copy_progress::SetTotalProgress`
 - [ ] `copy_progress::UpdateTime`
 - [ ] `copy_progress::GetWidth`
 
@@ -1700,30 +1700,30 @@ Check it only after a Rust test locks that function's behavior.
 
 - [ ] `delete_progress`
 - [ ] `init`
-- [ ] `set_wipe_percent`
+- [x] `set_wipe_percent`
 - [ ] `update`
-- [ ] `EraseFileData`
+- [x] `EraseFileData`
 - [ ] `std::ranges::generate`
-- [ ] `EraseFile`
+- [x] `EraseFile`
 - [ ] `MakeTemp`
-- [ ] `EraseDirectory`
+- [x] `EraseDirectory`
 - [ ] `show_confirmation`
 - [ ] `std::max`
 - [ ] `SetHandler`
-- [ ] `calculate_total`
+- [x] `calculate_total`
 - [ ] `ShellDelete::process_item`
 - [ ] `msg`
 - [ ] `ShellRemoveFile`
 - [ ] `m_DeleteType`
-- [ ] `ShellDelete::ConfirmDeleteReadOnlyFile`
-- [ ] `confirm_erase_file_with_hardlinks`
-- [ ] `erase_file_with_retry`
-- [ ] `delete_file_with_retry`
-- [ ] `ShellDelete::ShellRemoveFile`
+- [x] `ShellDelete::ConfirmDeleteReadOnlyFile`
+- [x] `confirm_erase_file_with_hardlinks`
+- [x] `erase_file_with_retry`
+- [x] `delete_file_with_retry`
+- [x] `ShellDelete::ShellRemoveFile`
 - [ ] `retryable_ui_operation`
-- [ ] `ShellDelete::ERemoveDirectory`
+- [x] `ShellDelete::ERemoveDirectory`
 - [ ] `break_links_for_old_os`
-- [ ] `ShellDelete::RemoveToRecycleBin`
+- [x] `ShellDelete::RemoveToRecycleBin`
 - [ ] `DeleteDirTree`
 - [ ] `DeleteFileWithFolder`
 - [ ] `m_WithFolder`
@@ -2285,9 +2285,9 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Editor::Paste`
 - [ ] `Editor::ProcessChar`
 - [ ] `Editor::Copy`
-- [ ] `Editor::Block2Text`
+- [x] `Editor::Block2Text`
 - [ ] `Editor::DeleteBlock`
-- [ ] `Editor::UnmarkBlock`
+- [x] `Editor::UnmarkBlock`
 - [ ] `Editor::UnmarkEmptyBlock`
 - [ ] `Editor::UnmarkMacroBlock`
 - [ ] `Editor::GoToLine`
@@ -2300,9 +2300,9 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `HashBM`
 - [ ] `Editor::AddUndoData`
 - [ ] `Editor::Undo`
-- [ ] `Editor::SelectAll`
+- [x] `Editor::SelectAll`
 - [ ] `Editor::SetStartPos`
-- [ ] `Editor::IsModified`
+- [x] `Editor::IsModified`
 - [ ] `Editor::GetCurPos`
 - [ ] `cbase`
 - [ ] `Editor::BlockLeft`
@@ -2314,8 +2314,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Editor::VBlockShift`
 - [ ] `Editor::EditorControl`
 - [ ] `SetString`
-- [ ] `Editor::SetBookmark`
-- [ ] `Editor::GotoBookmark`
+- [x] `Editor::SetBookmark`
+- [x] `Editor::GotoBookmark`
 - [ ] `Editor::ClearSessionBookmarks`
 - [ ] `Editor::UpdateCurrentSessionBookmark`
 - [ ] `Editor::DeleteSessionBookmark`
@@ -2356,11 +2356,11 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Editor::SetCacheParams`
 - [ ] `Editor::GetCacheParams`
 - [ ] `GetLineBytes`
-- [ ] `Editor::SetLineCodePage`
+- [x] `Editor::SetLineCodePage`
 - [ ] `Editor::TryCodePage`
 - [ ] `encoding::get_chars_count`
 - [ ] `Editor::SetCodePage`
-- [ ] `Editor::GetCodePage`
+- [x] `Editor::GetCodePage`
 - [ ] `Editor::AddColor`
 - [ ] `Editor::DeleteColor`
 - [ ] `Editor::GetColor`
@@ -2862,8 +2862,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `~external_execution_context`
 - [ ] `void`
 - [ ] `std::move`
-- [ ] `exist_predicate`
-- [ ] `defined_predicate`
+- [x] `exist_predicate`
+- [x] `defined_predicate`
 - [ ] `PrepareOSIfExist`
 - [ ] `ExtractIfExistCommand`
 - [ ] `ExpandOSAliases`
@@ -2933,7 +2933,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `AddButtons`
 - [ ] `SetHandler`
 - [ ] `hndSaveFileAs`
-- [ ] `dlgSaveFileAs`
+- [x] `dlgSaveFileAs`
 - [ ] `FileEditor::create`
 - [ ] `ScreenObjectWithShadow::SetPosition`
 - [ ] `FileEditor::FileEditor`
@@ -2956,7 +2956,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileEditor::ProcessQuitKey`
 - [ ] `FileEditor::LoadFile`
 - [ ] `PushString`
-- [ ] `FileEditor::ReloadFile`
+- [x] `FileEditor::ReloadFile`
 - [ ] `FileEditor::SaveFile`
 - [ ] `save_file_with_replace`
 - [ ] `FileEditor::SaveAction`
@@ -2986,13 +2986,13 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `FileEditor::OnChangeFocus`
 - [ ] `FileEditor::EditorControl`
 - [ ] `copy_string`
-- [ ] `FileEditor::GetCodePage`
+- [x] `FileEditor::GetCodePage`
 - [ ] `FileEditor::GetCacheName`
 - [ ] `FileEditor::LoadFromCache`
 - [ ] `FileEditor::SaveToCache`
 - [ ] `FileEditor::SetCodePage`
-- [ ] `FileEditor::DoNotOverwrite`
-- [ ] `FileEditor::GetDefaultCodePage`
+- [x] `FileEditor::DoNotOverwrite`
+- [x] `FileEditor::GetDefaultCodePage`
 - [ ] `FileEditor::GetEditor`
 - [ ] `FileEditor::IsKeyBarVisible`
 - [ ] `FileEditor::IsTitleBarVisible`
@@ -3452,10 +3452,10 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `m_Buffer`
 - [ ] `enum_lines::get`
 - [ ] `enum_lines::fill`
-- [ ] `enum_lines::GetTString`
+- [x] `enum_lines::GetTString`
 - [ ] `fill`
 - [ ] `enum_lines::GetString`
-- [ ] `GetUnicodeCpUsingBOM`
+- [x] `GetUnicodeCpUsingBOM`
 - [ ] `size`
 - [ ] `bool`
 - [ ] `IsUTF16LEAcceptable`
@@ -3558,7 +3558,7 @@ Check it only after a Rust test locks that function's behavior.
 ## `old/far/findfile.cpp`
 
 - [ ] `messages::m_Arc`
-- [ ] `GetFileMask`
+- [x] `GetFileMask`
 - [ ] `GetFilter`
 - [ ] `InterThreadData`
 - [ ] `~InterThreadData`
@@ -3610,7 +3610,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `background_searcher::ArchiveSearch`
 - [ ] `background_searcher::DoScanTree`
 - [ ] `background_searcher::ScanPluginTree`
-- [ ] `background_searcher::DoPrepareFileList`
+- [x] `background_searcher::DoPrepareFileList`
 - [ ] `background_searcher::DoPreparePluginListImpl`
 - [ ] `background_searcher::DoPreparePluginList`
 - [ ] `background_searcher::Search`
@@ -3621,8 +3621,8 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `GetRedrawTimeout`
 - [ ] `std::move`
 - [ ] `FindFiles::ProcessMessage`
-- [ ] `LastFindFileOptions`
-- [ ] `LastFindMask`
+- [x] `LastFindFileOptions`
+- [x] `LastFindMask`
 - [ ] `itd`
 - [ ] `value_or`
 - [ ] `get`
@@ -3673,7 +3673,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `str`
 - [ ] `ProcessBrackets`
 - [ ] `SkipInputToken`
-- [ ] `MakeListFile`
+- [x] `MakeListFile`
 - [ ] `ProcessMetasymbol`
 - [ ] `std::views::transform`
 - [ ] `ProcessVariable`
@@ -3768,7 +3768,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Grabber::Reset`
 - [ ] `Grabber::empty`
 - [ ] `Grabber::clear`
-- [ ] `Grabber::ResizeConsole`
+- [x] `Grabber::ResizeConsole`
 - [ ] `RunGraber`
 
 ## `old/far/grabber.hpp`
@@ -3883,7 +3883,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `remove`
 - [ ] `assign`
 - [ ] `m_KeepSelectedPos`
-- [ ] `History::CompactHistory`
+- [x] `History::CompactHistory`
 - [ ] `DeleteOldUnlocked`
 - [ ] `History::AddToHistory`
 - [ ] `History::LastItem`
@@ -4365,32 +4365,32 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `GetMacroLanguage`
 - [ ] `CallMacroPlugin`
 - [ ] `MacroPluginOp`
-- [ ] `KeyMacro::GetExecutingState`
+- [x] `KeyMacro::GetExecutingState`
 - [ ] `KeyMacro::IsOutputDisabled`
 - [ ] `SetHistoryDisableMask`
-- [ ] `GetHistoryDisableMask`
+- [x] `GetHistoryDisableMask`
 - [ ] `KeyMacro::IsHistoryDisabled`
 - [ ] `IsTopMacroOutputDisabled`
 - [ ] `IsPostMacroEnabled`
 - [ ] `SetMacroValue`
-- [ ] `TryToPostMacro`
+- [x] `TryToPostMacro`
 - [ ] `m_Recording`
 - [ ] `KeyMacro::LoadMacros`
-- [ ] `KeyMacro::SaveMacros`
+- [x] `KeyMacro::SaveMacros`
 - [ ] `KeyMacro::SetMacroConst`
 - [ ] `KeyMacro::GetMacroConst`
 - [ ] `KeyMacro::GetState`
-- [ ] `GetInputFromMacro`
+- [x] `GetInputFromMacro`
 - [ ] `KeyMacro::RestoreMacroChar`
 - [ ] `LM_GetMacro`
 - [ ] `KeyMacro::MacroExists`
-- [ ] `LM_ProcessRecordedMacro`
+- [x] `LM_ProcessRecordedMacro`
 - [ ] `KeyMacro::ProcessEvent`
 - [ ] `msg`
 - [ ] `ShowUserMenu`
 - [ ] `KeyMacro::GetKey`
 - [ ] `KeyMacro::PeekKey`
-- [ ] `KeyMacro::GetMacroKeyInfo`
+- [x] `KeyMacro::GetMacroKeyInfo`
 - [ ] `KeyMacro::CheckWaitKeyFunc`
 - [ ] `KeyMacro::RunStartMacro`
 - [ ] `KeyMacro::AddMacro`
@@ -4398,7 +4398,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `KeyMacro::PostNewMacro`
 - [ ] `KeyMacro::IsMacroDialog`
 - [ ] `CheckEditSelected`
-- [ ] `CheckCmdLine`
+- [x] `CheckCmdLine`
 - [ ] `CheckPanel`
 - [ ] `CheckFileFolder`
 - [ ] `CheckAll`
@@ -4752,7 +4752,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `PluginPanelItemHolderHeap::make_copy`
 - [ ] `get`
 - [ ] `FreePluginPanelItemData`
-- [ ] `FreePluginPanelItemUserData`
+- [x] `FreePluginPanelItemUserData`
 - [ ] `FreePluginPanelItemsData`
 - [ ] `plugin_item_list::~plugin_item_list`
 - [ ] `plugin_item_list::data`
@@ -4802,9 +4802,9 @@ Check it only after a Rust test locks that function's behavior.
 ## `old/far/namelist.cpp`
 
 - [ ] `NamesList::AddName`
-- [ ] `NamesList::GetNextName`
-- [ ] `NamesList::GetPrevName`
-- [ ] `NamesList::SetCurName`
+- [x] `NamesList::GetNextName`
+- [x] `NamesList::GetPrevName`
+- [x] `NamesList::SetCurName`
 
 ## `old/far/namelist.hpp`
 
@@ -5773,45 +5773,45 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Plugin::RemoveDialog`
 - [ ] `Plugin::SubscribeToSynchroEvents`
 - [ ] `Plugin::IsPanelPlugin`
-- [ ] `Plugin::SetStartupInfo`
-- [ ] `Plugin::GetGlobalInfo`
-- [ ] `CheckFarVersion`
+- [x] `Plugin::SetStartupInfo`
+- [x] `Plugin::GetGlobalInfo`
+- [x] `CheckFarVersion`
 - [ ] `Plugin::CheckMinFarVersion`
 - [ ] `Plugin::InitLang`
 - [ ] `Plugin::CloseLang`
 - [ ] `Plugin::Msg`
 - [ ] `Plugin::OpenFilePlugin`
-- [ ] `Plugin::Analyse`
-- [ ] `Plugin::CloseAnalyse`
-- [ ] `Plugin::Open`
+- [x] `Plugin::Analyse`
+- [x] `Plugin::CloseAnalyse`
+- [x] `Plugin::Open`
 - [ ] `Plugin::SetFindList`
-- [ ] `Plugin::ProcessEditorInput`
-- [ ] `Plugin::ProcessEditorEvent`
-- [ ] `Plugin::ProcessViewerEvent`
-- [ ] `Plugin::ProcessDialogEvent`
+- [x] `Plugin::ProcessEditorInput`
+- [x] `Plugin::ProcessEditorEvent`
+- [x] `Plugin::ProcessViewerEvent`
+- [x] `Plugin::ProcessDialogEvent`
 - [ ] `Plugin::ProcessSynchroEvent`
 - [ ] `Plugin::ProcessConsoleInput`
 - [ ] `Plugin::GetVirtualFindData`
 - [ ] `Plugin::FreeVirtualFindData`
-- [ ] `Plugin::GetFiles`
-- [ ] `Plugin::PutFiles`
-- [ ] `Plugin::DeleteFiles`
-- [ ] `Plugin::MakeDirectory`
+- [x] `Plugin::GetFiles`
+- [x] `Plugin::PutFiles`
+- [x] `Plugin::DeleteFiles`
+- [x] `Plugin::MakeDirectory`
 - [ ] `Plugin::ProcessHostFile`
-- [ ] `Plugin::ProcessPanelEvent`
+- [x] `Plugin::ProcessPanelEvent`
 - [ ] `Plugin::Compare`
-- [ ] `Plugin::GetFindData`
-- [ ] `Plugin::FreeFindData`
-- [ ] `Plugin::ProcessPanelInput`
-- [ ] `Plugin::ClosePanel`
-- [ ] `Plugin::SetDirectory`
-- [ ] `Plugin::GetOpenPanelInfo`
-- [ ] `Plugin::Configure`
-- [ ] `Plugin::GetPluginInfo`
+- [x] `Plugin::GetFindData`
+- [x] `Plugin::FreeFindData`
+- [x] `Plugin::ProcessPanelInput`
+- [x] `Plugin::ClosePanel`
+- [x] `Plugin::SetDirectory`
+- [x] `Plugin::GetOpenPanelInfo`
+- [x] `Plugin::Configure`
+- [x] `Plugin::GetPluginInfo`
 - [ ] `Plugin::GetContentFields`
 - [ ] `Plugin::GetContentData`
 - [ ] `Plugin::FreeContentData`
-- [ ] `Plugin::ExitFAR`
+- [x] `Plugin::ExitFAR`
 - [ ] `void`
 - [ ] `seh_try_with_ui`
 - [ ] `cpp_try`
@@ -6070,22 +6070,22 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `SetPosition`
 - [ ] `AddItem`
 - [ ] `PluginManager::OpenFindListPlugin`
-- [ ] `PluginManager::ClosePanel`
-- [ ] `PluginManager::ProcessEditorInput`
+- [x] `PluginManager::ClosePanel`
+- [x] `PluginManager::ProcessEditorInput`
 - [ ] `PluginManager::ProcessEditorEvent`
 - [ ] `PluginManager::ProcessSubscribedEditorEvent`
-- [ ] `PluginManager::ProcessViewerEvent`
+- [x] `PluginManager::ProcessViewerEvent`
 - [ ] `PluginManager::ProcessSynchroEvent`
-- [ ] `PluginManager::ProcessDialogEvent`
+- [x] `PluginManager::ProcessDialogEvent`
 - [ ] `PluginManager::ProcessConsoleInput`
-- [ ] `PluginManager::GetFindData`
+- [x] `PluginManager::GetFindData`
 - [ ] `PluginManager::FreeFindData`
 - [ ] `PluginManager::GetVirtualFindData`
 - [ ] `PluginManager::FreeVirtualFindData`
-- [ ] `PluginManager::SetDirectory`
+- [x] `PluginManager::SetDirectory`
 - [ ] `PluginManager::GetFile`
-- [ ] `PluginManager::DeleteFiles`
-- [ ] `PluginManager::MakeDirectory`
+- [x] `PluginManager::DeleteFiles`
+- [x] `PluginManager::MakeDirectory`
 - [ ] `PluginManager::ProcessHostFile`
 - [ ] `PluginManager::GetFiles`
 - [ ] `PluginManager::PutFiles`
@@ -6170,7 +6170,7 @@ Check it only after a Rust test locks that function's behavior.
 ## `old/far/poscache.cpp`
 
 - [ ] `GetFullName`
-- [ ] `FilePositionCache::CompactHistory`
+- [x] `FilePositionCache::CompactHistory`
 - [ ] `FilePositionCache::AddPosition`
 - [ ] `FilePositionCache::GetPosition`
 
@@ -6923,7 +6923,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Run`
 - [ ] `UserMenu::EditMenuDlgProc`
 - [ ] `UserMenu::EditMenu`
-- [ ] `UserMenu::DeleteMenuRecord`
+- [x] `UserMenu::DeleteMenuRecord`
 - [ ] `user_menu`
 
 ## `old/far/vc_crt_fix_impl.cpp`
@@ -6983,7 +6983,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Viewer::SavePosition`
 - [ ] `Viewer::KeepInitParameters`
 - [ ] `Viewer::OpenFile`
-- [ ] `Viewer::isBinaryFile`
+- [x] `Viewer::isBinaryFile`
 - [ ] `Viewer::AdjustWidth`
 - [ ] `Viewer::CheckChanged`
 - [ ] `Viewer::ShowPage`
@@ -7021,7 +7021,7 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Viewer::Up`
 - [ ] `Viewer::GetStrBytesNum`
 - [ ] `Viewer::SetViewKeyBar`
-- [ ] `Viewer::UpdateViewKeyBar`
+- [x] `Viewer::UpdateViewKeyBar`
 - [ ] `Viewer::ChangeViewKeyBar`
 - [ ] `Viewer::search_hex_forward`
 - [ ] `Viewer::search_hex_backward`
@@ -7034,16 +7034,16 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Viewer::ShowSearchReplaceDialog`
 - [ ] `Viewer::DoSearchReplace`
 - [ ] `msg`
-- [ ] `Viewer::GetWrapMode`
-- [ ] `Viewer::SetWrapMode`
+- [x] `Viewer::GetWrapMode`
+- [x] `Viewer::SetWrapMode`
 - [ ] `Viewer::EnableHideCursor`
-- [ ] `Viewer::GetWrapType`
-- [ ] `Viewer::SetWrapType`
+- [x] `Viewer::GetWrapType`
+- [x] `Viewer::SetWrapType`
 - [ ] `Viewer::SetTempViewName`
 - [ ] `Viewer::SetTitle`
-- [ ] `Viewer::SetFilePos`
+- [x] `Viewer::SetFilePos`
 - [ ] `Viewer::SetPluginData`
-- [ ] `Viewer::SetNamesList`
+- [x] `Viewer::SetNamesList`
 - [ ] `Viewer::vread`
 - [ ] `encoding::get_chars`
 - [ ] `Utf8::get_chars`
@@ -7053,17 +7053,17 @@ Check it only after a Rust test locks that function's behavior.
 - [ ] `Viewer::vgetc`
 - [ ] `GetCP`
 - [ ] `Viewer::vgetc_prev`
-- [ ] `Viewer::GoTo`
+- [x] `Viewer::GoTo`
 - [ ] `Viewer::AdjustFilePos`
 - [ ] `Viewer::SetFileSize`
 - [ ] `Viewer::GetSelectedParam`
 - [ ] `Viewer::SelectText`
 - [ ] `Viewer::ViewerControl`
 - [ ] `copy_string`
-- [ ] `Viewer::ProcessDisplayMode`
+- [x] `Viewer::ProcessDisplayMode`
 - [ ] `Viewer::ProcessWrapMode`
 - [ ] `Viewer::ProcessTypeWrapMode`
-- [ ] `Viewer::GetDefaultCodePage`
+- [x] `Viewer::GetDefaultCodePage`
 - [ ] `Viewer::ReadEvent`
 - [ ] `Viewer::CloseEvent`
 - [ ] `Viewer::OnDestroy`

@@ -11,6 +11,40 @@ const INSERT: &str = "INSERT INTO history(kind,key,type,lock,name,time,guid,file
                       VALUES(0,'',0,?1,?2,?3,'','',?4)";
 
 impl ConfigDb {
+    pub(crate) fn compact_history(&self) -> io::Result<()> {
+        const TICKS_PER_DAY: i64 = 864_000_000_000;
+        let now = super::history_ticks();
+        let tx =
+            Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(io_err)?;
+        for (kind, section) in [
+            "History.CommandHistory",
+            "History.FolderHistory",
+            "History.ViewEditHistory",
+            "History.DialogHistory",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let minimum = self.get_i64(section, "Count", 1000).max(0);
+            let days = self.get_i64(section, "Lifetime", 90).max(0);
+            let cutoff = now.saturating_sub(days.saturating_mul(TICKS_PER_DAY));
+            // Far reserves the minimum newest records per key, with locked rows
+            // taking priority. Newer unlocked records beyond the minimum survive.
+            tx.execute(
+                "WITH ranked AS (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY key ORDER BY lock DESC, time DESC, id DESC
+                        ) AS position
+                        FROM history WHERE kind=?1 AND (?1=3 OR key='')
+                    ) DELETE FROM history WHERE lock=0 AND time<?2
+                        AND id IN (SELECT id FROM ranked WHERE position>?3)",
+                params![kind as i64, cutoff, minimum],
+            )
+            .map_err(io_err)?;
+        }
+        tx.commit().map_err(io_err)
+    }
+
     pub(crate) fn command_history(&self) -> io::Result<Vec<String>> {
         let mut query = self
             .conn
@@ -167,6 +201,43 @@ impl ConfigDb {
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn compact_history_on_quit_preserves_locked_recent_and_minimum_entries_per_dialog() {
+        let scratch = crate::platform::fs::TestScratchDir::new();
+        let file = scratch.file("history.db");
+        let db = ConfigDb::open_at(&file).unwrap();
+        let mut app = crate::App::fresh(scratch.0.clone(), scratch.0.clone());
+        app.config.live_history_db = Some(file);
+        app.config.auto_save = false;
+        app.config.confirm_quit = false;
+        for key in ["History.CommandHistory", "History.DialogHistory"] {
+            db.set_i64(key, "Count", 2).unwrap();
+            db.set_i64(key, "Lifetime", 7).unwrap();
+        }
+        for (kind, key) in [(0, ""), (3, "ApplyCmd"), (3, "Copy")] {
+            for (time, name, lock) in [
+                (1, "expired", false),
+                (2, "locked", true),
+                (super::super::history_ticks(), "recent", false),
+            ] {
+                db.conn
+                    .execute(
+                        "INSERT INTO history(kind,key,type,lock,name,time,guid,file,data)
+                        VALUES(?1,?2,0,?3,?4,?5,'','','')",
+                        params![kind, key, lock, name, time],
+                    )
+                    .unwrap();
+            }
+        }
+        db.save_dialog_history("Short", "kept").unwrap();
+        crate::actions::quit_ask(&mut app);
+        assert!(app.quit);
+        assert_eq!(db.command_history().unwrap(), ["recent", "locked"]);
+        assert_eq!(db.dialog_history("Copy").unwrap(), ["recent", "locked"]);
+        assert_eq!(db.dialog_history("ApplyCmd").unwrap(), ["recent", "locked"]);
+        assert_eq!(db.dialog_history("Short").unwrap(), ["kept"]);
+    }
 
     #[test]
     fn concurrent_command_submissions_keep_one_locked_record_with_its_writers_directory() {

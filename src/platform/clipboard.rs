@@ -45,16 +45,40 @@ mod backend {
             ("xclip", &["-selection", "clipboard", "-o"][..]),
             ("xsel", &["--clipboard", "--output"][..]),
         ] {
-            if let Ok(out) = Command::new(prog).args(args).output() {
-                if out.status.success() {
-                    return Ok(String::from_utf8_lossy(&out.stdout).to_string());
-                }
+            if let Ok(text) = read_helper(prog, args) {
+                return Ok(text);
             }
         }
         Err(io::Error::new(
             io::ErrorKind::NotFound,
             "no clipboard helper (wl-paste, xclip, or xsel)",
         ))
+    }
+    // A stalled desktop selection owner must not freeze the terminal UI.
+    fn read_helper(prog: &str, args: &[&str]) -> io::Result<String> {
+        use std::{io::Read, sync::mpsc, thread, time::Duration};
+        let mut child = Command::new(prog)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut output = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = output.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = tx.send(result);
+        });
+        let Ok(result) = rx.recv_timeout(Duration::from_millis(750)) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::ErrorKind::TimedOut.into());
+        };
+        if !child.wait()?.success() {
+            return Err(io::Error::other("Clipboard is unavailable"));
+        }
+        Ok(String::from_utf8_lossy(&result?).into_owned())
     }
 }
 

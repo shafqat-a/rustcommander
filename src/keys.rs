@@ -8,6 +8,7 @@ pub enum Input {
     Paste(String),
     Resize(u16, u16),
     FocusChanged,
+    RightCtrlDigit(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

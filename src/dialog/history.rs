@@ -39,6 +39,7 @@ pub(crate) fn open(app: &mut App, key: &str) {
     let recent = match key {
         "NewFolder" => Some(&app.config.new_folder_history[0]),
         "NewFolderLinkTarget" => Some(&app.config.new_folder_history[1]),
+        "ApplyCmd" => Some(&app.last_apply_command),
         "Copy" => app.config.pending_copy_history.as_ref(),
         _ => None,
     };
@@ -73,7 +74,7 @@ pub(crate) fn accept(app: &mut App, value: &str) {
 }
 
 pub(crate) fn remember_copy(app: &mut App, value: &str) {
-    if app.config.dialog.edit_history && !value.is_empty() {
+    if app.config.dialog.edit_history && app.history_allowed(crate::state::HistoryKind::Dialog) && !value.is_empty() {
         let saved = app
             .config
             .live_history_db

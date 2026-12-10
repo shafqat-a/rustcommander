@@ -2,12 +2,39 @@
 //! One step is one file (or one directory expansion) so the screen can refresh.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::SystemTime;
+use crate::filefilter::PanelFilters;
+use crate::filefilterparams::{FilterArea, FilterFile};
+
+#[derive(Clone, Debug)]
+struct TransferFilter {
+    rules: Arc<PanelFilters>,
+    now: SystemTime,
+}
+impl TransferFilter {
+    fn includes(&self, info: &fs::FileInfo) -> bool {
+        self.rules.file_in_filter(&FilterFile::from_file_info(info), FilterArea::Copy, self.now)
+    }
+}
+#[derive(Clone, Debug)]
+struct TransferRoot {
+    depth: usize,
+    item: SelectionItem,
+    source: PathBuf,
+    destination: PathBuf,
+}
+
+use crate::platform::transfer_copy::StagedCopy;
+mod transfer_progress;
+use transfer_progress::Totals;
 
 use crate::archive;
 use crate::dizlist::jobs::DescriptionUpdates;
 use crate::filelist::{Entry, FileList, Place, SelectionItem};
-use crate::filemasks::Mask;
-use crate::findfile::{FindQuery, Hit};
+use crate::findfile::FindQuery;
+pub use crate::findfile::FindJob;
 use crate::platform::fs::{self, RenameOutcome};
 use crate::platform::fs_move;
 use crate::state::{App, Screen};
@@ -24,6 +51,7 @@ impl Job {
     pub fn paused(&self) -> bool {
         match self {
             Self::Transfer(t) => t.paused.is_some(),
+            Self::Delete(d) => d.waiting(),
             _ => false,
         }
     }
@@ -43,13 +71,16 @@ impl Job {
     }
     pub fn line(&self) -> String {
         match self {
-            Self::Transfer(t) => format!(
-                "{}  {} files  {}",
-                t.current,
-                t.files,
-                crate::interf::thousands(t.bytes)
-            ),
-            Self::Delete(d) => format!("{}  {} items", d.current, d.done),
+            Self::Transfer(t) => {
+                if let Some(copy) = &t.active {
+                    let copy = copy.lock().unwrap();
+                    let percent = transfer_progress::percent(copy.source_transferred(), copy.source_size());
+                    format!("{percent}%  {} / {}  {}", crate::interf::thousands(copy.source_transferred()), crate::interf::thousands(copy.source_size()), t.current)
+                } else {
+                    format!("{} files  {} bytes  {}", t.files, crate::interf::thousands(t.bytes), t.current)
+                }
+            }
+            Self::Delete(d) => d.progress(),
             Self::Find(f) => f.current.clone(),
             Self::Count(c) => format!("{} files  {}", c.files, crate::interf::thousands(c.bytes)),
         }
@@ -61,6 +92,7 @@ pub enum Policy {
     Ask,
     Overwrite,
     Skip,
+    Append,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +112,7 @@ enum Node {
         src: PathBuf,
         identity: PathBuf,
         source: fs_move::Source,
+        destination: fs_move::Source,
         metadata: Option<(PathBuf, std::fs::Metadata)>,
         moving: bool,
         symlink: bool,
@@ -105,6 +138,8 @@ enum Node {
 
 #[derive(Clone, Debug)]
 pub struct Transfer {
+    #[cfg(target_os = "linux")]
+    archive_stage: Option<crate::platform::native_panel::archive_transfer::ArchiveStage>,
     pub(crate) current_only: bool,
     pub(crate) tree_target: Option<crate::tree::OperationTarget>,
     tree_volume: Option<PathBuf>,
@@ -113,7 +148,10 @@ pub struct Transfer {
     pub moving: bool,
     stack: Vec<Node>,
     // Stack depth before each panel item and all of its descendants.
-    root_boundaries: Vec<(usize, SelectionItem)>,
+    root_boundaries: Vec<TransferRoot>,
+    skipped_roots: HashSet<SelectionItem>,
+    extra_destinations: HashMap<SelectionItem, usize>,
+    filter: Option<TransferFilter>,
     skipped_in_item: bool,
     skip_count: u64,
     mounts: Option<Vec<PathBuf>>,
@@ -131,55 +169,43 @@ pub struct Transfer {
     once: bool,
     conflict_source: Vec<fs_move::Source>,
     rename_directory: Option<PathBuf>,
+    active: Option<Arc<Mutex<StagedCopy>>>,
+    totals: Option<Totals>,
+    conflict_destination: Option<fs_move::Source>,
 }
 
-#[derive(Clone, Debug)]
-pub struct DeleteJob {
-    pub(crate) tree_target: Option<crate::tree::OperationTarget>,
-    pub(crate) descriptions: Option<DescriptionUpdates>,
-    stack: Vec<(PathBuf, SelectionItem)>,
-    pub wipe: bool,
-    pub trash: bool,
-    pub current: String,
-    pub done: u64,
-    pub error: Option<String>,
-    pub cancel: bool,
-}
+mod delete;
+pub use delete::{DeleteJob,plan_delete};
+mod dirinfo;
+pub use dirinfo::DirectoryStats;
 
-#[derive(Clone, Debug)]
-pub struct FindJob {
-    query: FindQuery,
-    mask: Mask,
-    stack: Vec<PathBuf>,
-    hold: Vec<Hit>,
-    pub current: String,
-    pub cancel: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone,Debug)]
 pub struct CountJob {
-    stack: Vec<PathBuf>,
-    pub files: u64,
-    pub bytes: u64,
-    pub dirs: u64,
+    pub stats: DirectoryStats,
     pub cancel: bool,
     pub title: String,
 }
+impl std::ops::Deref for CountJob {
+    type Target = DirectoryStats;
+    fn deref(&self)->&Self::Target { &self.stats }
+}
 
 impl Transfer {
+    pub(crate) fn display_source(&self, source: &Path) -> String {
+        #[cfg(target_os = "linux")]
+        if let Some(stage) = &self.archive_stage { return stage.display_source(source).display().to_string(); }
+        source.display().to_string()
+    }
+    pub(crate) fn enable_totals(&mut self) { self.totals = Totals::new(&self.stack, self.follow_links, self.filter.as_ref()); }
+    pub(crate) fn enable_filter(&mut self, rules: Arc<PanelFilters>) {
+        self.filter = Some(TransferFilter { rules, now: SystemTime::now() });
+    }
     pub(crate) fn track_descriptions(&mut self, panel: &FileList, entries: &[Entry]) {
         let Some(mut updates) = DescriptionUpdates::prepare(panel, self.moving) else {
             return;
         };
-        for ((depth, _), entry) in self
-            .root_boundaries
-            .iter()
-            .zip(entries.iter().rev().filter(|e| e.is_file_target()))
-        {
-            if let Node::File { dst, .. } | Node::Dir { dst, .. } = &self.stack[*depth] {
-                updates.plan(entry, Some(dst));
-            }
+        for entry in entries {
+            updates.plan(entry, None);
         }
         self.descriptions = Some(updates);
     }
@@ -197,6 +223,38 @@ impl DeleteJob {
     }
 }
 
+pub(crate) fn plan_destinations(entries: &[Entry], mut names: VecDeque<String>, base: &Path, moving: bool, follow: bool) -> Result<Transfer, String> {
+    let last = names.pop_back().ok_or_else(|| "A destination is required".to_string())?;
+    let mut job = plan_transfer(entries, &last, base, moving, follow)?;
+    for name in names.into_iter().rev() {
+        let mut next = plan_transfer(entries, &name, base, moving, follow)?;
+        for root in &mut next.root_boundaries {
+            root.depth += job.stack.len();
+            *job.extra_destinations.entry(root.item).or_default() += 1;
+        }
+        job.stack.extend(next.stack);
+        job.root_boundaries.extend(next.root_boundaries);
+        job.dest_hint = next.dest_hint;
+    }
+    Ok(job)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn plan_native_extract(
+    panel: &crate::platform::native_panel::NativePanel,
+    mut entries: Vec<Entry>,
+    destination: &str,
+    base: &Path,
+) -> Result<Transfer, String> {
+    let mut stage = crate::platform::native_panel::archive_transfer::ArchiveStage::new(panel, &mut entries)?;
+    let mut job = plan_transfer(&entries, destination, base, false, false)?;
+    let parent = job.root_boundaries.last().and_then(|r| r.destination.parent()).ok_or("Missing destination directory")?;
+    stage.pin_destination(parent)?;
+    job.archive_stage = Some(stage);
+    job.label = "Extract";
+    Ok(job)
+}
+
 pub fn plan_transfer(
     entries: &[Entry],
     dest_input: &str,
@@ -204,12 +262,16 @@ pub fn plan_transfer(
     moving: bool,
     follow_links: bool,
 ) -> Result<Transfer, String> {
-    let multi = entries.len() > 1;
-    let ends = crate::platform::path::ends_with_separator(dest_input);
-    let dest = crate::platform::path::parse_user(base, dest_input);
+    let input = dest_input.trim();
+    let input = input.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(input);
+    if input.is_empty() { return Err("A destination is required".into()); }
+    let multi = entries.iter().filter(|e| e.is_file_target()).count() > 1;
+    let ends = input.ends_with(['/', '\\']);
+    let dest = base.join(crate::platform::path::typed_path(input));
+    let dest = dest.components().as_path().to_owned();
     let dest_is_dir = fs::is_dir(&dest) || ends || multi;
-    if multi && !dest_is_dir && fs::exists(&dest) && !fs::is_dir(&dest) {
-        return Err("destination is not a directory".into());
+    if dest_is_dir && fs::exists(&dest) && !fs::is_dir(&dest) {
+        return Err("Destination is not a directory".into());
     }
     let mut stack = Vec::new();
     let mut root_boundaries = Vec::new();
@@ -217,7 +279,6 @@ pub fn plan_transfer(
         if !ent.is_file_target() {
             continue;
         }
-        root_boundaries.push((stack.len(), ent.selection_item()));
         let target = if dest_is_dir {
             dest.join(if ent.inner.is_some() {
                 std::ffi::OsStr::new(&ent.info.name)
@@ -227,11 +288,14 @@ pub fn plan_transfer(
         } else {
             dest.clone()
         };
+        root_boundaries.push(TransferRoot { depth: stack.len(), item: ent.selection_item(), source: ent.info.path.clone(), destination: target.clone() });
         push_entry(&mut stack, ent, &target, moving, follow_links)?;
     }
     Ok(Transfer {
         tree_target: None,
         tree_volume: None,
+        #[cfg(target_os = "linux")]
+        archive_stage: None,
         current_only: false,
         descriptions: None,
         label: if moving { "Move" } else { "Copy" },
@@ -249,7 +313,13 @@ pub fn plan_transfer(
         once: false,
         conflict_source: vec![],
         rename_directory: None,
+        active: None,
+        totals: None,
+        conflict_destination: None,
         root_boundaries,
+        skipped_roots: HashSet::new(),
+        extra_destinations: HashMap::new(),
+        filter: None,
         skipped_in_item: false,
         skip_count: 0,
         mounts: None,
@@ -321,6 +391,8 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
     Transfer {
         tree_target: None,
         tree_volume: None,
+        #[cfg(target_os = "linux")]
+        archive_stage: None,
         current_only: false,
         descriptions: None,
         label: "Add to archive",
@@ -338,32 +410,17 @@ pub fn plan_zip_add(entries: &[Entry], archive_path: &Path) -> Transfer {
         once: false,
         conflict_source: vec![],
         rename_directory: None,
+        active: None,
+        totals: None,
+        conflict_destination: None,
         root_boundaries: Vec::new(),
+        skipped_roots: HashSet::new(),
+        extra_destinations: HashMap::new(),
+        filter: None,
         skipped_in_item: false,
         skip_count: 0,
         mounts: None,
         tree_change: None,
-    }
-}
-
-pub fn plan_delete(entries: &[Entry], wipe: bool, trash: bool) -> DeleteJob {
-    let mut stack = Vec::new();
-    for ent in entries.iter().rev() {
-        if !ent.is_file_target() || ent.inner.is_some() {
-            continue;
-        }
-        stack.push((ent.info.path.clone(), ent.selection_item()));
-    }
-    DeleteJob {
-        tree_target: None,
-        descriptions: None,
-        stack,
-        wipe,
-        trash,
-        current: String::new(),
-        done: 0,
-        error: None,
-        cancel: false,
     }
 }
 
@@ -372,24 +429,14 @@ pub fn plan_find(query: FindQuery) -> FindJob {
 }
 
 pub fn plan_find_with_groups(query: FindQuery, groups: &crate::filemasks::MaskGroups) -> FindJob {
-    FindJob {
-        mask: Mask::with_groups(&query.mask, groups),
-        stack: vec![query.root.clone()],
-        hold: Vec::new(),
-        current: crate::platform::path::display(&query.root),
-        query,
-        cancel: false,
-        error: None,
-    }
+    let roots = vec![query.root.clone()];
+    FindJob::new(query, groups, &Default::default(), roots, Vec::new())
 }
 
 pub fn plan_count(path: PathBuf) -> CountJob {
     let title = path.display().to_string();
     CountJob {
-        stack: vec![path],
-        files: 0,
-        bytes: 0,
-        dirs: 0,
+        stats: DirectoryStats::new(path),
         cancel: false,
         title,
     }
@@ -414,7 +461,12 @@ pub fn step(app: &mut App) -> bool {
             if t.mounts.is_none() {
                 t.mounts = app.tree_mount_roots.clone();
             }
-            let done = step_transfer(t);
+            let mut done = step_transfer(t);
+            while !done && !t.moving && t.active.is_none() && t.paused.is_none()
+                && matches!(t.stack.last(), Some(Node::FinishDir { .. }))
+            {
+                done = step_transfer(t);
+            }
             tree_change = t.tree_change.take();
             if !done {
                 completed = complete_transfer_item(t);
@@ -432,17 +484,18 @@ pub fn step(app: &mut App) -> bool {
                         d.error = Some(e.to_string());
                         return true;
                     }
-                    tree_delete_side = Some(target.side);
+                    d.tree_side = Some(target.side);
                 }
             }
-            step_delete(d, &mut completed, &mut tree_change)
+            tree_delete_side = d.tree_side;
+            d.step(&mut completed, &mut tree_change)
         }
         Job::Find(_) => true,
         Job::Count(c) => step_count(c),
     };
     if let Some(item) = completed {
         let updates = match job {
-            Job::Transfer(t) => t.descriptions.as_mut(),
+            Job::Transfer(_) => None,
             Job::Delete(d) => d.descriptions.as_mut(),
             _ => None,
         };
@@ -465,53 +518,62 @@ pub fn step(app: &mut App) -> bool {
 }
 
 fn step_find_job(app: &mut App) -> bool {
-    let (hit, current, scanning_hit, scanning_miss, done) = {
-        let Some(Job::Find(f)) = app.job.as_mut() else {
-            return true;
-        };
-        let hit = step_find(f);
-        let current = f.current.clone();
-        let scanning_hit = !f.stack.is_empty();
-        let scanning_miss = !f.stack.is_empty() && !f.cancel;
-        let done = f.cancel || (f.stack.is_empty() && f.hold.is_empty()) || f.error.is_some();
-        (hit, current, scanning_hit, scanning_miss, done)
-    };
+    let Some(Job::Find(find)) = app.job.as_mut() else { return true; };
+    let (hit, done) = find.step();
     if let Some(Screen::Find(session)) = app
         .screens
         .iter_mut()
         .rev()
         .find(|s| matches!(s, Screen::Find(_)))
     {
-        if hit.is_some() {
-            if let Some(hit) = hit {
-                session.hits.push(hit);
-            }
-            session.scanning = scanning_hit;
-        } else {
-            session.scanning = scanning_miss;
-        }
-        session.current = current;
+        if let Some(hit) = hit { session.hits.push(hit); }
+        session.scanning = !done;
+        session.current.clone_from(&find.current);
     }
     done
 }
 
 fn complete_transfer_item(t: &mut Transfer) -> Option<SelectionItem> {
-    let &(depth, item) = t.root_boundaries.last()?;
-    if t.stack.len() != depth {
+    let root = t.root_boundaries.last()?;
+    if t.active.is_some() || t.stack.len() != root.depth { return None; }
+    let root = t.root_boundaries.pop().unwrap();
+    if std::mem::take(&mut t.skipped_in_item) {
+        t.skipped_roots.insert(root.item);
+    } else if let Some(updates) = &mut t.descriptions {
+        updates.complete_transfer(root.item, &root.destination);
+    }
+    if let Some(remaining) = t.extra_destinations.get_mut(&root.item) {
+        *remaining -= 1;
+        if *remaining == 0 { t.extra_destinations.remove(&root.item); }
         return None;
     }
-    t.root_boundaries.pop();
-    let skipped = std::mem::take(&mut t.skipped_in_item);
-    if skipped {
-        None
-    } else {
-        Some(item)
-    }
+    (!t.skipped_roots.remove(&root.item)).then_some(root.item)
 }
 
 fn step_transfer(t: &mut Transfer) -> bool {
     if t.cancel {
+        t.active = None;
         return true;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(stage) = &mut t.archive_stage {
+        if let Err(message) = stage.check_destination() { t.error = Some(message); return true; }
+        match stage.step() {
+            Ok(Some(path)) => { t.current = path; return false; }
+            Ok(None) => {}
+            Err(message) => { t.error = Some(message); return true; }
+        }
+    }
+    if t.active.is_some() {
+        #[cfg(target_os = "linux")]
+        if t.archive_stage.is_some() {
+            for ancestor in &t.stack {
+                if let Node::FinishDir { destination, .. } = ancestor {
+                    if let Err(err) = destination.check(false) { return fail_transfer(t, Err(err)); }
+                }
+            }
+        }
+        return advance_copy(t);
     }
     if let Some(target) = t.tree_target.take() {
         let mounts = t.mounts.get_or_insert_with(fs::tree_mount_roots);
@@ -520,21 +582,43 @@ fn step_transfer(t: &mut Transfer) -> bool {
         }
         t.tree_volume = Some(crate::tree::volume_root(&target.entry.info.path, mounts));
     }
+    if let Some(totals) = &mut t.totals {
+        if t.moving && t.mounts.is_none() { t.mounts = Some(fs::tree_mount_roots()); }
+        match totals.scan_one(t.follow_links, t.filter.as_ref(), t.moving, t.tree_volume.as_deref(), t.mounts.as_deref().unwrap_or_default()) {
+            Ok(Some(directory)) => { t.current = format!("Scanning {directory}"); return false; }
+            Ok(None) => {}
+            Err(err) => return fail_transfer(t, Err(err)),
+        }
+    }
     let Some(node) = t.stack.pop() else {
         return true;
     };
-    if t.moving {
+    {
         for ancestor in &t.stack {
-            if let Node::FinishDir { source, .. } = ancestor {
-                if let Err(e) = source.check(false) {
+            if let Node::FinishDir { source, destination, .. } = ancestor {
+                if let Err(e) = source.check(false).and_then(|()| destination.check(false)) {
                     return fail_transfer(t, Err(e));
                 }
             }
         }
     }
+    if let Node::Dir { src, dst, .. } | Node::File { src, dst, .. } = &node {
+        t.dest_hint = dst.display().to_string();
+        if let Some(filter) = &t.filter {
+            match fs::metadata(src) {
+                Ok(info) if !filter.includes(&info) => {
+                    t.skipped_in_item = true;
+                    t.skip_count += 1;
+                    return false;
+                }
+                Err(err) => return fail_transfer(t, Err(err)),
+                _ => {}
+            }
+        }
+    }
     match node {
         Node::Dir { src, dst, moving } => {
-            t.current = src.display().to_string();
+            t.current = t.display_source(&src);
             let result = (|| -> std::io::Result<()> {
                 let identity = fs::get_long_path_name(&src)?;
                 if let (Some(volume), Some(mounts)) = (&t.tree_volume, &t.mounts) {
@@ -579,14 +663,20 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 }
                 let exists = fs::exists(&dst);
                 if moving
+                    && t.filter.is_none()
                     && !symlink
                     && !exists
                     && fs_move::rename_new(&src, &dst)? == RenameOutcome::Moved
                 {
+                    if let Some(totals) = &t.totals {
+                        let amount = totals.directory(&src);
+                        t.files += amount.items;
+                        t.bytes += amount.bytes;
+                    } else { t.files += 1; }
                     t.tree_change = Some(crate::tree::Change::Moved(src.clone(), dst.clone()));
                     return Ok(());
                 }
-                let metadata = if !exists && t.moving {
+                let metadata = if !exists {
                     Some((dst.clone(), fs_move::followed_metadata(&src)?))
                 } else {
                     None
@@ -595,8 +685,9 @@ fn step_transfer(t: &mut Transfer) -> bool {
                 if !exists {
                     t.tree_change = Some(crate::tree::Change::Created(dst.clone()));
                 }
-                if moving || t.follow_links {
+                {
                     t.stack.push(Node::FinishDir {
+                        destination: fs_move::Source::capture(&dst)?,
                         src: src.clone(),
                         identity,
                         source,
@@ -633,17 +724,21 @@ fn step_transfer(t: &mut Transfer) -> bool {
             symlink,
             skipped,
             source,
+            destination,
             metadata,
             ..
         } => {
-            if let Err(e) = source.check(symlink) {
+            if let Err(e) = source.check(symlink).and_then(|()| destination.check(false)) {
                 return fail_transfer(t, Err(e));
             }
             if let Some((dst, meta)) = metadata {
-                if let Err(e) = fs_move::preserve_metadata(&src, &dst, &meta) {
+                let result = if t.moving { fs_move::preserve_metadata(&src, &dst, &meta) }
+                    else { fs_move::preserve_copy_metadata(&dst, &meta) };
+                if let Err(e) = result {
                     return fail_transfer(t, Err(e));
                 }
             }
+            t.files += 1;
             if !moving || skipped != t.skip_count {
                 return false;
             }
@@ -676,22 +771,30 @@ fn step_transfer(t: &mut Transfer) -> bool {
                     Err(std::io::Error::other("source file is now a directory")),
                 );
             }
-            t.current = src.display().to_string();
+            t.current = t.display_source(&src);
             if fs::exists(&dst) {
                 if let Some(dir) = &t.rename_directory {
                     let next = suggest_rename(&dst, dir);
                     retarget_description(t, &src, &next);
+                    t.dest_hint = next.display().to_string();
                     dst = next;
                 }
             }
             let exists = fs::exists(&dst);
-            if exists && (moving || copy_link) && fs_move::replaces_source_or_link_target(&src, &dst) {
+            #[cfg(target_os = "linux")]
+            if exists && t.archive_stage.as_ref().is_some_and(|s| fs_move::replaces_source_or_link_target(&s.container, &dst)) {
+                return fail_transfer(t, Err(std::io::Error::other("destination would replace the open archive")));
+            }
+            if exists && fs_move::replaces_source_or_link_target(&src, &dst) {
                 return fail_transfer(
                     t,
                     Err(std::io::Error::other(
                         "destination would replace the source or its symbolic link target",
                     )),
                 );
+            }
+            if let Some(pin) = &t.conflict_destination {
+                if let Err(error) = pin.check(true) { return fail_transfer(t, Err(error)); }
             }
             if exists && t.policy == Policy::Ask {
                 if t.conflict_source.is_empty() {
@@ -712,35 +815,41 @@ fn step_transfer(t: &mut Transfer) -> bool {
                     dst: dst.clone(),
                     moving,
                 });
+                match fs_move::Source::capture(&dst) {
+                    Ok(pin) => t.conflict_destination = Some(pin),
+                    Err(error) => return fail_transfer(t, Err(error)),
+                }
                 t.paused = Some(Conflict { src, dst });
                 return false;
             }
             if exists && t.policy == Policy::Skip {
+                if let Some(totals) = &mut t.totals { totals.skip(&src, t.follow_links); }
                 t.skipped_in_item = true;
                 t.skip_count += 1;
                 return false;
             }
-            let result = if t.moving || copy_link {
-                fs_move::transfer_file_entry(&src, &dst, t.follow_links, exists, moving)
-            } else {
-                let flag = if exists { fs::CopyFlag::AllowOverwrite } else { fs::CopyFlag::FailIfExists };
-                fs::copy_file(&src, &dst, flag, None)
-            };
-            match result {
-                Ok(bytes) => {
-                    t.files += 1;
-                    t.bytes += bytes;
+            let append = exists && t.policy == Policy::Append;
+            let result = (|| -> std::io::Result<Option<u64>> {
+                if copy_link {
+                    if append { return Err(std::io::Error::other("Cannot append a symbolic link")); }
+                    return fs_move::transfer_file_entry(&src, &dst, false, exists, moving).map(Some);
                 }
+                if moving && !append && !source.is_symlink {
+                    let outcome = if exists { fs::rename(&src, &dst)? } else { fs_move::rename_new(&src, &dst)? };
+                    if outcome == RenameOutcome::Moved { return Ok(Some(source.size)); }
+                }
+                let copy = StagedCopy::new(&src, &dst, exists, append, moving, t.moving && !append)?;
+                t.active = Some(Arc::new(Mutex::new(copy)));
+                Ok(None)
+            })();
+            match result {
+                Ok(None) => return advance_copy(t),
+                Ok(Some(bytes)) => finish_file(t, bytes),
                 Err(e) if !exists && e.kind() == std::io::ErrorKind::AlreadyExists => {
                     t.stack.push(Node::File { src, dst, moving });
                     return false;
                 }
                 Err(e) => return fail_transfer(t, Err(e)),
-            }
-            t.conflict_source.clear();
-            if t.once {
-                t.policy = Policy::Ask;
-                t.once = false;
             }
             false
         }
@@ -812,6 +921,41 @@ fn step_transfer(t: &mut Transfer) -> bool {
     }
 }
 
+fn finish_file(t: &mut Transfer, bytes: u64) {
+    t.files += 1;
+    t.bytes += bytes;
+    t.conflict_source.clear();
+    t.conflict_destination = None;
+    if t.once {
+        t.policy = Policy::Ask;
+        t.once = false;
+    }
+}
+
+fn advance_copy(t: &mut Transfer) -> bool {
+    let result = t.active.as_ref().unwrap().lock().unwrap().advance();
+    match result {
+        Ok(None) => false,
+        Ok(Some(bytes)) => {
+            t.active = None;
+            finish_file(t, bytes);
+            false
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let retry = t.active.take().unwrap().lock().unwrap().new_destination_collision();
+            if let Some((src, dst, moving)) = retry {
+                t.stack.push(Node::File { src, dst, moving });
+                return false;
+            }
+            fail_transfer(t, Err(error))
+        }
+        Err(error) => {
+            t.active = None;
+            fail_transfer(t, Err(error))
+        }
+    }
+}
+
 fn fail_transfer(t: &mut Transfer, result: std::io::Result<()>) -> bool {
     if let Err(e) = result {
         t.error = Some(e.to_string());
@@ -824,13 +968,15 @@ fn suggest_rename(original: &Path, directory: &Path) -> PathBuf {
     let mut candidate = directory.join(original.file_name().unwrap_or_default());
     let stem = original.file_stem().unwrap_or_default();
     let extension = original.extension();
+    // Far treats a leading dot as the extension separator as well.
+    let dotfile = extension.is_none() && stem.as_encoded_bytes().first() == Some(&b'.');
     for n in 2u64.. {
         if !fs::exists(&candidate) {
             break;
         }
-        let mut name = stem.to_os_string();
+        let mut name = if dotfile { std::ffi::OsString::new() } else { stem.to_os_string() };
         name.push(format!(" ({n})"));
-        if let Some(ext) = extension {
+        if dotfile { name.push(stem); } else if let Some(ext) = extension {
             name.push(".");
             name.push(ext);
         }
@@ -839,8 +985,8 @@ fn suggest_rename(original: &Path, directory: &Path) -> PathBuf {
     candidate
 }
 fn retarget_description(t: &mut Transfer, src: &Path, dst: &Path) {
-    if let (Some(updates), Some(&(_, item))) = (&mut t.descriptions, t.root_boundaries.last()) {
-        updates.retarget(item, src, dst);
+    if let Some(root) = t.root_boundaries.last_mut().filter(|root| root.source == src) {
+        root.destination = dst.into();
     }
 }
 pub(crate) fn rename_suggestion(t: &Transfer) -> Option<PathBuf> {
@@ -870,15 +1016,18 @@ pub(crate) fn rename_conflict(t: &mut Transfer, input: &str, remember: bool) -> 
     if remember {
         t.rename_directory = new_path.parent().map(Path::to_owned);
     }
+    t.conflict_destination = None;
     t.paused = None;
     Ok(())
 }
 
 pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
-    if t.paused.take().is_none() {
-        return;
-    }
+    let Some(conflict) = t.paused.take() else { return; };
     match choice {
+        OverwriteChoice::Append | OverwriteChoice::AppendAll => {
+            t.policy = Policy::Append;
+            t.once = choice == OverwriteChoice::Append;
+        }
         OverwriteChoice::Overwrite => {
             t.policy = Policy::Overwrite;
             t.once = true;
@@ -888,6 +1037,8 @@ pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
             t.once = false;
         }
         OverwriteChoice::Skip | OverwriteChoice::SkipAll => {
+            if let Some(totals) = &mut t.totals { totals.skip(&conflict.src, t.follow_links); }
+            t.conflict_destination = None;
             t.conflict_source.clear();
             t.skipped_in_item = true;
             t.skip_count += 1;
@@ -909,6 +1060,8 @@ pub fn resolve_conflict(t: &mut Transfer, choice: OverwriteChoice) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverwriteChoice {
+    Append,
+    AppendAll,
     Overwrite,
     All,
     Skip,
@@ -916,131 +1069,10 @@ pub enum OverwriteChoice {
     Cancel,
 }
 
-fn step_delete(
-    d: &mut DeleteJob,
-    completed: &mut Option<SelectionItem>,
-    tree_change: &mut Option<crate::tree::Change>,
-) -> bool {
-    if d.cancel {
-        return true;
-    }
-    let Some((path, item)) = d.stack.pop() else {
-        return true;
-    };
-    d.current = path.display().to_string();
-    let directory = fs::metadata(&path).is_ok_and(|m| m.is_dir && !m.is_symlink);
-    let result = if d.trash {
-        fs::move_to_trash(&path)
-    } else if d.wipe {
-        fs::wipe(&path)
-    } else {
-        fs::remove_tree(&path)
-    };
-    match result {
-        Ok(()) => {
-            if directory {
-                *tree_change = Some(crate::tree::Change::Removed(path));
-            }
-            *completed = Some(item);
-            d.done += 1;
-            false
-        }
-        Err(err) => {
-            d.error = Some(format!("{}: {err}", path.display()));
-            true
-        }
-    }
-}
-
-fn step_find(f: &mut FindJob) -> Option<Hit> {
-    if f.cancel {
-        f.stack.clear();
-        f.hold.clear();
-        return None;
-    }
-    if !f.hold.is_empty() {
-        return Some(f.hold.remove(0));
-    }
-    let dir = f.stack.pop()?;
-    f.current = crate::platform::path::display(&dir);
-    let list = match fs::read_directory(&dir) {
-        Ok(v) => v,
-        Err(err) => {
-            f.error = Some(err.to_string());
-            return None;
-        }
-    };
-    let mask = &f.mask;
-    for info in list {
-        if info.is_dir && !info.is_symlink {
-            f.stack.push(info.path.clone());
-        }
-        if !mask.matches(&info.name, info.is_dir) {
-            continue;
-        }
-        if !f.query.text.is_empty()
-            && !info.is_dir
-            && !file_contains(&info.path, &f.query.text, f.query.case_sensitive)
-        {
-            continue;
-        }
-        f.hold.push(Hit {
-            path: info.path,
-            name: info.name,
-            dir: dir.clone(),
-            size: info.size,
-            is_dir: info.is_dir,
-        });
-    }
-    if f.hold.is_empty() {
-        None
-    } else {
-        Some(f.hold.remove(0))
-    }
-}
-
-fn file_contains(path: &Path, needle: &str, case_sensitive: bool) -> bool {
-    let Ok(len) = fs::file_len(path) else {
-        return false;
-    };
-    if len > 2 * 1024 * 1024 {
-        return false;
-    }
-    let Ok(bytes) = fs::read_bytes(path) else {
-        return false;
-    };
-    if bytes.iter().take(8000).any(|b| *b == 0) {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    if case_sensitive {
-        text.contains(needle)
-    } else {
-        text.to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase())
-    }
-}
-
-fn step_count(c: &mut CountJob) -> bool {
-    if c.cancel {
-        return true;
-    }
-    let Some(dir) = c.stack.pop() else {
-        return true;
-    };
-    let Ok(list) = fs::read_directory(&dir) else {
-        return false;
-    };
-    for info in list {
-        if info.is_dir && !info.is_symlink {
-            c.dirs += 1;
-            c.stack.push(info.path);
-        } else if !info.is_dir {
-            c.files += 1;
-            c.bytes += info.size;
-        }
-    }
-    false
+fn step_count(c:&mut CountJob)->bool {
+    if c.cancel || c.stats.pending.is_empty() { return true; }
+    c.stats.step();
+    c.stats.pending.is_empty()
 }
 
 #[cfg(all(test, unix))]

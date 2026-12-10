@@ -758,6 +758,7 @@ fn file_panel_mutations_update_open_tree_and_its_saved_cache() {
         .any(|r| r.path == left.0.join("renamed/child")));
 
     app.left.files.position_on("renamed");
+    app.config.confirmations.delete_folder = false;
     app.config.use_trash = false;
     key(&mut app, BaseKey::F(8));
     key(&mut app, BaseKey::Enter);
@@ -809,6 +810,8 @@ fn partial_delete_updates_closed_volume_cache_and_preserves_prefix_neighbors() {
     while app.job.is_some() {
         let done = crate::jobs::step(&mut app);
         actions::finish_if_done(&mut app, done);
+        actions::poll_job_prompt(&mut app);
+        if matches!(app.modal.last(), Some(Modal::Ask(m)) if m.id=="delete.job") { key(&mut app,BaseKey::Esc); }
     }
     wait(&mut app);
     assert_eq!(
@@ -997,6 +1000,7 @@ fn tree_delete_keeps_backing_marks_and_moves_autochange_to_surviving_directory()
     fs::write_bytes(&left.0.join("marked"), b"keep").unwrap();
     app.refresh_both();
     app.left.files.select_mask("marked", true, false);
+    app.config.confirmations.delete_folder = false;
     app.config.use_trash = false;
     app.config.tree.auto_change_folder = true;
     actions::run_menu(&mut app, "left.tree");
@@ -1055,6 +1059,7 @@ fn tree_delete_mode_keys_preserve_config_and_use_native_jobs() {
         (BaseKey::Delete, false, true, true, false),
     ] {
         let (_left, right, mut app) = scratch();
+        app.config.confirmations.delete_folder = false;
         app.config.use_trash = true;
         actions::run_menu(&mut app, "left.tree");
         wait(&mut app);
@@ -1301,7 +1306,7 @@ fn tree_f1_opens_tree_help_and_returns_to_the_same_directory() {
     actions::run_menu(&mut app, "left.tree");
     key(&mut app, BaseKey::Down);
     key(&mut app, BaseKey::F(1));
-    assert!(rendered_tree_ui(&app).contains("Tree panel"));
+    assert!(rendered_tree_ui(&app).contains("Panels: tree panel"));
     key(&mut app, BaseKey::Esc);
     assert!(app.screens.is_empty());
     assert_eq!(app.left.tree.current().unwrap().path, right.0.join("alpha"));
@@ -1317,6 +1322,8 @@ fn picker_f1_displays_help_above_a_destination_dialog_and_preserves_the_search()
     f10(&mut app, true, false);
     key(&mut app, BaseKey::Char('b'));
     key(&mut app, BaseKey::F(1));
+    assert!(rendered_tree_ui(&app).contains("Find folder"));
+    key(&mut app, BaseKey::End);
     assert!(rendered_tree_ui(&app).contains("Ctrl+Shift+Enter"));
     key(&mut app, BaseKey::Up);
     key(&mut app, BaseKey::F(10));

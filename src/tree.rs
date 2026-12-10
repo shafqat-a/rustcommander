@@ -530,6 +530,7 @@ pub(crate) fn open_panel(app: &mut App, side: SideId) {
     }
     tree.load_cache(app.tree_cache_dir.clone(), app.config.tree.min_tree_count);
     app.side_mut(side).change_view(PanelView::Tree);
+    if app.side(side).view != PanelView::Tree { return; }
     tree.center_cursor(panel_height(app, side));
     app.side_mut(side).tree = tree;
 }
@@ -1109,7 +1110,7 @@ fn destination(dialog: &crate::dialog::Dialog) -> Option<(&str, bool)> {
     }
     Some((
         dialog.first_edit_text()?,
-        dialog.id == "link" && dialog.checks().first() == Some(&true),
+        match dialog.id.as_str() { "link" => dialog.checks().first() == Some(&true), "copy" => dialog.checks().get(1) == Some(&true), _ => false },
     ))
 }
 
@@ -1149,8 +1150,8 @@ pub(crate) fn modal_key(app: &mut App, key: Key) -> bool {
     let height = picker.height(app.rows);
     match (key.ctrl, key.alt, key.shift, key.base) {
         (false, false, false, F(1)) => {
-            app.modal.push(Modal::Help(crate::helptext::Help::open(
-                crate::helptext::Topic::FindFolder,
+            app.modal.push(Modal::Help(crate::helptext::Help::localized(
+                crate::helptext::Topic::FindFolder,&app.config.language.help,
             )));
         }
         (false, false, false, Esc) if picker.tree.cancel_scan(true) => {
