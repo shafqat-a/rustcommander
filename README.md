@@ -1,6 +1,8 @@
-# rustcommander
+# <img src="docs/images/rustcommander.png" width="64" height="64" align="absmiddle" alt=""> RustCommander
 
 A dual-panel file manager in the shape of Far Manager. The panels, menus, viewer, editor, and jobs are one codebase. Every host call goes through `src/platform`, so the same program is meant to run on Windows, Linux, and macOS.
+
+![RustCommander on Linux with survey files in the active panel and an archive directory in the other panel](docs/images/file-panels.png)
 
 `old/` is a checkout of [Far Manager](https://github.com/FarGroup/FarManager) (BSD-3-Clause). It provides the behavior reference, public plugin headers and bundled-plugin sources.
 
